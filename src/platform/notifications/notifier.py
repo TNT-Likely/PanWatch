@@ -140,11 +140,10 @@ def build_apprise_url(channel_type: str, config: dict) -> str | None:
         chat_id = config.get("chat_id", "")
         if not bot_token or not chat_id:
             raise ValueError("Telegram 需要 bot_token 和 chat_id")
-        # 如果配置了代理（渠道级或全局），返回 None，使用自定义方式发送
-        proxy = config.get("proxy", "").strip() or get_global_proxy()
-        if proxy:
-            return None
-        return f"tgram://{bot_token}/{chat_id}"
+        # Telegram 一律走自定义实现：只有自己发请求才能读到 Telegram 原始错误，
+        # 从而处理群组升级为超级群后的 chat_id 迁移，并把真实失败原因告知用户。
+        # 走 Apprise 时只会得到“发送失败”，迁移与排障都无从谈起。
+        return None
 
     elif channel_type == "bark":
         device_key = config.get("device_key", "")
@@ -212,6 +211,8 @@ class NotifierManager:
         self._channel_specs: list[tuple[str, dict]] = []
         # 钉钉关键字（可选）：若群机器人启用“关键字”安全校验，则自动附加
         self._dingtalk_keywords: set[str] = set()
+        # Telegram 群组升级为超级群时：旧 chat_id -> 新 chat_id
+        self.telegram_migrations: dict[str, str] = {}
         self.policy = policy
 
     def add_channel(self, channel_type: str, config: dict):
@@ -221,10 +222,10 @@ class NotifierManager:
             if channel_type in _APPRISE_TYPES:
                 url = build_apprise_url(channel_type, config)
                 if url is None:
-                    # 需要自定义实现（如带代理的 Telegram）
+                    # 需要自定义实现（Telegram 等，必须自己发请求才能读到原始错误）
                     self._custom_channels.append((channel_type, config))
                     self._channel_count += 1
-                    logger.info(f"注册自定义通知渠道: {channel_type} (带代理)")
+                    logger.info(f"注册自定义通知渠道: {channel_type}")
                 elif self._ap.add(url):
                     self._channel_count += 1
                     logger.info(f"注册通知渠道: {channel_type}")
@@ -381,11 +382,21 @@ class NotifierManager:
         else:
             raise ValueError(f"Unsupported notification channel: {ch_type}")
 
-    async def _send_telegram(self, config: dict, title: str, content: str):
+    async def _send_telegram(
+        self,
+        config: dict,
+        title: str,
+        content: str,
+        *,
+        allow_chat_migration: bool = True,
+    ):
         """Telegram Bot API（支持代理）
 
         先将正文转为纯文本并截断，再转义为 HTML，仅保留标题加粗。
         正文中的下划线等符号不会参与 Markdown 解析，截断也不会切开 HTML 实体。
+
+        群组升级为超级群后旧 chat_id 会失效，Telegram 会返回
+        `migrate_to_chat_id`；此时按官方要求改用新 chat_id 重发一次。
         """
         bot_token = config.get("bot_token", "")
         chat_id = config.get("chat_id", "")
@@ -431,7 +442,30 @@ class NotifierManager:
                 resp = await client.post(url, json=payload)
                 data = resp.json()
                 if not data.get("ok"):
-                    raise RuntimeError(f"Telegram API 错误: {data.get('description')}")
+                    description = str(data.get("description") or "")
+                    migrate_to = (data.get("parameters") or {}).get("migrate_to_chat_id")
+                    if migrate_to and allow_chat_migration:
+                        new_chat_id = str(migrate_to)
+                        logger.warning(
+                            "Telegram 群组已升级为超级群，旧 chat_id %s 失效，改用 %s 重发",
+                            chat_id,
+                            new_chat_id,
+                        )
+                        self.telegram_migrations[str(chat_id)] = new_chat_id
+                        try:
+                            return await self._send_telegram(
+                                {**config, "chat_id": new_chat_id},
+                                title,
+                                content,
+                                allow_chat_migration=False,
+                            )
+                        except Exception as exc:
+                            # 重发请求发往的已经是新的超级群，真实响应不再带
+                            # migrate_to_chat_id，所以在这里补上新 ID。
+                            raise RuntimeError(
+                                f"{exc}；请把 chat_id 改为 {new_chat_id}"
+                            ) from exc
+                    raise RuntimeError(f"Telegram API 错误: {description}")
                 logger.info(f"Telegram 通知发送成功: {title}")
         except httpx.ConnectError as e:
             if proxy:
