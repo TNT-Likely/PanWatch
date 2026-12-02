@@ -39,6 +39,23 @@ Acceptance evidence 包含 `Steps:`、`Expected:`、`Observed:`、`Evidence:`。
 
 每个 PR 不必都跑完整项目测试或提交浏览器报告，检查范围与变更匹配即可。材料必须移除个人持仓、密钥与凭据。
 
+## 隔离验收测试报告附件
+
+凡是修改生产代码（生产文件数 `> 0`）的**外部贡献者 PR**，必须使用仓库技能 `.agents/skills/panwatch-local-delivery` 执行隔离验收，将脱敏后的离线报告 ZIP 上传为当前 PR 附件（`https://github.com/user-attachments/files/.../*.zip`），并在 `Validation` 或 `Acceptance evidence` 中附上下载链接与 `ZIP SHA256: <64位哈希>`。
+
+`PR policy` 机器人会对附件 ZIP 执行**纯只读校验**（不执行包内任何代码）：
+
+- 链接必须为 GitHub PR 附件 `.zip`（上限 20 MB），且实际字节 SHA256 必须与正文 `ZIP SHA256` 一致；
+- 包内必须包含非空 `index.html`、`manifest.json` 和 `SHA256SUMS`，且 `SHA256SUMS` 覆盖 `index.html` 与 `manifest.json` 并全部校验通过；
+- `manifest.json` 必须包含匹配当前 PR head 的 `base_sha`、非空 `run_id`、`skill_version >= 1.3.0`，且不存在失败项（`summary.failed == 0`）；
+- 自动拒绝夹带私密文件（`credentials.json`、`.env*`、`*.db`、`*.sqlite*`、`*.pem`、`*.key`、浏览器 storage state）或明显未脱敏密钥的压缩包。
+
+自动豁免规则：
+
+- 仓库维护者本人的 PR（在 `.github/pr-policy.json` 的 `qaReport.exemptAuthors` 中配置，默认 `TNT-Likely`）自动豁免，无需强制上传 ZIP；
+- 生产文件数为 0 的 PR（纯测试、纯 Markdown 文档或 lockfile）自动豁免；
+- 维护者可为小范围外部 PR 添加 `pr:qa-exempt` 标签豁免当前 head 的报告要求；新推送后标签自动失效。
+
 ## 自动提示与关闭
 
 工作流初始为 **audit 只读模式**：只读取元数据和文件、输出检查结果，不写标签、评论或状态，不关闭 PR。由维护者单独启用 enforce。
@@ -62,6 +79,7 @@ Acceptance evidence 包含 `Steps:`、`Expected:`、`Observed:`、`Evidence:`。
 | `pr:needs-split` | 人工认定需要收窄；维护者移除前阻止验收通过 |
 | `pr:needs-evidence` | 人工认定证据不足；移除前阻止通过 |
 | `pr:scope-approved` | 当前已审阅 head 的规模例外，不豁免证据 |
+| `pr:qa-exempt` | 为外部 PR 当前已审阅 head 豁免隔离验收报告 ZIP 要求 |
 | `pr:hold` | 暂停自动关闭、清除截止时间，合入状态保持 pending；移除后若仍未达标，重新给宽限期 |
 
 作者补齐人工要求后应申请复审；复审等待期间维护者可以用 hold 暂停。未移除的人工阻塞标签仍视为尚未达标。
