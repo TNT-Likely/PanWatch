@@ -22,6 +22,7 @@ from src.modules.administration.mcp_common import (
 from src.platform.persistence.models import (
     AgentConfig,
     NotifyChannel,
+    PriceAlertRule,
 )
 
 

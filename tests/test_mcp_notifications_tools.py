@@ -175,7 +175,7 @@ def test_channels_are_masked_and_reject_full_urls(env, tokens):
     _call(client, write, "update_notify_channel", {"channel_id": cid, "name": "新群2", "config": {}})
     db = TestSession()
     try:
-        assert db.query(NotifyChannel).get(cid).config["webhook_token"] == new_token
+        assert db.query(NotifyChannel).filter(NotifyChannel.id == cid, NotifyChannel.config["webhook_token"].as_string() == new_token).count() == 1
     finally:
         db.close()
 
