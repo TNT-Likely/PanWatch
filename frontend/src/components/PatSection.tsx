@@ -3,6 +3,8 @@ import { Copy, Plus, Trash2, KeyRound } from 'lucide-react'
 import { patsApi, type PatItem } from '@panwatch/api'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Button } from '@panwatch/base-ui/components/ui/button'
+import { Label } from '@panwatch/base-ui/components/ui/label'
+import { Switch } from '@panwatch/base-ui/components/ui/switch'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { useTranslation } from 'react-i18next'
 import { formatDate } from '@/i18n/format'
@@ -12,6 +14,7 @@ import { formatDate } from '@/i18n/format'
  *
  * 令牌用于 Claude 等 MCP client 连接 PanWatch 的 MCP 端点(/mcp)。
  * 明文仅创建时返回一次;列表只显示前缀。
+ * 默认只读(mcp:read);勾选写入后另带 mcp:write,可使用实例提供的写入工具。
  */
 export default function PatSection({ className = 'lg:col-span-12' }: { className?: string }) {
   const { t } = useTranslation(['configuration', 'common'])
@@ -20,6 +23,7 @@ export default function PatSection({ className = 'lg:col-span-12' }: { className
   const [loading, setLoading] = useState(false)
   const [name, setName] = useState('')
   const [creating, setCreating] = useState(false)
+  const [allowWrite, setAllowWrite] = useState(false)
   const [newToken, setNewToken] = useState<string | null>(null)
 
   const load = async () => {
@@ -43,9 +47,11 @@ export default function PatSection({ className = 'lg:col-span-12' }: { className
     }
     setCreating(true)
     try {
-      const res = await patsApi.create({ name: name.trim() })
+      const scopes = allowWrite ? ['mcp:read', 'mcp:write'] : ['mcp:read']
+      const res = await patsApi.create({ name: name.trim(), scopes })
       setNewToken(res.token)
       setName('')
+      setAllowWrite(false)
       await load()
       toast(t('configuration:pat.created'), 'success')
     } catch (e) {
@@ -95,6 +101,13 @@ export default function PatSection({ className = 'lg:col-span-12' }: { className
           <Plus className="w-3.5 h-3.5" /> {t('configuration:pat.create')}
         </Button>
       </div>
+      <div className="flex items-start gap-2 mb-4">
+        <Switch id="pat-allow-write" checked={allowWrite} onCheckedChange={setAllowWrite} />
+        <div>
+          <Label htmlFor="pat-allow-write" className="text-[12px]">{t('configuration:pat.allowWrite')}</Label>
+          <p className="text-[11px] text-muted-foreground">{t('configuration:pat.allowWriteHint')}</p>
+        </div>
+      </div>
 
       {/* 一次性明文展示 */}
       {newToken ? (
@@ -128,6 +141,11 @@ export default function PatSection({ className = 'lg:col-span-12' }: { className
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[12px] font-medium text-foreground truncate">{it.name || t('configuration:pat.unnamed')}</span>
                   <code className="font-mono text-[11px] text-muted-foreground">{it.prefix}…</code>
+                  {(it.scopes || []).includes('mcp:write') ? (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600">{t('configuration:pat.scopeWrite')}</span>
+                  ) : (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-accent text-muted-foreground">{t('configuration:pat.scopeRead')}</span>
+                  )}
                   {it.revoked ? (
                     <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600">{t('configuration:pat.statusRevoked')}</span>
                   ) : (
