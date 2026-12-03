@@ -21,8 +21,10 @@ PAT_PREFIX = "pwmcp_"
 PAT_RANDOM_BYTES = 32          # token_urlsafe 后约 43 字符,256bit 熵
 PAT_DISPLAY_PREFIX_LEN = 14    # 明文前 14 字符,如 pwmcp_a1b2c3d4
 
-# MCP scope(全只读)
+# MCP scope:mcp:read 进入端点并调用只读工具;mcp:write 额外允许改实盘账户/持仓记录。
+# 写权限必须显式勾选,已签发的只读令牌不会因为新增写工具而获得写入能力。
 SCOPE_MCP_READ = "mcp:read"
+SCOPE_MCP_WRITE = "mcp:write"
 
 
 def hash_token(token: str) -> str:
