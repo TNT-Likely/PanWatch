@@ -39,6 +39,23 @@ Evidence should match the change:
 
 Full-project tests and a browser report are not mandatory for every PR. Required checks depend on the affected behavior. Private positions, secrets and credentials must be removed from evidence.
 
+## Isolated QA report attachment
+
+External pull requests that modify production files (`productionFiles > 0`) must run isolated local acceptance using the repository skill `.agents/skills/panwatch-local-delivery` and attach the sanitized offline ZIP report directly to the PR (`https://github.com/user-attachments/files/.../*.zip`), along with `ZIP SHA256: <64-hex>` in `Validation` or `Acceptance evidence`.
+
+The `PR policy` bot performs a read-only verification of the uploaded ZIP (without executing any code inside the archive):
+
+- The attachment link must be a GitHub PR file attachment `.zip` URL (max 20 MB), and its SHA256 must match `ZIP SHA256`.
+- The archive must contain `index.html`, `manifest.json`, and `SHA256SUMS` with valid checksums covering `index.html` and `manifest.json`.
+- `manifest.json` must record `base_sha` matching the current PR head, a non-empty `run_id`, `skill_version >= 1.3.0`, and no recorded failing acceptance checks (`summary.failed == 0`).
+- Private files (`credentials.json`, `.env*`, `*.db`, `*.sqlite*`, `*.pem`, `*.key`, browser storage state) and obvious unredacted secrets are rejected.
+
+Automatic exemptions:
+
+- Pull requests authored by configured repository maintainers (`qaReport.exemptAuthors` in `.github/pr-policy.json`, currently `TNT-Likely`) are exempted from the mandatory ZIP check.
+- Pull requests with 0 production files (tests, Markdown documentation, or lockfiles only) are exempted.
+- Maintainers can apply `pr:qa-exempt` to waive the ZIP requirement for one reviewed head on small external changes; pushing a new commit automatically revokes the label.
+
 ## Automated notices and closure
 
 The workflow initially runs in **audit** mode: it reads PR metadata/files and logs results without writing labels, comments, statuses or closing PRs. Maintainers activate enforcement separately.
@@ -62,6 +79,7 @@ Maintainer labels:
 | `pr:needs-split` | Human scope decision; blocks readiness until a maintainer clears it |
 | `pr:needs-evidence` | Human evidence-quality decision; blocks readiness until cleared |
 | `pr:scope-approved` | Size exception for one reviewed head; not an evidence waiver |
+| `pr:qa-exempt` | Waives the isolated QA report ZIP requirement for one reviewed head on external PRs |
 | `pr:hold` | Pauses automatic closure, clears the deadline and keeps readiness pending; removing it starts a fresh window if still noncompliant |
 
 Authors should ask for re-review after addressing human requests. Maintainers can use a hold while that re-review is pending; an unchanged blocking label remains an unmet requirement.
