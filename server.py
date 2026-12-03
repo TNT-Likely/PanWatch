@@ -1235,10 +1235,10 @@ def get_agent_config(agent_name: str) -> dict:
         db.close()
 
 
-async def trigger_agent(agent_name: str) -> str:
+async def trigger_agent(agent_name: str, trace_id: str | None = None) -> str:
     """手动触发 Agent 执行（根据执行模式处理）"""
     start = time.monotonic()
-    trace_id = f"man-{agent_name}-{int(time.time() * 1000)}"
+    trace_id = trace_id or f"man-{agent_name}-{int(time.time() * 1000)}"
     agent_cls = AGENT_REGISTRY.get(agent_name)
     if not agent_cls:
         raise ValueError(f"Agent {agent_name} 未注册实际实现")
