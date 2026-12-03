@@ -108,7 +108,10 @@ def test_initialize_handshake(client_and_session):
 
 
 def test_tools_list_discovery(client_and_session):
-    """tools/list 暴露 5 个只读工具,含 inputSchema"""
+    """默认只读令牌只显示原有工具及账户和持仓列表。"""
+    from src.modules.administration.mcp_tools import MCP_TOOLS, MCP_WRITE_TOOL_NAMES
+    from src.modules.assistant.tool_adapters import ASSISTANT_TOOLS
+
     client, _ = client_and_session
     token = _create_pat(client)
     r = client.post(
@@ -119,13 +122,17 @@ def test_tools_list_discovery(client_and_session):
     assert r.status_code == 200
     tools = r.json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == {
+    original = {
         "get_portfolio",
         "get_stock_quote",
         "get_technical_analysis",
         "get_stock_suggestions",
         "get_watchlist",
     }
+    assert original <= names
+    extension = {t["function"]["name"] for t in MCP_TOOLS}
+    assert names == original | (extension - MCP_WRITE_TOOL_NAMES)
+    assert {t["function"]["name"] for t in ASSISTANT_TOOLS} == original
     assert all("inputSchema" in t for t in tools)
 
 
