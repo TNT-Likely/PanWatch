@@ -65,7 +65,7 @@ def apply_proxy_env(proxy: str | None) -> None:
         os.environ["HTTP_PROXY"] = p
         os.environ["HTTPS_PROXY"] = p
         os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,0.0.0.0")
-        logger.info(f"HTTP/HTTPS 代理已应用: {p}")
+        logger.info("HTTP/HTTPS 代理已应用")
     else:
         for key in ("HTTP_PROXY", "HTTPS_PROXY"):
             os.environ.pop(key, None)
