@@ -383,6 +383,10 @@ def get_agent_run(db: Session, args: dict) -> dict:
 
 
 
+_AGENT_NAME = {"type": "string", "description": "Agent name from list_agents"}
+_CHANNEL_IDS = {"type": "array", "items": {"type": "integer", "minimum": 1}}
+_ID = {"type": "integer", "minimum": 1}
+
 TOOLS = [
     tool(
         "list_agents",
