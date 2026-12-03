@@ -238,8 +238,8 @@ class NotifierManager:
                 self._custom_channels.append((channel_type, config))
                 self._channel_count += 1
                 logger.info(f"注册自定义通知渠道: {channel_type}")
-        except ValueError as e:
-            logger.error(f"注册通知渠道失败: {e}")
+        except ValueError:
+            logger.error("注册通知渠道失败: %s", channel_type)
         if self._channel_count > previous_count:
             self._channel_specs.append((channel_type, deepcopy(config)))
 
@@ -337,7 +337,7 @@ class NotifierManager:
                     logger.error(f"{last_err}: {title}")
                 except Exception as e:
                     last_err = f"Apprise 通知异常: {e}"
-                    logger.error(last_err)
+                    logger.error("通知发送失败: %s", type(e).__name__)
                 if attempt < retry_attempts:
                     await _sleep_retry(attempt + 1)
             if not apprise_ok:
@@ -358,7 +358,7 @@ class NotifierManager:
                     break
                 except Exception as e:
                     last_err = f"{ch_type} 发送失败: {e}"
-                    logger.error(last_err)
+                    logger.error("通知发送失败: %s", type(e).__name__)
                 if attempt < retry_attempts:
                     await _sleep_retry(attempt + 1)
             if not ch_ok:
@@ -424,7 +424,7 @@ class NotifierManager:
         transport = None
         if proxy:
             transport = httpx.AsyncHTTPTransport(proxy=proxy)
-            logger.debug(f"Telegram 使用代理: {proxy}")
+            logger.debug("Telegram 使用代理")
 
         try:
             async with httpx.AsyncClient(transport=transport, timeout=30) as client:
