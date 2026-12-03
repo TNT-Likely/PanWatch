@@ -166,7 +166,11 @@ export const configuration = {
   pat: {
     title: 'MCP 访问令牌',
     descriptionBeforeEndpoint: '供 Claude 等 MCP 客户端连接本站 MCP 端点（',
-    descriptionAfterEndpoint: '），用于只读访问行情与持仓。明文令牌仅在创建时显示一次。',
+    descriptionAfterEndpoint: '）。默认只读行情与持仓；勾选写入后还能改实盘账户和持仓记录（不会下单）。明文令牌仅在创建时显示一次。',
+    allowWrite: '允许写入实盘持仓（mcp:write）',
+    allowWriteHint: '可创建和修改实盘账户，以及创建、修改、删除或导入实盘持仓。只交给你信任的客户端。',
+    scopeRead: '只读',
+    scopeWrite: '可写持仓',
     loadFailed: '加载令牌失败',
     nameRequired: '请填写令牌用途备注',
     created: '令牌已创建，明文仅显示这一次，请立即保存',
