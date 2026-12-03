@@ -6,7 +6,7 @@
 - 挂在**顶层 `/mcp`**(不在 `/api/` 下),绕开 ResponseWrapperMiddleware 的
   `{code,data,message}` 包装,保证 JSON-RPC 报文原样返回;
 - 鉴权用**独立 PAT 体系**(pwmcp_ 前缀 + sha256 存库 + 常数时间比较 + mcp:read
-  scope),与登录 JWT 分流;工具全只读,天然安全;每次调用落审计日志。
+  scope),与登录 JWT 分流;写工具另需 mcp:write;每次调用落审计日志。
 
 工具实现复用 assistant 的公开工具 schema 与 dispatcher，不重写业务逻辑。
 """
@@ -19,8 +19,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
+from src.modules.administration.mcp_settings_tools import HANDLERS, TOOLS, WRITE_TOOL_NAMES
+from src.modules.administration.mcp_common import execute_config_tool
 from src.modules.administration.pat import (
     SCOPE_MCP_READ,
+    SCOPE_MCP_WRITE,
     hash_token,
     looks_like_pat,
     verify_pat_hash,
@@ -42,10 +45,6 @@ READ_TOOL_NAMES = {t["function"]["name"] for t in ASSISTANT_TOOLS}
 
 # last_used 写入节流窗口(秒),避免每次 tool call 都写库
 _LAST_USED_THROTTLE_S = 60
-# 审计摘要长度上限
-_ARG_SUMMARY_MAX = 200
-_ARG_VALUE_MAX = 40
-
 
 # ──────────────── PAT 鉴权 ────────────────
 
@@ -99,33 +98,13 @@ def authenticate_pat(request: Request, db: Session) -> dict:
     return {
         "id": row.id,
         "prefix": row.prefix,
+        "scopes": scopes,
         "name": row.name,
         "client_ip": request.client.host if request.client else None,
     }
 
 
 # ──────────────── 审计日志 ────────────────
-
-
-def _summarize_args(args: dict) -> str | None:
-    """脱敏摘要:结构化字段 k=v，截断，供审计调试。"""
-    if not args:
-        return None
-    parts: list[str] = []
-    for k, v in args.items():
-        if v is None:
-            continue
-        if isinstance(v, str):
-            shown = v if len(v) <= _ARG_VALUE_MAX else v[: _ARG_VALUE_MAX - 1] + "…"
-        elif isinstance(v, (list, tuple)):
-            shown = f"[{len(v)}]"
-        elif isinstance(v, dict):
-            shown = f"{{{len(v)}}}"
-        else:
-            shown = repr(v)
-        parts.append(f"{k}={shown}")
-    summary = ", ".join(parts)
-    return summary[:_ARG_SUMMARY_MAX] if summary else None
 
 
 def _write_call_log(
@@ -188,11 +167,13 @@ def prune_mcp_logs(retention_days: int = MCP_LOG_RETENTION_DAYS) -> int:
 # ──────────────── JSON-RPC 处理 ────────────────
 
 
-def _mcp_tools() -> list[dict]:
+def _mcp_tools(pat: dict) -> list[dict]:
     """ASSISTANT_TOOLS(OpenAI function schema)→ MCP tool 列表。"""
     tools = []
-    for t in ASSISTANT_TOOLS:
+    for t in [*ASSISTANT_TOOLS, *TOOLS]:
         fn = t["function"]
+        if fn["name"] in WRITE_TOOL_NAMES and SCOPE_MCP_WRITE not in pat["scopes"]:
+            continue
         tools.append(
             {
                 "name": fn["name"],
@@ -220,24 +201,32 @@ async def _handle_tools_call(params: dict, db: Session, pat: dict, req_id) -> JS
     args = params.get("arguments") or {}
     if not name:
         return _rpc_error(req_id, -32602, "缺少工具名 name")
-    if name not in READ_TOOL_NAMES:
-        _write_call_log(pat, str(name), "error", "unknown tool", None, 0, pat.get("client_ip"))
-        return _rpc_error(req_id, -32602, f"未知或不允许的工具: {name}")
+    if not isinstance(name, str) or name not in READ_TOOL_NAMES and name not in HANDLERS:
+        _write_call_log(pat, "unknown", "error", "unknown tool", None, 0, pat.get("client_ip"))
+        return _rpc_error(req_id, -32602, "未知或不允许的工具")
+
+    if name in WRITE_TOOL_NAMES and SCOPE_MCP_WRITE not in pat["scopes"]:
+        _write_call_log(pat, name, "error", "mcp:write required", None, 0, pat.get("client_ip"))
+        return _rpc_error(req_id, -32001, "需要 mcp:write 权限")
 
     start = time.perf_counter()
     err: str | None = None
     try:
-        text = await execute_tool(db, name, args if isinstance(args, dict) else {})
+        call_args = args if isinstance(args, dict) else {}
+        if name in HANDLERS:
+            text = await execute_config_tool(db, HANDLERS[name], call_args)
+        else:
+            text = await execute_tool(db, name, call_args)
         is_error = text.startswith("工具执行出错")
         if is_error:
-            err = text
+            err = "tool execution failed"
         return _rpc_result(
             req_id,
             {"content": [{"type": "text", "text": text}], "isError": is_error},
         )
-    except Exception as e:  # noqa: BLE001 — 兜底,不让异常穿透协议层
-        err = str(e)
-        return _rpc_error(req_id, -32603, f"工具执行异常: {e}")
+    except Exception:
+        err = "tool execution failed"
+        return _rpc_error(req_id, -32603, "工具执行异常")
     finally:
         duration_ms = int((time.perf_counter() - start) * 1000)
         _write_call_log(
@@ -245,7 +234,7 @@ async def _handle_tools_call(params: dict, db: Session, pat: dict, req_id) -> JS
             str(name),
             "error" if err else "ok",
             err,
-            _summarize_args(args if isinstance(args, dict) else {}),
+            None,
             duration_ms,
             pat.get("client_ip"),
         )
@@ -286,7 +275,7 @@ async def mcp_endpoint(request: Request, db: Session = Depends(get_db)):
     if method == "ping":
         return _rpc_result(req_id, {})
     if method == "tools/list":
-        return _rpc_result(req_id, {"tools": _mcp_tools()})
+        return _rpc_result(req_id, {"tools": _mcp_tools(pat)})
     if method == "tools/call":
         return await _handle_tools_call(params, db, pat, req_id)
 
