@@ -184,6 +184,7 @@ def _get_agent(db: Session, args: dict) -> AgentConfig:
 
 
 def update_agent(db: Session, args: dict) -> dict:
+    from src.modules.automation.scheduling_policy import request_scheduler_reload
     from src.modules.automation.agent_catalog import AGENT_KIND_CAPABILITY, infer_agent_kind
     from src.platform.scheduling.schedule_parser import parse_schedule
 
@@ -267,6 +268,7 @@ def _spawn(coro_factory, name: str) -> None:
 
 
 async def _run_triggered(agent_name: str, trace_id: str) -> None:
+    from src.modules.automation.agent_runs import record_agent_run
 
     started = time.monotonic()
     try:
