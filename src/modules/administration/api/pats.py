@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from src.modules.administration.pat import SCOPE_MCP_READ, generate_pat
+from src.modules.administration.pat import SCOPE_MCP_READ, SCOPE_MCP_WRITE, generate_pat
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import PersonalAccessToken
 from src.web.errors import api_error
@@ -20,7 +20,7 @@ from src.web.errors import api_error
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_ALLOWED_SCOPES = {SCOPE_MCP_READ}
+_ALLOWED_SCOPES = {SCOPE_MCP_READ, SCOPE_MCP_WRITE}
 
 
 class CreatePatBody(BaseModel):
@@ -61,6 +61,10 @@ def create_pat(body: CreatePatBody, db: Session = Depends(get_db)):
     invalid = [s for s in scopes if s not in _ALLOWED_SCOPES]
     if invalid:
         raise api_error(400, "pat_scope_invalid", f"不支持的 scope: {invalid}")
+    # 写令牌也要能进端点、列工具,所以 mcp:write 总是带上 mcp:read。
+    if SCOPE_MCP_WRITE in scopes and SCOPE_MCP_READ not in scopes:
+        scopes = [SCOPE_MCP_READ, *scopes]
+    scopes = list(dict.fromkeys(scopes))
 
     plaintext, token_hash, prefix = generate_pat()
     expires_at = None
