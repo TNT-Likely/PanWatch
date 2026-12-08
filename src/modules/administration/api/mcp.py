@@ -1,14 +1,14 @@
-"""MCP Server —— 把助手的只读工具暴露为 Model Context Protocol 端点。
+"""MCP Server —— 把助手和持仓工具暴露为 Model Context Protocol 端点。
 
 设计选择(在报告中说明):
 - **手写轻量 JSON-RPC**(Streamable HTTP 的 JSON 响应模式),不引入 mcp SDK ——
-  依赖最小、测试自包含、协议表面小(只读场景仅需 initialize/tools/list/tools/call);
+  依赖最小、测试自包含、协议表面小(仅需 initialize/tools/list/tools/call);
 - 挂在**顶层 `/mcp`**(不在 `/api/` 下),绕开 ResponseWrapperMiddleware 的
   `{code,data,message}` 包装,保证 JSON-RPC 报文原样返回;
 - 鉴权用**独立 PAT 体系**(pwmcp_ 前缀 + sha256 存库 + 常数时间比较 + mcp:read
-  scope),与登录 JWT 分流;工具全只读,天然安全;每次调用落审计日志。
+  scope),与登录 JWT 分流;每次调用落审计日志。
 
-工具实现复用 assistant 的公开工具 schema 与 dispatcher，不重写业务逻辑。
+原有助手工具复用 assistant 的公开 schema 与 dispatcher。持仓工具独立登记。
 """
 
 import json
@@ -25,6 +25,7 @@ from src.modules.administration.pat import (
     looks_like_pat,
     verify_pat_hash,
 )
+from src.modules.administration import mcp_tool_registry
 from src.modules.assistant.tool_adapters import ASSISTANT_TOOLS, execute_tool
 from src.platform.persistence.database import SessionLocal, get_db
 from src.platform.persistence.models import MCPCallLog, PersonalAccessToken
@@ -32,6 +33,9 @@ from src.web.errors import api_error
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+HOLDINGS_TOOLS: list[dict] = []
+HOLDINGS_HANDLERS: dict = {}
+HOLDINGS_TOOL_SCOPES: dict[str, str] = {}
 
 # 协议版本(客户端未协商时的默认值)
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
@@ -48,6 +52,14 @@ _ARG_VALUE_MAX = 40
 
 
 # ──────────────── PAT 鉴权 ────────────────
+
+
+from src.modules.administration import mcp_holdings_import
+from src.modules.administration.pat import SCOPE_MCP_WRITE
+
+HOLDINGS_TOOLS.extend(mcp_holdings_import.TOOLS)
+HOLDINGS_HANDLERS.update(mcp_holdings_import.HANDLERS)
+HOLDINGS_TOOL_SCOPES.update(dict.fromkeys(mcp_holdings_import.HANDLERS, SCOPE_MCP_WRITE))
 
 
 def _to_utc(dt: datetime | None) -> datetime | None:
@@ -99,6 +111,7 @@ def authenticate_pat(request: Request, db: Session) -> dict:
     return {
         "id": row.id,
         "prefix": row.prefix,
+        "scopes": scopes,
         "name": row.name,
         "client_ip": request.client.host if request.client else None,
     }
@@ -188,11 +201,14 @@ def prune_mcp_logs(retention_days: int = MCP_LOG_RETENTION_DAYS) -> int:
 # ──────────────── JSON-RPC 处理 ────────────────
 
 
-def _mcp_tools() -> list[dict]:
+def _mcp_tools(pat: dict) -> list[dict]:
     """ASSISTANT_TOOLS(OpenAI function schema)→ MCP tool 列表。"""
     tools = []
-    for t in ASSISTANT_TOOLS:
+    for t in [*ASSISTANT_TOOLS, *HOLDINGS_TOOLS]:
         fn = t["function"]
+        required_scope = HOLDINGS_TOOL_SCOPES.get(fn["name"])
+        if required_scope and required_scope not in pat["scopes"]:
+            continue
         tools.append(
             {
                 "name": fn["name"],
@@ -220,14 +236,30 @@ async def _handle_tools_call(params: dict, db: Session, pat: dict, req_id) -> JS
     args = params.get("arguments") or {}
     if not name:
         return _rpc_error(req_id, -32602, "缺少工具名 name")
-    if name not in READ_TOOL_NAMES:
+    if not isinstance(name, str) or (name not in READ_TOOL_NAMES and name not in HOLDINGS_HANDLERS):
         _write_call_log(pat, str(name), "error", "unknown tool", None, 0, pat.get("client_ip"))
         return _rpc_error(req_id, -32602, f"未知或不允许的工具: {name}")
+
+    required_scope = HOLDINGS_TOOL_SCOPES.get(name)
+    if required_scope and required_scope not in pat["scopes"]:
+        _write_call_log(
+            pat, str(name), "error", f"{required_scope} required",
+            _summarize_args(args if isinstance(args, dict) else {}), 0, pat.get("client_ip"),
+        )
+        return _rpc_error(
+            req_id,
+            -32001,
+            f"该令牌没有 {required_scope} 权限,不能调用 {name}。请在设置页新建勾选写入权限的令牌。",
+        )
 
     start = time.perf_counter()
     err: str | None = None
     try:
-        text = await execute_tool(db, name, args if isinstance(args, dict) else {})
+        call_args = args if isinstance(args, dict) else {}
+        if name in HOLDINGS_HANDLERS:
+            text = await mcp_tool_registry.execute_mcp_tool(db, HOLDINGS_HANDLERS[name], call_args)
+        else:
+            text = await execute_tool(db, name, call_args)
         is_error = text.startswith("工具执行出错")
         if is_error:
             err = text
@@ -286,7 +318,7 @@ async def mcp_endpoint(request: Request, db: Session = Depends(get_db)):
     if method == "ping":
         return _rpc_result(req_id, {})
     if method == "tools/list":
-        return _rpc_result(req_id, {"tools": _mcp_tools()})
+        return _rpc_result(req_id, {"tools": _mcp_tools(pat)})
     if method == "tools/call":
         return await _handle_tools_call(params, db, pat, req_id)
 
