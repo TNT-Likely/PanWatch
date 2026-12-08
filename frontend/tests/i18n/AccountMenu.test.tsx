@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AccountMenu from '@/components/AccountMenu'
 import { changeLocale, LOCALE_STORAGE_KEY } from '@/i18n'
@@ -10,7 +10,22 @@ vi.mock('@/hooks/use-avatar', () => ({
   useAvatar: () => null,
 }))
 
-describe('AccountMenu language switcher', () => {
+describe('AccountMenu preferences and language switcher', () => {
+  beforeAll(() => {
+    if (!Element.prototype.hasPointerCapture) {
+      Element.prototype.hasPointerCapture = () => false
+    }
+    if (!Element.prototype.setPointerCapture) {
+      Element.prototype.setPointerCapture = () => {}
+    }
+    if (!Element.prototype.releasePointerCapture) {
+      Element.prototype.releasePointerCapture = () => {}
+    }
+    if (!Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = () => {}
+    }
+  })
+
   beforeEach(async () => {
     window.localStorage.clear()
     Object.defineProperty(window, 'matchMedia', {
@@ -20,26 +35,47 @@ describe('AccountMenu language switcher', () => {
     await changeLocale('zh-CN')
   })
 
-  it('changes and persists the locale from the avatar menu', async () => {
+  it('switches theme, font, font size and locale from the avatar menu', async () => {
     const user = userEvent.setup()
     const setMode = vi.fn()
+    const setFont = vi.fn()
+    const setFontSize = vi.fn()
     render(
       <MemoryRouter>
         <AccountMenu
           navItems={[]}
-          mode="system"
+          mode="claude"
           onSetMode={setMode}
+          font="claude"
+          onSetFont={setFont}
+          fontSize="14"
+          onSetFontSize={setFontSize}
           onOpenSelfCheck={vi.fn()}
         />
       </MemoryRouter>,
     )
 
     await user.click(screen.getByRole('button', { name: '账户与设置' }))
-    const appearance = within(screen.getByRole('group', { name: '主题' }))
-    expect(appearance.getAllByRole('button')).toHaveLength(3)
-    expect(appearance.getByRole('button', { name: '跟随系统' }).getAttribute('aria-pressed')).toBe('true')
-    await user.click(appearance.getByRole('button', { name: '暗色' }))
-    expect(setMode).toHaveBeenCalledWith('dark')
+
+    const themeTrigger = screen.getByRole('combobox', { name: '护眼主题' })
+    const fontTrigger = screen.getByRole('combobox', { name: '界面字体' })
+    const sizeTrigger = screen.getByRole('combobox', { name: '全局字号' })
+
+    expect(themeTrigger.textContent).toContain('Claude 暖纸风')
+    expect(fontTrigger.textContent).toContain('Claude 混排')
+    expect(sizeTrigger.textContent).toContain('14px（标准）')
+
+    await user.click(themeTrigger)
+    await user.click(screen.getByRole('option', { name: 'VS Code One Dark' }))
+    expect(setMode).toHaveBeenCalledWith('one-dark')
+
+    await user.click(fontTrigger)
+    await user.click(screen.getByRole('option', { name: '编程等宽' }))
+    expect(setFont).toHaveBeenCalledWith('mono')
+
+    await user.click(sizeTrigger)
+    await user.click(screen.getByRole('option', { name: '16px（大字）' }))
+    expect(setFontSize).toHaveBeenCalledWith('16')
 
     const language = within(screen.getByRole('group', { name: '界面语言' }))
     await user.click(language.getByRole('button', { name: 'English' }))

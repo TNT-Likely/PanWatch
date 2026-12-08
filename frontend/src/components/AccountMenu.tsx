@@ -1,25 +1,33 @@
 import { useState, useEffect, useRef } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
-import { Moon, Sun, Monitor, LogOut, Stethoscope, type LucideIcon } from 'lucide-react'
+import { LogOut, Stethoscope, type LucideIcon } from 'lucide-react'
 import { isAuthenticated, logout } from '@panwatch/api'
-import type { ThemeMode } from '@/hooks/use-theme'
+import {
+  THEME_PRESETS,
+  FONT_PRESETS,
+  FONT_SIZE_PRESETS,
+  type ThemePreset,
+  type FontPreset,
+  type FontSizePreset,
+} from '@/hooks/use-theme'
 import { useAvatar } from '@/hooks/use-avatar'
 import { useTranslation } from 'react-i18next'
 import { changeLocale, normalizeLocale, type SupportedLocale } from '@/i18n'
 import { useInterfaceLanguage } from '@/i18n/interface-language'
 import { UserAvatar } from '@/components/UserAvatar'
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from '@panwatch/base-ui/components/ui/select'
 
 export interface AccountNavItem {
   to: string
   icon: LucideIcon
   label: string
 }
-
-const THEME_OPTIONS: { value: ThemeMode; icon: LucideIcon; labelKey: 'light' | 'dark' | 'system' }[] = [
-  { value: 'light', icon: Sun, labelKey: 'light' },
-  { value: 'dark', icon: Moon, labelKey: 'dark' },
-  { value: 'system', icon: Monitor, labelKey: 'system' },
-]
 
 const LANGUAGE_OPTIONS: { value: SupportedLocale; labelKey: 'simplifiedChinese' | 'english' }[] = [
   { value: 'zh-CN', labelKey: 'simplifiedChinese' },
@@ -28,12 +36,20 @@ const LANGUAGE_OPTIONS: { value: SupportedLocale; labelKey: 'simplifiedChinese' 
 
 const preferenceOption = 'flex h-6 min-w-0 flex-1 items-center justify-center rounded-md px-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary aria-pressed:bg-primary/10 aria-pressed:text-primary [@media(pointer:coarse)]:h-8'
 const preferenceRow = 'col-span-2 grid grid-cols-[subgrid] items-center'
+const selectTriggerClass = 'h-7 w-full rounded-lg px-2 text-[11px] font-medium shadow-none [@media(pointer:coarse)]:h-8'
+const selectItemClass = 'py-1.5 pl-7 pr-2 text-[12px]'
+
+type OpenSelectKey = 'theme' | 'font' | 'fontSize' | null
 
 interface AccountMenuProps {
   /** 原“更多”里折叠的导航项(Agent / 历史 / 数据源 / 设置)。 */
   navItems: AccountNavItem[]
-  mode: ThemeMode
-  onSetMode: (m: ThemeMode) => void
+  mode: ThemePreset
+  onSetMode: (m: ThemePreset) => void
+  font: FontPreset
+  onSetFont: (f: FontPreset) => void
+  fontSize: FontSizePreset
+  onSetFontSize: (s: FontSizePreset) => void
   /** 打开「系统自检」弹窗(状态由上层 App 托管,避免桌面/移动两个实例重复)。 */
   onOpenSelfCheck: () => void
   /** 头像尺寸:桌面 md,移动端 sm。 */
@@ -41,14 +57,17 @@ interface AccountMenuProps {
 }
 
 /**
- * 右上角头像区域 + 下拉菜单(参考 beecount-cloud):
- * 把原“更多”导航、主题色(亮/暗/跟随系统)、退出登录收进头像下拉
- * (查看日志 / GitHub 仍在外侧)。
+ * 右上角头像区域 + 下拉菜单:
+ * 把原“更多”导航、护眼主题/界面字体/全局字号、语言切换与退出登录收进头像下拉。
  */
 export default function AccountMenu({
   navItems,
   mode,
   onSetMode,
+  font,
+  onSetFont,
+  fontSize,
+  onSetFontSize,
   onOpenSelfCheck,
   size = 'md',
 }: AccountMenuProps) {
@@ -56,6 +75,7 @@ export default function AccountMenu({
   const currentLocale = normalizeLocale(i18nInstance.resolvedLanguage || i18nInstance.language)
   useInterfaceLanguage()
   const [open, setOpen] = useState(false)
+  const [openSelect, setOpenSelect] = useState<OpenSelectKey>(null)
   const ref = useRef<HTMLDivElement | null>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
   const location = useLocation()
@@ -65,21 +85,33 @@ export default function AccountMenu({
     () => typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches,
   )
 
-  // 点击外部关闭
+  // 点击外部关闭（Radix Select Portal 打开时忽略外部点击，防止菜单误关）
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
-      if (open && ref.current && !ref.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null
+      if (
+        open &&
+        openSelect === null &&
+        ref.current &&
+        !ref.current.contains(target) &&
+        !target?.closest('[data-radix-popper-content-wrapper]')
+      ) {
         setOpen(false)
       }
     }
     document.addEventListener('pointerdown', onPointerDown)
     return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [open])
+  }, [open, openSelect])
 
   // 路由变化时关闭
   useEffect(() => {
     setOpen(false)
+    setOpenSelect(null)
   }, [location.pathname])
+
+  const handleSelectOpenChange = (key: Exclude<OpenSelectKey, null>) => (isOpen: boolean) => {
+    setOpenSelect(prev => (isOpen ? key : prev === key ? null : prev))
+  }
 
   const avatarSize = size === 'sm' ? 'w-6 h-6' : 'w-7 h-7'
 
@@ -88,9 +120,9 @@ export default function AccountMenu({
       className="relative"
       ref={ref}
       onMouseEnter={canHover ? () => setOpen(true) : undefined}
-      onMouseLeave={canHover ? () => setOpen(false) : undefined}
+      onMouseLeave={canHover ? () => { if (openSelect === null) setOpen(false) } : undefined}
       onKeyDown={event => {
-        if (event.key !== 'Escape' || !open) return
+        if (event.key !== 'Escape' || !open || openSelect !== null) return
         event.stopPropagation()
         setOpen(false)
         trigger.current?.focus()
@@ -113,7 +145,7 @@ export default function AccountMenu({
       {open && (
         // top-full + pt-2:用透明内边距桥接头像与菜单,hover 移入不断开
         <div className="absolute right-0 top-full pt-2 z-50">
-          <div className="scrollbar max-h-[calc(100dvh-8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-56 max-w-[calc(100vw-3.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-border/60 bg-card/95 p-1.5 shadow-xl backdrop-blur md:max-h-[calc(100dvh-5rem)]">
+          <div className="scrollbar max-h-[calc(100dvh-8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-border/60 bg-card/95 p-1.5 shadow-xl backdrop-blur md:max-h-[calc(100dvh-5rem)]">
           {/* 原“更多”导航 */}
           {navItems.map(({ to, icon: Icon, label }) => {
             const isActive = location.pathname.startsWith(to)
@@ -136,19 +168,79 @@ export default function AccountMenu({
 
           <div className="my-1 h-px bg-border/50" />
 
-          <div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2 gap-y-1 px-2 py-1">
-            <div className={preferenceRow} role="group" aria-label={t('account.themeTitle')}>
-              <p className="text-[11px] text-muted-foreground">{t('account.themeTitle')}</p>
-              <div className="flex gap-0.5 rounded-lg bg-accent/30 p-0.5">
-                {THEME_OPTIONS.map(({ value, icon: Icon, labelKey }) => {
-                  const label = t(`account.theme.${labelKey}`)
-                  return <button key={value} type="button" title={label} aria-label={label} aria-pressed={mode === value}
-                    className={preferenceOption} onClick={() => onSetMode(value)}>
-                    <Icon aria-hidden="true" className="h-4 w-4" />
-                  </button>
-                })}
-              </div>
+          <div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2.5 gap-y-1.5 px-2 py-1.5">
+            <div className={preferenceRow}>
+              <span className="text-[11px] text-muted-foreground">{t('account.themeTitle')}</span>
+              <Select
+                value={mode}
+                onValueChange={value => onSetMode(value as ThemePreset)}
+                open={openSelect === 'theme'}
+                onOpenChange={handleSelectOpenChange('theme')}
+              >
+                <SelectTrigger className={selectTriggerClass} aria-label={t('account.themeTitle')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="z-[60]">
+                  {THEME_PRESETS.map(item => (
+                    <SelectItem key={item.value} value={item.value} className={selectItemClass}>
+                      <span className="inline-flex items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className="h-2.5 w-2.5 shrink-0 rounded-full border border-border/70"
+                          style={{
+                            background: `linear-gradient(135deg, ${item.swatch} 50%, ${item.accent} 50%)`,
+                          }}
+                        />
+                        <span>{t(`account.theme.${item.value}`)}</span>
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
+
+            <div className={preferenceRow}>
+              <span className="text-[11px] text-muted-foreground">{t('account.fontTitle')}</span>
+              <Select
+                value={font}
+                onValueChange={value => onSetFont(value as FontPreset)}
+                open={openSelect === 'font'}
+                onOpenChange={handleSelectOpenChange('font')}
+              >
+                <SelectTrigger className={selectTriggerClass} aria-label={t('account.fontTitle')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="z-[60]">
+                  {FONT_PRESETS.map(item => (
+                    <SelectItem key={item} value={item} className={selectItemClass}>
+                      {t(`account.font.${item}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className={preferenceRow}>
+              <span className="text-[11px] text-muted-foreground">{t('account.fontSizeTitle')}</span>
+              <Select
+                value={fontSize}
+                onValueChange={value => onSetFontSize(value as FontSizePreset)}
+                open={openSelect === 'fontSize'}
+                onOpenChange={handleSelectOpenChange('fontSize')}
+              >
+                <SelectTrigger className={selectTriggerClass} aria-label={t('account.fontSizeTitle')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="z-[60]">
+                  {FONT_SIZE_PRESETS.map(item => (
+                    <SelectItem key={item} value={item} className={selectItemClass}>
+                      {t(`account.fontSize.${item}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
             <div className={preferenceRow} role="group" aria-label={t('language.title')}>
               <p className="text-[11px] text-muted-foreground">{t('language.menuLabel')}</p>
               <div className="flex gap-0.5 rounded-lg bg-accent/30 p-0.5">
