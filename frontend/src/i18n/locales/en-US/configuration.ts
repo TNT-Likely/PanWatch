@@ -169,7 +169,11 @@ export const configuration = {
   pat: {
     title: 'MCP access tokens',
     descriptionBeforeEndpoint: 'Let MCP clients such as Claude connect to this PanWatch endpoint (',
-    descriptionAfterEndpoint: ') with read-only access to quotes and portfolio data. Plaintext tokens are shown only once.',
+    descriptionAfterEndpoint: '). Tokens are read-only by default; write access also enables changes through MCP. Plaintext tokens are shown only once.',
+    allowWrite: 'Allow MCP writes (mcp:write)',
+    allowWriteHint: 'Allows changes through the write tools available on this instance. Give it only to clients you trust.',
+    scopeRead: 'Read-only',
+    scopeWrite: 'Read and write',
     loadFailed: 'Failed to load tokens',
     nameRequired: 'Describe what this token will be used for',
     created: 'Token created. Save it now because it will not be shown again.',
