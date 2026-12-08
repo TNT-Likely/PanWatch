@@ -59,7 +59,7 @@ def test_create_pat_returns_plaintext_once(monkeypatch):
 def test_create_pat_rejects_unknown_scope(monkeypatch):
     """创建 PAT 拒绝不支持的 scope"""
     client, _ = _setup(monkeypatch)
-    resp = client.post("/api/pats", json={"name": "x", "scopes": ["mcp:write"]})
+    resp = client.post("/api/pats", json={"name": "x", "scopes": ["mcp:admin"]})
     assert resp.status_code == 400
 
 
