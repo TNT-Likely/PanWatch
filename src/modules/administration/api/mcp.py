@@ -19,6 +19,8 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
+from src.modules.administration.mcp_common import execute_config_tool
+from src.modules.administration.mcp_report_tools import HANDLERS, TOOLS
 from src.modules.administration.pat import (
     SCOPE_MCP_READ,
     hash_token,
@@ -38,7 +40,7 @@ DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "PanWatch", "version": "0.1.0"}
 
 # 只读工具白名单(复用助手工具定义,新增工具自动纳入)
-READ_TOOL_NAMES = {t["function"]["name"] for t in ASSISTANT_TOOLS}
+READ_TOOL_NAMES = {t["function"]["name"] for t in [*ASSISTANT_TOOLS, *TOOLS]}
 
 # last_used 写入节流窗口(秒),避免每次 tool call 都写库
 _LAST_USED_THROTTLE_S = 60
@@ -191,7 +193,7 @@ def prune_mcp_logs(retention_days: int = MCP_LOG_RETENTION_DAYS) -> int:
 def _mcp_tools() -> list[dict]:
     """ASSISTANT_TOOLS(OpenAI function schema)→ MCP tool 列表。"""
     tools = []
-    for t in ASSISTANT_TOOLS:
+    for t in [*ASSISTANT_TOOLS, *TOOLS]:
         fn = t["function"]
         tools.append(
             {
@@ -227,10 +229,14 @@ async def _handle_tools_call(params: dict, db: Session, pat: dict, req_id) -> JS
     start = time.perf_counter()
     err: str | None = None
     try:
-        text = await execute_tool(db, name, args if isinstance(args, dict) else {})
+        call_args = args if isinstance(args, dict) else {}
+        if name in HANDLERS:
+            text = await execute_config_tool(db, HANDLERS[name], call_args)
+        else:
+            text = await execute_tool(db, name, call_args)
         is_error = text.startswith("工具执行出错")
         if is_error:
-            err = text
+            err = "report operation failed" if name in HANDLERS else text
         return _rpc_result(
             req_id,
             {"content": [{"type": "text", "text": text}], "isError": is_error},
@@ -245,7 +251,7 @@ async def _handle_tools_call(params: dict, db: Session, pat: dict, req_id) -> JS
             str(name),
             "error" if err else "ok",
             err,
-            _summarize_args(args if isinstance(args, dict) else {}),
+            None if name in HANDLERS else _summarize_args(args if isinstance(args, dict) else {}),
             duration_ms,
             pat.get("client_ip"),
         )
