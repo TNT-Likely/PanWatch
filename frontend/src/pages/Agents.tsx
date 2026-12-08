@@ -13,6 +13,7 @@ import { localizeAgentDescription, localizeAgentName } from '@/i18n/agent-labels
 import { getCurrentLocale } from '@/i18n'
 import { browserTimezone } from '@panwatch/base-ui'
 import ResearchConfigDialog from '@/components/ResearchConfigDialog'
+import { configToCron, parseCronToConfig, type ScheduleConfig, type ScheduleType } from '@/lib/agent-schedule'
 
 interface AgentConfig {
   id: number
@@ -83,63 +84,6 @@ interface AgentsHealth {
       error: string
     }
   }>
-}
-
-// 调度类型
-type ScheduleType = 'daily' | 'weekdays' | 'interval' | 'cron'
-
-interface ScheduleConfig {
-  type: ScheduleType
-  time?: string      // HH:MM 格式
-  interval?: number  // 分钟数
-  cron?: string      // 自定义 cron
-}
-
-// cron 转友好配置
-function parseCronToConfig(cron: string): ScheduleConfig {
-  if (!cron) return { type: 'daily', time: '15:30' }
-
-  const parts = cron.trim().split(/\s+/)
-  if (parts.length !== 5) return { type: 'cron', cron }
-
-  const [minute, hour, , , dayOfWeek] = parts
-
-  // 检测间隔模式 */N
-  if (minute.startsWith('*/')) {
-    const interval = parseInt(minute.slice(2))
-    if (!isNaN(interval)) return { type: 'interval', interval }
-  }
-
-  // 检测每天或工作日
-  const m = parseInt(minute)
-  const h = parseInt(hour)
-  if (!isNaN(m) && !isNaN(h)) {
-    const time = `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`
-    if (dayOfWeek === '1-5') return { type: 'weekdays', time }
-    if (dayOfWeek === '*') return { type: 'daily', time }
-  }
-
-  return { type: 'cron', cron }
-}
-
-// 友好配置转 cron
-function configToCron(config: ScheduleConfig): string {
-  switch (config.type) {
-    case 'daily': {
-      const [h, m] = (config.time || '15:30').split(':')
-      return `${parseInt(m)} ${parseInt(h)} * * *`
-    }
-    case 'weekdays': {
-      const [h, m] = (config.time || '15:30').split(':')
-      return `${parseInt(m)} ${parseInt(h)} * * 1-5`
-    }
-    case 'interval':
-      return `*/${config.interval || 30} * * * *`
-    case 'cron':
-      return config.cron || '0 15 * * *'
-    default:
-      return '0 15 * * *'
-  }
 }
 
 // 友好显示调度
