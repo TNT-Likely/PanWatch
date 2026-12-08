@@ -3,34 +3,98 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
+  :root,
+  :root[data-theme="claude"] {
     color-scheme: light;
-    --background: 220 20% 97%;
-    --foreground: 220 20% 10%;
+    --background: 45 44% 96%;
+    --foreground: 36 9% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 220 20% 10%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 220 20% 10%;
-    --primary: 234 85% 55%;
+    --card-foreground: 36 9% 11%;
+    --popover: 48 56% 98%;
+    --popover-foreground: 36 9% 11%;
+    --primary: 14 57% 46%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 15% 94%;
-    --secondary-foreground: 220 15% 40%;
-    --muted: 220 15% 94%;
-    --muted-foreground: 220 10% 50%;
-    --accent: 220 15% 92%;
-    --accent-foreground: 220 20% 10%;
-    --destructive: 0 72% 51%;
+    --secondary: 44 37% 92%;
+    --secondary-foreground: 39 10% 28%;
+    --muted: 44 37% 92%;
+    --muted-foreground: 38 11% 35%;
+    --accent: 44 33% 89%;
+    --accent-foreground: 36 9% 11%;
+    --destructive: 0 62% 45%;
     --destructive-foreground: 0 0% 100%;
-    --success: 152 60% 42%;
+    --success: 154 61% 26%;
     --success-foreground: 0 0% 100%;
     --market-red: 350 83% 47%;
     --market-green: 160 84% 30%;
     --market-up: var(--market-red);
     --market-down: var(--market-green);
     --market-flat: 215 16% 47%;
-    --border: 220 15% 90%;
-    --input: 220 15% 90%;
-    --ring: 234 85% 55%;
+    --border: 41 27% 84%;
+    --input: 41 27% 84%;
+    --ring: 14 57% 46%;
+    --radius: 0.75rem;
+    --base-size: 14px;
+  }
+
+  :root[data-theme="crisp"] {
+    color-scheme: light;
+    --background: 214 47% 97%;
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 224 76% 48%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 213 42% 95%;
+    --secondary-foreground: 215 25% 27%;
+    --muted: 213 42% 95%;
+    --muted-foreground: 216 19% 38%;
+    --accent: 214 38% 91%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 0 74% 42%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 163 94% 24%;
+    --success-foreground: 0 0% 100%;
+    --market-red: 350 83% 47%;
+    --market-green: 160 84% 30%;
+    --market-up: var(--market-red);
+    --market-down: var(--market-green);
+    --market-flat: 215 16% 47%;
+    --border: 215 39% 90%;
+    --input: 215 39% 90%;
+    --ring: 224 76% 48%;
+    --radius: 0.875rem;
+  }
+
+  :root[data-theme="solarized-light"] {
+    color-scheme: light;
+    --background: 44 87% 94%;
+    --foreground: 200 19% 22%;
+    --card: 45 79% 93%;
+    --card-foreground: 200 19% 22%;
+    --popover: 43 88% 97%;
+    --popover-foreground: 200 19% 22%;
+    --primary: 206 77% 37%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 46 42% 88%;
+    --secondary-foreground: 196 15% 33%;
+    --muted: 46 42% 88%;
+    --muted-foreground: 197 13% 37%;
+    --accent: 45 38% 85%;
+    --accent-foreground: 200 19% 22%;
+    --destructive: 1 69% 43%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 80 100% 21%;
+    --success-foreground: 0 0% 100%;
+    --market-red: 350 83% 47%;
+    --market-green: 160 84% 30%;
+    --market-up: var(--market-red);
+    --market-down: var(--market-green);
+    --market-flat: 215 16% 47%;
+    --border: 44 34% 81%;
+    --input: 44 34% 81%;
+    --ring: 206 77% 37%;
     --radius: 0.75rem;
   }
 
@@ -62,6 +126,93 @@
     --ring: 234 85% 62%;
   }
 
+  :root[data-theme="nord"] {
+    color-scheme: dark;
+    --background: 220 16% 18%;
+    --foreground: 218 27% 94%;
+    --card: 220 16% 22%;
+    --card-foreground: 218 27% 94%;
+    --popover: 219 16% 24%;
+    --popover-foreground: 218 27% 94%;
+    --primary: 193 43% 67%;
+    --primary-foreground: 219 24% 11%;
+    --secondary: 221 17% 25%;
+    --secondary-foreground: 219 25% 85%;
+    --muted: 221 17% 25%;
+    --muted-foreground: 220 18% 67%;
+    --accent: 220 16% 28%;
+    --accent-foreground: 218 27% 94%;
+    --destructive: 355 79% 72%;
+    --destructive-foreground: 219 24% 11%;
+    --success: 92 28% 65%;
+    --success-foreground: 219 24% 11%;
+    --market-red: 350 89% 60%;
+    --market-green: 158 64% 52%;
+    --market-flat: 215 16% 57%;
+    --border: 220 16% 29%;
+    --input: 220 16% 29%;
+    --ring: 193 43% 67%;
+    --radius: 0.75rem;
+  }
+
+  :root[data-theme="one-dark"] {
+    color-scheme: dark;
+    --background: 216 13% 15%;
+    --foreground: 217 25% 90%;
+    --card: 220 13% 18%;
+    --card-foreground: 217 25% 90%;
+    --popover: 221 15% 20%;
+    --popover-foreground: 217 25% 90%;
+    --primary: 207 82% 66%;
+    --primary-foreground: 218 23% 9%;
+    --secondary: 221 15% 22%;
+    --secondary-foreground: 218 17% 77%;
+    --muted: 221 15% 22%;
+    --muted-foreground: 219 13% 65%;
+    --accent: 220 14% 25%;
+    --accent-foreground: 217 25% 90%;
+    --destructive: 355 79% 72%;
+    --destructive-foreground: 218 23% 9%;
+    --success: 95 38% 62%;
+    --success-foreground: 218 23% 9%;
+    --market-red: 350 89% 60%;
+    --market-green: 158 64% 52%;
+    --market-flat: 215 16% 57%;
+    --border: 220 14% 25%;
+    --input: 220 14% 25%;
+    --ring: 207 82% 66%;
+    --radius: 0.75rem;
+  }
+
+  :root[data-theme="catppuccin"] {
+    color-scheme: dark;
+    --background: 240 21% 12%;
+    --foreground: 226 64% 88%;
+    --card: 240 21% 15%;
+    --card-foreground: 226 64% 88%;
+    --popover: 240 20% 17%;
+    --popover-foreground: 226 64% 88%;
+    --primary: 267 84% 81%;
+    --primary-foreground: 249 27% 10%;
+    --secondary: 240 20% 19%;
+    --secondary-foreground: 227 35% 80%;
+    --muted: 240 20% 19%;
+    --muted-foreground: 229 25% 71%;
+    --accent: 238 19% 22%;
+    --accent-foreground: 226 64% 88%;
+    --destructive: 343 81% 75%;
+    --destructive-foreground: 249 27% 10%;
+    --success: 115 54% 76%;
+    --success-foreground: 249 27% 10%;
+    --market-red: 350 89% 60%;
+    --market-green: 158 64% 52%;
+    --market-flat: 215 16% 57%;
+    --border: 237 16% 23%;
+    --input: 237 16% 23%;
+    --ring: 267 84% 81%;
+    --radius: 0.75rem;
+  }
+
   :root[data-market-color-scheme="green-up"] {
     --market-up: var(--market-green);
     --market-down: var(--market-red);
@@ -71,19 +222,63 @@
     --market-up: var(--market-red);
     --market-down: var(--market-green);
   }
+
+  :root,
+  :root[data-font="claude"] {
+    --font-heading: "Georgia", "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+    --font-body: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  }
+
+  :root[data-font="sans"] {
+    --font-heading: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --font-body: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  :root[data-font="mono"] {
+    --font-heading: "JetBrains Mono", "Cascadia Code", "Microsoft YaHei", monospace;
+    --font-body: "JetBrains Mono", "Cascadia Code", "Microsoft YaHei", monospace;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  :root[data-font="fira"] {
+    --font-heading: "Cascadia Code", "Fira Code", "Microsoft YaHei", monospace;
+    --font-body: "Cascadia Code", "Fira Code", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas, monospace;
+  }
+
+  :root[data-font="source"] {
+    --font-heading: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-body: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  :root[data-font="serif"] {
+    --font-heading: "Georgia", "Noto Serif SC", "Songti SC", "SimSun", serif;
+    --font-body: "Georgia", "Noto Serif SC", "Songti SC", "Microsoft YaHei", serif;
+    --font-mono: "Cascadia Code", Consolas, monospace;
+  }
 }
 
 @layer base {
+  html {
+    font-size: calc(var(--base-size, 14px) * 16 / 14);
+  }
   * {
     @apply border-border;
   }
   body {
     @apply text-foreground antialiased bg-background;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-family: var(--font-body);
+    font-size: var(--base-size, 14px);
     min-height: 100vh;
   }
-  code, .font-mono {
-    font-family: "SF Mono", "Cascadia Code", "Source Code Pro", ui-monospace, monospace;
+  h1, h2, h3, h4 {
+    font-family: var(--font-heading);
+  }
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
   }
 }
 
@@ -151,4 +346,42 @@
   .scrollbar-none::-webkit-scrollbar {
     display: none;
   }
+}
+
+/* 仅在非 14px 标准字号下等比缩放固定像素字号，保持 14px 时与原版完全一致 */
+:root[data-font-size]:not([data-font-size="14"]) .text-\[10px\] {
+  font-size: calc(10 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[11px\] {
+  font-size: calc(11 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[12px\] {
+  font-size: calc(12 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[13px\],
+:root[data-font-size]:not([data-font-size="14"]) .btn-primary,
+:root[data-font-size]:not([data-font-size="14"]) .btn-secondary,
+:root[data-font-size]:not([data-font-size="14"]) .input-field {
+  font-size: calc(13 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[14px\] {
+  font-size: calc(14 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[15px\] {
+  font-size: calc(15 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[16px\] {
+  font-size: calc(16 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[18px\] {
+  font-size: calc(18 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[20px\] {
+  font-size: calc(20 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[22px\] {
+  font-size: calc(22 / 14 * var(--base-size, 14px));
+}
+:root[data-font-size]:not([data-font-size="14"]) .text-\[24px\] {
+  font-size: calc(24 / 14 * var(--base-size, 14px));
 }
