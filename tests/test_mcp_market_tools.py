@@ -2,6 +2,8 @@ import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from src.platform.persistence.models import MCPCallLog
 
 from test_mcp_server import _create_pat, _rpc, client_and_session
@@ -97,6 +99,44 @@ def test_market_reads_reuse_existing_sources(client_and_session, monkeypatch):
     assert ("flow", "AAPL", "US") not in calls
     assert not any(call[0] == "ann" and call[2] == "HK" for call in calls)
 
+
+@pytest.mark.parametrize(
+    ("arguments", "symbol", "market"),
+    [
+        ({"symbol": "00700.HK"}, "00700", "HK"),
+        ({"symbol": "AAPL.US"}, "AAPL", "US"),
+        ({"symbol": "700.HK", "market": "  "}, "00700", "HK"),
+        ({"symbol": "600519", "market": "  "}, "600519", "CN"),
+        ({"symbol": "AAPL", "market": "美股"}, "AAPL", "US"),
+    ],
+)
+def test_stock_news_resolves_market_before_default(client_and_session, monkeypatch, arguments, symbol, market):
+    client, _ = client_and_session
+    token = _create_pat(client)
+    calls = []
+
+    def news(code, since_hours):
+        calls.append(code)
+        return []
+
+    monkeypatch.setattr("src.modules.administration.mcp_market_tools.fetch_stock_news", news)
+    result = _body(_call(client, token, "get_stock_news", arguments))
+    assert (result["symbol"], result["market"]) == (symbol, market)
+    assert calls == [symbol]
+
+
+def test_stock_news_rejects_conflicting_market(client_and_session, monkeypatch):
+    client, _ = client_and_session
+    token = _create_pat(client)
+    monkeypatch.setattr(
+        "src.modules.administration.mcp_market_tools.fetch_stock_news",
+        lambda *_: pytest.fail("conflicting markets must not reach the news provider"),
+    )
+
+    response = _call(client, token, "get_stock_news", {"symbol": "00700.HK", "market": "CN"})
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert "symbol 与 market 不一致" in result["content"][0]["text"]
 
 
 def test_market_failure_keeps_redacted_audit_details(client_and_session, monkeypatch):

@@ -95,7 +95,9 @@ def _resolve_market(value: str | None) -> str | None:
     return found
 
 
-def normalize_instrument(symbol: str, market: str | None) -> tuple[str, str]:
+def normalize_instrument(
+    symbol: str, market: str | None, *, default_market: str | None = None
+) -> tuple[str, str]:
     """Return (symbol, market) using the same CN/HK/US codes as the rest of PanWatch."""
     raw = str(symbol or "").strip().upper().replace(" ", "")
     if not raw:
@@ -114,7 +116,7 @@ def normalize_instrument(symbol: str, market: str | None) -> tuple[str, str]:
     explicit = _resolve_market(market)
     if explicit and implied and explicit != implied:
         raise McpToolError(f"symbol 与 market 不一致: {symbol} / {market}")
-    resolved = explicit or implied
+    resolved = explicit or implied or default_market
     if not resolved:
         raise McpToolError("market 不能为空，请使用 CN、HK 或 US")
     if resolved == "HK" and code.isdigit():
@@ -125,10 +127,7 @@ def normalize_instrument(symbol: str, market: str | None) -> tuple[str, str]:
 
 
 def _instrument_from_args(args: dict, *, default_market: str | None = None) -> tuple[str, str]:
-    market = args.get("market")
-    if market in (None, "") and default_market:
-        market = default_market
-    return normalize_instrument(args.get("symbol"), market)
+    return normalize_instrument(args.get("symbol"), args.get("market"), default_market=default_market)
 
 
 def fetch_capital_flow(symbol: str, market: str):
