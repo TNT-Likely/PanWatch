@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, Cable, Copy, KeyRound, Plus, RefreshCw, ShieldAlert, Terminal, Trash2 } from 'lucide-react'
-import { patsApi, type McpCallLogItem, type PatItem } from '@panwatch/api'
+import { Activity, Cable, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, ShieldAlert, Terminal, Trash2 } from 'lucide-react'
+import { patsApi, type McpCallLogItem, type McpCapabilities, type McpSelfTestResult, type PatItem } from '@panwatch/api'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Switch } from '@panwatch/base-ui/components/ui/switch'
@@ -42,6 +42,9 @@ export default function McpAccessPage() {
   const [logsLoading, setLogsLoading] = useState(false)
   const [logs, setLogs] = useState<McpCallLogItem[]>([])
   const [logsTotal, setLogsTotal] = useState(0)
+  const [caps, setCaps] = useState<McpCapabilities | null>(null)
+  const [testing, setTesting] = useState(false)
+  const [selfTest, setSelfTest] = useState<McpSelfTestResult | null>(null)
 
   const endpointUrl = useMemo(
     () => (typeof window === 'undefined' || !window.location?.origin ? '/mcp' : `${window.location.origin}/mcp`),
@@ -77,6 +80,31 @@ export default function McpAccessPage() {
 
   useEffect(() => { void loadTokens() }, [loadTokens])
   useEffect(() => { void loadLogs(logFilter) }, [loadLogs, logFilter])
+  useEffect(() => {
+    void patsApi.capabilities().then(setCaps).catch(() => {})
+  }, [])
+
+  const runSelfTest = async () => {
+    setTesting(true)
+    try {
+      const res = await patsApi.selfTest()
+      setSelfTest(res)
+      toast(
+        t('configuration:pat.testPassed', {
+          version: res.server_version,
+          read: res.read_tool_count,
+          write: res.write_tool_count,
+          prompts: res.prompt_count,
+          ms: res.latency_ms,
+        }),
+        'success',
+      )
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('configuration:pat.testFailed'), 'error')
+    } finally {
+      setTesting(false)
+    }
+  }
 
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text)
@@ -134,9 +162,9 @@ export default function McpAccessPage() {
             </h1>
             <p className="text-[12px] text-muted-foreground mt-1">{t('configuration:pat.subtitle')}</p>
             <div className="flex flex-wrap items-center gap-2 mt-3">
-              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-primary/10 text-primary font-medium">{t('configuration:pat.statReadTools')}</span>
-              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium">{t('configuration:pat.statWriteTools')}</span>
-              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-accent text-foreground font-medium">{t('configuration:pat.statPrompts')}</span>
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-primary/10 text-primary font-medium">{t('configuration:pat.statReadTools', { count: caps?.read_tool_count ?? 23 })}</span>
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium">{t('configuration:pat.statWriteTools', { count: caps?.write_tool_count ?? 10 })}</span>
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-accent text-foreground font-medium">{t('configuration:pat.statPrompts', { count: caps?.prompt_count ?? 4 })}</span>
               <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 font-medium">{t('configuration:pat.statActiveTokens', { count: activeCount })}</span>
             </div>
           </div>
@@ -148,8 +176,26 @@ export default function McpAccessPage() {
             <Button type="button" variant="secondary" size="sm" className="h-8 shrink-0" onClick={() => copy(endpointUrl)}>
               <Copy className="w-3.5 h-3.5" /> {t('configuration:pat.copyEndpoint')}
             </Button>
+            <Button type="button" variant="outline" size="sm" className="h-8 shrink-0" onClick={() => void runSelfTest()} disabled={testing}>
+              <CheckCircle2 className="w-3.5 h-3.5" /> {testing ? t('configuration:pat.testingConnection') : t('configuration:pat.testConnection')}
+            </Button>
           </div>
         </div>
+        {selfTest ? (
+          <div className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300 space-y-0.5">
+            <div className="font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              {t('configuration:pat.testPassed', {
+                version: selfTest.server_version,
+                read: selfTest.read_tool_count,
+                write: selfTest.write_tool_count,
+                prompts: selfTest.prompt_count,
+                ms: selfTest.latency_ms,
+              })}
+            </div>
+            {selfTest.sample_summary ? <div className="text-muted-foreground break-all">{selfTest.sample_summary}</div> : null}
+          </div>
+        ) : null}
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-6 items-start">

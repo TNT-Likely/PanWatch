@@ -18,7 +18,15 @@ from src.modules.market import price_alert_service
 from src.modules.market.watchlist import add_stock
 from src.modules.portfolio.quantity import normalize_quantity, validate_position_quantity
 from src.platform.marketdata.instruments import infer_asset_type
-from src.platform.persistence.models import Account, Position, Stock
+from src.platform.persistence.models import (
+    Account,
+    Position,
+    PriceAlertDelivery,
+    PriceAlertHit,
+    PriceAlertRule,
+    Stock,
+    StockAgent,
+)
 
 _STYLE_ALIASES = {"short": "short", "短线": "short", "swing": "swing", "波段": "swing", "long": "long", "长线": "long"}
 
@@ -337,11 +345,73 @@ async def import_positions(db: Session, args: dict) -> dict:
     return {"_summary": f"批量导入已完成：新增 {created_n} 条，更新 {updated_n} 条，未列出的既有持仓保持不变。", "dry_run": False, "created": created_n, "updated": updated_n, "accounts_created": new_accs, "stocks_created": new_stocks}
 
 
+async def add_to_watchlist(db: Session, args: dict) -> dict:
+    symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
+    raw_asset = args.get("asset_type")
+    if raw_asset is not None and str(raw_asset).strip().lower() not in {"stock", "etf"}:
+        raise McpToolError("asset_type 仅支持 stock 或 etf")
+    asset_type = str(raw_asset).strip().lower() if raw_asset is not None else None
+    raw_name = str(args.get("name") or args.get("stock_name") or "").strip() or None
+
+    existing = db.query(Stock).filter(Stock.market == market, Stock.symbol == symbol).first()
+    if existing is not None:
+        changed = False
+        if raw_name and existing.name != raw_name:
+            existing.name = raw_name
+            changed = True
+        if asset_type and existing.asset_type != asset_type:
+            existing.asset_type = asset_type
+            changed = True
+        if changed:
+            db.commit()
+            db.refresh(existing)
+        return {
+            "_summary": f"标的 {market}:{symbol}（{existing.name}）已在自选股列表中。",
+            "created": False,
+            "stock": {"id": existing.id, "symbol": existing.symbol, "name": existing.name, "market": existing.market, "asset_type": existing.asset_type or "stock"},
+        }
+
+    stock = _ensure_stock(db, symbol=symbol, market=market, stock_name=raw_name, asset_type=asset_type)
+    return {
+        "_summary": f"已将 {market}:{symbol}（{stock.name}）加入自选股列表。",
+        "created": True,
+        "stock": {"id": stock.id, "symbol": stock.symbol, "name": stock.name, "market": stock.market, "asset_type": stock.asset_type or "stock"},
+    }
+
+
+async def remove_from_watchlist(db: Session, args: dict) -> dict:
+    symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
+    stock = db.query(Stock).filter(Stock.market == market, Stock.symbol == symbol).first()
+    if stock is None:
+        raise McpToolError(f"自选股中不存在 {market}:{symbol}")
+    if db.query(Position.id).filter(Position.stock_id == stock.id).first() is not None:
+        raise McpToolError(f"{market}:{symbol} 仍有真实持仓，请先清理持仓后再移出自选")
+
+    rule_ids = [r[0] for r in db.query(PriceAlertRule.id).filter(PriceAlertRule.stock_id == stock.id).all()]
+    hit_q = db.query(PriceAlertHit.id).filter(PriceAlertHit.stock_id == stock.id)
+    if rule_ids:
+        hit_ids = list({r[0] for r in hit_q.all()} | {r[0] for r in db.query(PriceAlertHit.id).filter(PriceAlertHit.rule_id.in_(rule_ids)).all()})
+    else:
+        hit_ids = [r[0] for r in hit_q.all()]
+    if hit_ids:
+        db.query(PriceAlertDelivery).filter(PriceAlertDelivery.hit_id.in_(hit_ids)).delete(synchronize_session=False)
+        db.query(PriceAlertHit).filter(PriceAlertHit.id.in_(hit_ids)).delete(synchronize_session=False)
+    if rule_ids:
+        db.query(PriceAlertRule).filter(PriceAlertRule.id.in_(rule_ids)).delete(synchronize_session=False)
+    db.query(StockAgent).filter(StockAgent.stock_id == stock.id).delete(synchronize_session=False)
+    removed = {"id": stock.id, "symbol": stock.symbol, "name": stock.name, "market": stock.market}
+    db.delete(stock)
+    db.commit()
+    return {"_summary": f"已将 {market}:{symbol}（{removed['name']}）移出自选股（同时清理关联提醒 {len(rule_ids)} 条）。", "removed": removed, "removed_alert_rules": len(rule_ids)}
+
+
 _W_CREATE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
 _W_IDEM = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 _W_DEL = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False}
 
 DOMAIN_WRITE_TOOLS = (
+    (add_to_watchlist, "将股票或 ETF 加入自选股列表（需 mcp:write，重复添加幂等返回）。", {"symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}, "name": {"type": "string"}, "asset_type": {"type": "string", "enum": ["stock", "etf"]}}, ["symbol"], {"title": "Add To Watchlist", **_W_IDEM}),
+    (remove_from_watchlist, "将无实盘持仓的标的移出自选股列表并清理关联提醒（需 mcp:write）。", {"symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}}, ["symbol"], {"title": "Remove From Watchlist", **_W_DEL}),
     (create_price_alert, "创建价格提醒规则（需 mcp:write），支持 direction+target_price 或完整 condition_group。", {"symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}, "stock_name": {"type": "string"}, "name": {"type": "string"}, "direction": {"type": "string", "enum": ["above", "below"]}, "target_price": {"type": "number"}, "condition_group": {"type": "object"}, "enabled": {"type": "boolean", "default": True}, "market_hours_mode": {"type": "string", "enum": ["trading_only", "always"], "default": "trading_only"}, "cooldown_minutes": {"type": "integer", "minimum": 0, "default": 30}, "max_triggers_per_day": {"type": "integer", "minimum": 0, "default": 3}, "repeat_mode": {"type": "string", "enum": ["repeat", "once"], "default": "repeat"}, "expire_at": {"type": "string"}, "notify_channel_ids": {"type": "array", "items": {"type": "integer"}}}, ["symbol"], {"title": "Create Price Alert", **_W_CREATE}),
     (update_price_alert, "修改已有价格提醒规则（需 mcp:write）。", {"rule_id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "enabled": {"type": "boolean"}, "direction": {"type": "string", "enum": ["above", "below"]}, "target_price": {"type": "number"}, "condition_group": {"type": "object"}, "market_hours_mode": {"type": "string", "enum": ["trading_only", "always"]}, "cooldown_minutes": {"type": "integer", "minimum": 0}, "max_triggers_per_day": {"type": "integer", "minimum": 0}, "repeat_mode": {"type": "string", "enum": ["repeat", "once"]}, "expire_at": {"type": "string"}, "notify_channel_ids": {"type": "array", "items": {"type": "integer"}}}, ["rule_id"], {"title": "Update Price Alert", **_W_IDEM}),
     (delete_price_alert, "删除指定价格提醒规则及触发历史（需 mcp:write）。", {"rule_id": {"type": "integer", "minimum": 1}}, ["rule_id"], {"title": "Delete Price Alert", **_W_DEL}),

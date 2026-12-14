@@ -19,14 +19,22 @@ from src.modules.administration.mcp_market_tools import (
 )
 from src.modules.market import price_alert_service
 from src.modules.market.monitoring_health import monitoring_health
+from src.modules.portfolio.portfolio_benchmark import DEFAULT_BENCHMARK, INDEX_TENCENT, build_attribution, build_portfolio_benchmark
+from src.modules.portfolio.portfolio_diagnostics import diagnose_positions
 from src.modules.portfolio.quantity import normalize_quantity
+from src.modules.strategy.entry_candidates import list_entry_candidates
+from src.modules.strategy.strategy_engine import list_strategy_signals
 from src.platform.marketdata.models import MARKETS
 from src.platform.persistence.models import (
     Account,
     AnalysisHistory,
+    MarketScanSnapshot,
     NotifyChannel,
     PaperTradingPosition,
     Position,
+    PriceAlertDelivery,
+    PriceAlertHit,
+    PriceAlertRule,
     Stock,
 )
 
@@ -61,6 +69,66 @@ def fetch_fundamentals(symbol: str, market: str):
     from src.platform.marketdata.marketdata_client import get_market_data
 
     return get_market_data().fundamentals([symbol], market=market)
+
+
+_OVERVIEW_INDICES = (
+    {"symbol": "000001", "name": "上证指数", "market": "CN", "tencent_symbol": "sh000001", "response_symbol": "000001"},
+    {"symbol": "399001", "name": "深证成指", "market": "CN", "tencent_symbol": "sz399001", "response_symbol": "399001"},
+    {"symbol": "399006", "name": "创业板指", "market": "CN", "tencent_symbol": "sz399006", "response_symbol": "399006"},
+    {"symbol": "HSI", "name": "恒生指数", "market": "HK", "tencent_symbol": "hkHSI", "response_symbol": "HSI"},
+    {"symbol": "IXIC", "name": "纳斯达克", "market": "US", "tencent_symbol": "usIXIC", "response_symbol": ".IXIC"},
+    {"symbol": "DJI", "name": "道琼斯", "market": "US", "tencent_symbol": "usDJI", "response_symbol": ".DJI"},
+)
+_FX_DEFAULTS = {"CN": 1.0, "HK": 0.92, "US": 7.25}
+
+
+def fetch_index_quotes(tencent_symbols: list[str]) -> list[dict]:
+    """Fetch major market index quotes. Tests may patch this function."""
+    from src.platform.marketdata.marketdata_client import get_market_data
+
+    return list(get_market_data().index_quotes(tencent_symbols) or [])
+
+
+def fetch_discovery_data(market: str, limit: int) -> tuple[list[dict], list[dict]]:
+    """Fetch hot boards and hot stocks for a market. Tests may patch this function."""
+    from src.platform.marketdata.collectors.discovery_collector import EastMoneyDiscoveryCollector
+
+    collector = EastMoneyDiscoveryCollector()
+    boards: list[dict] = []
+    if market == "CN":
+        for b in collector.fetch_hot_boards(market=market, mode="gainers", limit=limit) or []:
+            boards.append({"code": b.code, "name": b.name, "change_pct": b.change_pct, "turnover": b.turnover})
+    stocks = [
+        {"symbol": s.symbol, "market": s.market, "name": s.name, "price": s.price, "change_pct": s.change_pct, "turnover": s.turnover}
+        for s in (collector.fetch_hot_stocks(market=market, mode="turnover", limit=limit) or [])
+    ]
+    return boards, stocks
+
+
+def fetch_position_quotes(stocks: list[Stock]) -> dict[tuple[str, str], float]:
+    """Fetch latest prices for held stocks grouped by market. Tests may patch this function."""
+    from src.platform.marketdata.marketdata_client import md_quote_rows
+
+    grouped: dict[str, list[str]] = {}
+    for s in stocks:
+        grouped.setdefault(s.market, []).append(s.symbol)
+    prices: dict[tuple[str, str], float] = {}
+    for market, syms in grouped.items():
+        try:
+            for item in md_quote_rows(syms, market) or []:
+                price = item.get("current_price")
+                if price is not None:
+                    prices[(market, str(item.get("symbol") or "").upper())] = float(price)
+        except Exception:
+            continue
+    return prices
+
+
+def fetch_opportunities_data(*, market: str, min_score: float, limit: int, include_signals: bool) -> dict:
+    """Read entry candidates and strategy signals. Tests may patch this function."""
+    cand_res = list_entry_candidates(market=market, status="active", min_score=min_score, limit=limit)
+    sig_res = list_strategy_signals(market=market, status="active", min_score=min_score, limit=limit) if include_signals else {"items": []}
+    return {"candidates": cand_res, "signals": sig_res}
 
 
 def _report_market(row: AnalysisHistory) -> str | None:
@@ -258,13 +326,196 @@ async def list_price_alerts(db: Session, args: dict) -> dict:
     return {"_summary": f"共找到 {len(items)} 条价格提醒规则。", "count": len(items), "items": items}
 
 
+async def get_market_overview(db: Session, args: dict) -> dict:
+    market = _resolve_market(args.get("market")) if args.get("market") not in (None, "") else None
+    hot_limit = _bounded_int(args.get("hot_limit"), "hot_limit", 6, 1, 15)
+    targets = [idx for idx in _OVERVIEW_INDICES if not market or idx["market"] == market]
+    observed_at = datetime.now(UTC).isoformat()
+
+    indices: list[dict] = []
+    try:
+        raw_quotes = await asyncio.to_thread(fetch_index_quotes, [idx["tencent_symbol"] for idx in targets])
+        qmap = {str(q.get("symbol") or ""): q for q in raw_quotes if isinstance(q, dict)}
+        for idx in targets:
+            q = qmap.get(idx["response_symbol"]) or qmap.get(idx["symbol"]) or {}
+            indices.append({"symbol": idx["symbol"], "name": idx["name"], "market": idx["market"], "price": q.get("current_price"), "change_pct": q.get("change_pct"), "change_amount": q.get("change_amount")})
+    except Exception:
+        indices = []
+
+    hot_market = market or "CN"
+    hot_boards: list[dict] = []
+    hot_stocks: list[dict] = []
+    discovery_source = "live"
+    try:
+        hot_boards, hot_stocks = await asyncio.to_thread(fetch_discovery_data, hot_market, hot_limit)
+    except Exception:
+        discovery_source = "snapshot"
+    if not hot_stocks:
+        discovery_source = "snapshot"
+        latest = db.query(MarketScanSnapshot.snapshot_date).filter(MarketScanSnapshot.stock_market == hot_market).order_by(MarketScanSnapshot.snapshot_date.desc()).first()
+        if latest:
+            snaps = db.query(MarketScanSnapshot).filter(MarketScanSnapshot.stock_market == hot_market, MarketScanSnapshot.snapshot_date == latest[0]).order_by(MarketScanSnapshot.score_seed.desc()).limit(hot_limit).all()
+            hot_stocks = [{"symbol": s.stock_symbol, "market": s.stock_market, "name": s.stock_name or s.stock_symbol, "price": (s.quote or {}).get("price") or (s.quote or {}).get("current_price"), "change_pct": (s.quote or {}).get("change_pct")} for s in snaps]
+
+    idx_preview = "，".join(f"{i['name']} {i['change_pct']:+.2f}%" for i in indices if isinstance(i.get("change_pct"), (int, float))) or "指数行情暂不可用"
+    return {
+        "_summary": f"市场总览（{market or 'CN/HK/US'}）：{idx_preview}；热门板块 {len(hot_boards)} 个，热点股 {len(hot_stocks)} 只（source={discovery_source}）。",
+        "observed_at": observed_at, "market": market or "ALL", "hot_market": hot_market,
+        "discovery_source": discovery_source, "indices": indices, "hot_boards": hot_boards[:hot_limit], "hot_stocks": hot_stocks[:hot_limit],
+    }
+
+
+async def list_opportunities(_db: Session, args: dict) -> dict:
+    market = _resolve_market(args.get("market")) or "" if args.get("market") not in (None, "") else ""
+    min_score_raw = args.get("min_score", 0)
+    if isinstance(min_score_raw, bool):
+        raise McpToolError("min_score 必须是 0 到 100 的数字")
+    try:
+        min_score = float(min_score_raw)
+    except (TypeError, ValueError) as exc:
+        raise McpToolError("min_score 必须是 0 到 100 的数字") from exc
+    if not (0 <= min_score <= 100):
+        raise McpToolError("min_score 必须在 0 到 100 之间")
+    limit = _bounded_int(args.get("limit"), "limit", 10, 1, 30)
+    include_signals = bool(args.get("include_signals", True))
+
+    data = await asyncio.to_thread(fetch_opportunities_data, market=market, min_score=min_score, limit=limit, include_signals=include_signals)
+    cand_raw = (data.get("candidates") or {}).get("items") or []
+    sig_raw = (data.get("signals") or {}).get("items") or []
+    candidates = [
+        {"symbol": c.get("stock_symbol") or c.get("symbol"), "market": c.get("stock_market") or c.get("market"), "name": c.get("stock_name") or c.get("name"), "score": c.get("score"), "strategy": c.get("strategy") or c.get("strategy_code"), "action": c.get("action") or c.get("signal"), "status": c.get("status"), "snapshot_date": c.get("snapshot_date"), "reason": str(c.get("reason") or c.get("summary") or "")[:200]}
+        for c in cand_raw[:limit]
+    ]
+    signals = [
+        {"symbol": s.get("stock_symbol") or s.get("symbol"), "market": s.get("stock_market") or s.get("market"), "name": s.get("stock_name") or s.get("name"), "score": s.get("score"), "strategy_code": s.get("strategy_code"), "signal": s.get("signal") or s.get("action"), "risk_level": s.get("risk_level"), "snapshot_date": s.get("snapshot_date")}
+        for s in sig_raw[:limit]
+    ]
+    return {
+        "_summary": f"机会候选池共 {len(candidates)} 条，策略信号 {len(signals)} 条（market={market or 'ALL'}, min_score={min_score}）。",
+        "market": market or "ALL", "min_score": min_score, "candidate_count": len(candidates), "signal_count": len(signals),
+        "candidates": candidates, "signals": signals,
+    }
+
+
+async def get_portfolio_diagnostics(db: Session, args: dict) -> dict:
+    scope = str(args.get("scope") or "live").strip().lower()
+    if scope not in {"live", "paper"}:
+        raise McpToolError("scope 仅支持 live 或 paper")
+    include_benchmark = bool(args.get("include_benchmark", False))
+    benchmark_code = str(args.get("benchmark") or DEFAULT_BENCHMARK).strip()
+    if benchmark_code not in INDEX_TENCENT:
+        raise McpToolError(f"benchmark 仅支持 {', '.join(INDEX_TENCENT.keys())}")
+    days = _bounded_int(args.get("days"), "days", 60, 20, 250)
+
+    holdings: list[dict] = []
+    cash_cny = 0.0
+    if scope == "live":
+        accounts = db.query(Account).filter(Account.enabled == True).all()  # noqa: E712
+        cash_cny = round(sum(float(a.available_funds or 0.0) for a in accounts), 2)
+        stock_ids = {p.stock_id for a in accounts for p in (a.positions or [])}
+        stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all() if stock_ids else []
+        stock_map = {s.id: s for s in stocks}
+        prices = await asyncio.to_thread(fetch_position_quotes, stocks) if stocks else {}
+        seen: dict[tuple[str, str], dict] = {}
+        for acc in accounts:
+            for pos in acc.positions or []:
+                stock = stock_map.get(pos.stock_id)
+                if not stock:
+                    continue
+                fx = _FX_DEFAULTS.get(stock.market, 1.0)
+                qty = normalize_quantity(pos.quantity)
+                cost_cny = float(pos.cost_price) * qty * fx
+                live_px = prices.get((stock.market, stock.symbol.upper()))
+                mv_cny = (live_px * qty * fx) if live_px is not None else cost_cny
+                pnl_cny = (mv_cny - cost_cny) if live_px is not None else 0.0
+                key = (stock.market, stock.symbol)
+                if key in seen:
+                    seen[key]["quantity"] = round(seen[key]["quantity"] + qty, 8)
+                    seen[key]["market_value"] += mv_cny
+                    seen[key]["unrealized_pnl"] += pnl_cny
+                else:
+                    row = {"symbol": stock.symbol, "market": stock.market, "name": stock.name, "quantity": qty, "fx": fx, "market_value": mv_cny, "unrealized_pnl": pnl_cny, "strategy_code": pos.trading_style or "swing"}
+                    seen[key] = row
+                    holdings.append(row)
+    else:
+        for pp in db.query(PaperTradingPosition).filter(PaperTradingPosition.status == "open").all():
+            fx = _FX_DEFAULTS.get(pp.stock_market, 1.0)
+            px = float(pp.current_price if pp.current_price is not None else pp.entry_price or 0.0)
+            qty = normalize_quantity(pp.quantity)
+            holdings.append({"symbol": pp.stock_symbol, "market": pp.stock_market, "name": pp.stock_name or pp.stock_symbol, "quantity": qty, "fx": fx, "market_value": px * qty * fx, "unrealized_pnl": float(pp.unrealized_pnl or 0.0), "strategy_code": pp.strategy_code or ""})
+
+    diag = diagnose_positions(holdings)
+    total_mv = float(diag.get("total_market_value") or 0.0)
+    total_equity = round(total_mv + cash_cny, 2) if scope == "live" else total_mv
+    exposure_pct = round(total_mv / total_equity * 100, 2) if total_equity > 0 else None
+
+    benchmark_summary = None
+    attribution_items: list[dict] = []
+    if include_benchmark and holdings:
+        try:
+            bench = await asyncio.to_thread(build_portfolio_benchmark, holdings, days=days, benchmark_code=benchmark_code)
+            if isinstance(bench, dict):
+                benchmark_summary = {k: v for k, v in bench.items() if k != "curve"}
+            attribution_items = (await asyncio.to_thread(build_attribution, holdings, days=days, benchmark_code=benchmark_code) or [])[:10]
+        except Exception:
+            benchmark_summary = None
+
+    return {
+        "_summary": f"组合诊断（scope={scope}）：共 {diag['position_count']} 只持仓，总市值 {total_mv:.2f} CNY，HHI={diag['hhi']:.2f}，最大单仓 {diag['max_weight'] * 100:.1f}%，风险提示 {len(diag['alerts'])} 条。",
+        "scope": scope, "diagnostics": diag,
+        "cash_cny": cash_cny if scope == "live" else None, "total_equity_cny": total_equity, "exposure_pct": exposure_pct,
+        "benchmark": benchmark_summary, "attribution": attribution_items,
+    }
+
+
+async def list_alert_hits(db: Session, args: dict) -> dict:
+    rule_id = _positive_int(args["rule_id"], "rule_id") if args.get("rule_id") not in (None, "") else None
+    today_only_raw = args.get("today_only")
+    if today_only_raw is not None and not isinstance(today_only_raw, bool):
+        raise McpToolError("today_only 必须是布尔值")
+    today_only = (rule_id is None) if today_only_raw is None else today_only_raw
+    limit = _bounded_int(args.get("limit"), "limit", 20, 1, 100)
+
+    q = db.query(PriceAlertHit)
+    if rule_id is not None:
+        q = q.filter(PriceAlertHit.rule_id == rule_id)
+    if today_only:
+        start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+        q = q.filter(PriceAlertHit.trigger_time >= start)
+    hits = q.order_by(PriceAlertHit.trigger_time.desc(), PriceAlertHit.id.desc()).limit(limit).all()
+    rule_ids = {h.rule_id for h in hits if h.rule_id is not None}
+    stock_ids = {h.stock_id for h in hits if h.stock_id is not None}
+    hit_ids = [h.id for h in hits]
+    rule_map = {r.id: r for r in db.query(PriceAlertRule).filter(PriceAlertRule.id.in_(rule_ids)).all()} if rule_ids else {}
+    stock_map = {s.id: s for s in db.query(Stock).filter(Stock.id.in_(stock_ids)).all()} if stock_ids else {}
+    delivery_counts: dict[int, int] = {}
+    if hit_ids:
+        for d in db.query(PriceAlertDelivery.hit_id).filter(PriceAlertDelivery.hit_id.in_(hit_ids)).all():
+            delivery_counts[d[0]] = delivery_counts.get(d[0], 0) + 1
+
+    items = []
+    for h in hits:
+        rule, stock = rule_map.get(h.rule_id), stock_map.get(h.stock_id)
+        items.append({
+            "id": h.id, "rule_id": h.rule_id, "rule_name": (rule.name if rule else "") or "提醒",
+            "symbol": stock.symbol if stock else "", "name": stock.name if stock else "", "market": stock.market if stock else "CN",
+            "trigger_time": _iso(h.trigger_time), "trigger_snapshot": h.trigger_snapshot or {},
+            "notify_success": bool(h.notify_success), "notify_error": h.notify_error or "",
+            "delivery_count": delivery_counts.get(h.id, 0),
+        })
+    return {"_summary": f"共找到 {len(items)} 条价格提醒命中记录（today_only={today_only}）。", "count": len(items), "today_only": today_only, "rule_id": rule_id, "items": items}
+
+
 _READ_HINT = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 _EXT_HINT = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
 
 DOMAIN_READ_TOOLS = (
     (search_stocks, "按代码或名称搜索标的，返回精确 (market, symbol, name, asset_type)。", {"query": {"type": "string"}, "market": _MARKET_PROP, "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}}, ["query"], {"title": "Search Stocks", **_READ_HINT}),
     (get_market_status, "查询 CN/HK/US 三地交易所当前交易日历状态、时区与时段。", {}, [], {"title": "Get Market Status", **_READ_HINT}),
+    (get_market_overview, "聚合查询 CN/HK/US 核心大盘指数与热门板块/热点股（实时失败时自动回退本地扫描快照）。", {"market": _MARKET_PROP, "hot_limit": {"type": "integer", "minimum": 1, "maximum": 15, "default": 6}}, [], {"title": "Get Market Overview", **_EXT_HINT}),
     (get_stock_fundamentals, "查询个股基本面摘要（估值与财报核心指标）。", {"symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}}, ["symbol"], {"title": "Get Stock Fundamentals", **_EXT_HINT}),
+    (list_opportunities, "查询 PanWatch 机会候选池与活跃策略信号（支持按市场和最低评分过滤）。", {"market": _MARKET_PROP, "min_score": {"type": "number", "minimum": 0, "maximum": 100, "default": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10}, "include_signals": {"type": "boolean", "default": True}}, [], {"title": "List Opportunities", **_READ_HINT}),
+    (get_portfolio_diagnostics, "只读诊断实盘或模拟盘组合的集中度（HHI）、最大单仓、市场分布、仓位占比与风险提示，可选附加基准对比与归因。", {"scope": {"type": "string", "enum": ["live", "paper"], "default": "live"}, "include_benchmark": {"type": "boolean", "default": False}, "benchmark": {"type": "string", "enum": ["000300", "000905", "000016", "399006", "000001"], "default": "000300"}, "days": {"type": "integer", "minimum": 20, "maximum": 250, "default": 60}}, [], {"title": "Get Portfolio Diagnostics", **_EXT_HINT}),
     (get_monitoring_health, "只读查询价格提醒扫描心跳、规则健康、日额度与分渠道投递统计（不含密钥）。", {"limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}, [], {"title": "Get Monitoring Health", **_READ_HINT}),
     (get_notification_channels, "只读列出通知渠道 ID、名称、类型、启用与默认状态（不含密钥或 Webhook）。", {}, [], {"title": "Get Notification Channels", **_READ_HINT}),
     (list_analysis_reports, "按标的/市场/Agent 列出近期已保存的 AI 分析报告元数据与摘要。", {"symbol": _SYMBOL_PROP, "market": _MARKET_PROP, "agent_name": {"type": "string"}, "since_days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 30}, "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10}}, [], {"title": "List Analysis Reports", **_READ_HINT}),
@@ -272,4 +523,5 @@ DOMAIN_READ_TOOLS = (
     (list_accounts, "列出实盘交易账户列表（ID、名称、可用资金、启用状态、持仓条数）。", {"include_disabled": {"type": "boolean", "default": False}}, [], {"title": "List Accounts", **_READ_HINT}),
     (list_positions, "结构化列出实盘和/或模拟盘持仓，支持按账户、市场、代码过滤。", {"scope": {"type": "string", "enum": ["live", "paper", "all"], "default": "all"}, "account_id": {"type": "integer", "minimum": 1}, "market": _MARKET_PROP, "symbol": _SYMBOL_PROP}, [], {"title": "List Positions", **_READ_HINT}),
     (list_price_alerts, "列出已配置的价格提醒规则，支持按标的、市场、启停过滤。", {"symbol": _SYMBOL_PROP, "market": _MARKET_PROP, "enabled": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, [], {"title": "List Price Alerts", **_READ_HINT}),
+    (list_alert_hits, "查询价格提醒命中历史（默认今日命中；传 rule_id 可查看指定规则历史与推送结果）。", {"rule_id": {"type": "integer", "minimum": 1}, "today_only": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}, [], {"title": "List Alert Hits", **_READ_HINT}),
 )

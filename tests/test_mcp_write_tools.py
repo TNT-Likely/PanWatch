@@ -6,6 +6,7 @@ from src.platform.persistence.models import Account, Position, PriceAlertRule, S
 from test_mcp_server import EXPECTED_READ_TOOLS, _create_pat, _rpc, client_and_session  # noqa: F401
 
 EXPECTED_WRITE_TOOLS = {
+    "add_to_watchlist", "remove_from_watchlist",
     "create_price_alert", "update_price_alert", "delete_price_alert",
     "create_account", "update_account", "upsert_position", "delete_position", "import_positions",
 }
@@ -85,3 +86,27 @@ def test_alerts_accounts_positions_and_batch_import(client_and_session):
     with TestSession() as db:
         assert db.query(Position).count() == 3
         assert db.query(Account).count() == 2
+
+
+def test_watchlist_write_tools_and_position_guard(client_and_session):
+    client, TestSession = client_and_session
+    tok = _create_pat(client, name="rw", scopes=["mcp:read", "mcp:write"])
+
+    added = _ok(_call(client, tok, "add_to_watchlist", {"symbol": "510300", "market": "CN", "name": "沪深300ETF", "asset_type": "etf"}))
+    assert added["created"] is True and added["stock"]["asset_type"] == "etf"
+    again = _ok(_call(client, tok, "add_to_watchlist", {"symbol": "510300", "market": "CN"}))
+    assert again["created"] is False and again["stock"]["id"] == added["stock"]["id"]
+
+    _ok(_call(client, tok, "create_price_alert", {"symbol": "510300", "market": "CN", "direction": "below", "target_price": 3.5}))
+    acc_id = _ok(_call(client, tok, "create_account", {"name": "GuardAcc"}))["account"]["id"]
+    pos_id = _ok(_call(client, tok, "upsert_position", {"account_id": acc_id, "symbol": "510300", "market": "CN", "quantity": 100, "cost_price": 3.8}))["position"]["position_id"]
+
+    blocked = _call(client, tok, "remove_from_watchlist", {"symbol": "510300", "market": "CN"}).json()["result"]
+    assert blocked["isError"] is True and "持仓" in blocked["content"][0]["text"]
+
+    _ok(_call(client, tok, "delete_position", {"position_id": pos_id}))
+    removed = _ok(_call(client, tok, "remove_from_watchlist", {"symbol": "510300", "market": "CN"}))
+    assert removed["removed"]["symbol"] == "510300" and removed["removed_alert_rules"] == 1
+    with TestSession() as db:
+        assert db.query(Stock).filter(Stock.symbol == "510300").first() is None
+        assert db.query(PriceAlertRule).count() == 0

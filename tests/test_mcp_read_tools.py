@@ -7,9 +7,12 @@ from types import SimpleNamespace
 from src.platform.persistence.models import (
     Account,
     AnalysisHistory,
+    MarketScanSnapshot,
     NotifyChannel,
     PaperTradingPosition,
     Position,
+    PriceAlertDelivery,
+    PriceAlertHit,
     PriceAlertRule,
     Stock,
 )
@@ -66,3 +69,59 @@ def test_read_domain_tools_and_secret_redaction(client_and_session, monkeypatch)
     assert reports["count"] == 1 and "sk-secret99999" not in json.dumps(reports)
     full = _ok(_call(client, token, "get_analysis_report", {"report_id": reports["items"][0]["id"]}))
     assert "[redacted]" in full["report"]["content"] and "sk-secret99999" not in full["report"]["content"]
+
+
+def test_market_overview_opportunities_diagnostics_and_alert_hits(client_and_session, monkeypatch):
+    client, TestSession = client_and_session
+    token = _create_pat(client, name="analyst")
+
+    with TestSession() as db:
+        acc = Account(name="主账户", available_funds=20000.0, enabled=True)
+        s1 = Stock(symbol="600519", name="贵州茅台", market="CN", asset_type="stock")
+        s2 = Stock(symbol="AAPL", name="Apple", market="US", asset_type="stock")
+        db.add_all([acc, s1, s2])
+        db.flush()
+        db.add_all([
+            Position(account_id=acc.id, stock_id=s1.id, quantity=100, cost_price=1500.0, trading_style="long"),
+            Position(account_id=acc.id, stock_id=s2.id, quantity=10, cost_price=200.0, trading_style="swing"),
+            PaperTradingPosition(stock_symbol="00700", stock_name="腾讯控股", stock_market="HK", quantity=100, entry_price=380.0, current_price=400.0, unrealized_pnl=2000.0, status="open"),
+            MarketScanSnapshot(snapshot_date="2026-12-14", stock_symbol="300750", stock_market="CN", stock_name="宁德时代", source="scan", score_seed=88.0, quote={"price": 250.0, "change_pct": 3.5}),
+        ])
+        rule = PriceAlertRule(stock_id=s1.id, name="茅台跌破提醒", enabled=True, condition_group={"op": "and", "items": [{"type": "price", "op": "<=", "value": 1550}]})
+        db.add(rule)
+        db.flush()
+        hit = PriceAlertHit(rule_id=rule.id, stock_id=s1.id, trigger_time=datetime.now(timezone.utc).replace(tzinfo=None), trigger_snapshot={"price": 1540.0}, notify_success=True, notify_error="")
+        db.add(hit)
+        db.flush()
+        db.add(PriceAlertDelivery(hit_id=hit.id, channel_key="lark:1", event_id="evt-1", title="茅台提醒", content="触发价格 1540", status="sent"))
+        db.commit()
+        rule_id = rule.id
+
+    monkeypatch.setattr("src.modules.administration.mcp_read_tools.fetch_index_quotes", lambda syms: [{"symbol": "000001", "current_price": 3400.0, "change_pct": 0.85, "change_amount": 28.5}])
+    monkeypatch.setattr("src.modules.administration.mcp_read_tools.fetch_discovery_data", lambda m, l: ([{"code": "BK01", "name": "半导体", "change_pct": 2.4, "turnover": 1.2e10}], [{"symbol": "600519", "market": "CN", "name": "贵州茅台", "price": 1560.0, "change_pct": 1.2, "turnover": 5e9}]))
+    overview = _ok(_call(client, token, "get_market_overview", {"market": "CN", "hot_limit": 5}))
+    assert overview["discovery_source"] == "live" and overview["indices"][0]["price"] == 3400.0 and len(overview["hot_boards"]) == 1
+
+    monkeypatch.setattr("src.modules.administration.mcp_read_tools.fetch_discovery_data", lambda m, l: (_ for _ in ()).throw(RuntimeError("upstream down")))
+    fallback = _ok(_call(client, token, "get_market_overview", {"market": "CN"}))
+    assert fallback["discovery_source"] == "snapshot" and fallback["hot_stocks"][0]["symbol"] == "300750"
+
+    monkeypatch.setattr("src.modules.administration.mcp_read_tools.fetch_opportunities_data", lambda **kw: {"candidates": {"items": [{"stock_symbol": "510300", "stock_market": "CN", "stock_name": "沪深300ETF", "score": 82.5, "strategy": "momentum", "action": "watch", "status": "active", "snapshot_date": "2026-12-14", "reason": "放量突破"}]}, "signals": {"items": [{"stock_symbol": "510300", "stock_market": "CN", "stock_name": "沪深300ETF", "score": 82.5, "strategy_code": "momentum", "signal": "buy", "risk_level": "medium", "snapshot_date": "2026-12-14"}]}})
+    opps = _ok(_call(client, token, "list_opportunities", {"market": "CN", "min_score": 70}))
+    assert opps["candidate_count"] == 1 and opps["signal_count"] == 1 and opps["candidates"][0]["symbol"] == "510300"
+
+    monkeypatch.setattr("src.modules.administration.mcp_read_tools.fetch_position_quotes", lambda stocks: {("CN", "600519"): 1600.0, ("US", "AAPL"): 210.0})
+    diag_live = _ok(_call(client, token, "get_portfolio_diagnostics", {"scope": "live"}))
+    assert diag_live["diagnostics"]["position_count"] == 2 and diag_live["cash_cny"] == 20000.0 and diag_live["exposure_pct"] > 0
+    diag_paper = _ok(_call(client, token, "get_portfolio_diagnostics", {"scope": "paper"}))
+    assert diag_paper["diagnostics"]["position_count"] == 1
+
+    hits_today = _ok(_call(client, token, "list_alert_hits"))
+    assert hits_today["count"] == 1 and hits_today["items"][0]["delivery_count"] == 1
+    hits_rule = _ok(_call(client, token, "list_alert_hits", {"rule_id": rule_id, "today_only": False}))
+    assert hits_rule["count"] == 1 and hits_rule["items"][0]["symbol"] == "600519"
+
+    caps = client.get("/api/pats/mcp-capabilities").json()
+    assert caps["read_tool_count"] == 23 and caps["write_tool_count"] == 10 and caps["prompt_count"] == 4
+    selftest = client.post("/api/pats/mcp-self-test").json()
+    assert selftest["ok"] is True and selftest["read_tool_count"] == 23 and selftest["sample_tool"] == "get_market_status"

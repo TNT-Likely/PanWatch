@@ -79,8 +79,10 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | | `get_watchlist` | 列出 A 股 / 港股 / 美股自选清单。 |
 | | `list_accounts` | 结构化列出实盘账户（ID、名称、可用资金、启用状态、持仓条数）。 |
 | | `list_positions` | 结构化列出实盘/模拟盘持仓，支持按 `scope`、`account_id`、`market`、`symbol` 过滤。 |
-| **行情与数据** | `search_stocks` | 按中文名或代码搜索精确 `(market, symbol, name, asset_type)`。 |
+| | `get_portfolio_diagnostics` | 组合风险诊断（HHI 集中度、最大单仓、市场分布、现金仓位、风险提示），可选附加基准对比与收益归因。 |
+| **行情与机会** | `search_stocks` | 按中文名或代码搜索精确 `(market, symbol, name, asset_type)`。 |
 | | `get_market_status` | 查询 CN/HK/US 交易日历实时状态（交易中/休市/午休）、时区与时段。 |
+| | `get_market_overview` | 聚合查询三大市场核心大盘指数与热门板块/热点股（实时失败时自动回退本地扫描快照）。 |
 | | `get_stock_quote` | 获取个股最新行情快照（价格、涨跌幅、成交量）。 |
 | | `get_technical_analysis` | 获取趋势、MACD、RSI、支撑位、压力位技术面摘要。 |
 | | `get_stock_fundamentals` | 获取估值与基本面摘要。 |
@@ -88,10 +90,12 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | | `get_stock_news` | 个股聚合新闻（`limit` 1–20，`since_hours` 1–720）。 |
 | | `get_stock_announcements` | A 股监管公告元数据（`since_days` 1–365，`limit` 1–20）。 |
 | | `get_northbound_flow` | 北向资金当日市场级快照（单位：亿元）。 |
+| | `list_opportunities` | 查询 PanWatch 机会候选池与活跃策略信号（支持按市场、最低评分过滤）。 |
 | **研报与监控** | `get_stock_suggestions` | 查询单只标的近期 AI 建议与分析摘录。 |
 | | `list_analysis_reports` | 检索已保存的分析报告（含 `tradingagents`、`daily_report`、`premarket_outlook`）。 |
 | | `get_analysis_report` | 读取单份报告完整截断正文（按 `report_id` 或 `symbol`，自动脱敏凭据片段）。 |
 | | `list_price_alerts` | 列出价格提醒规则，支持按标的/市场/启停过滤。 |
+| | `list_alert_hits` | 查询价格提醒命中历史（默认今日命中，或按 `rule_id` 查单条规则历史与投递数）。 |
 | | `get_monitoring_health` | 只读查询提醒扫描心跳、规则健康、日触发额度与分渠道投递统计。 |
 | | `get_notification_channels` | 列出已配置通知渠道的 ID、名称、类型、启用与默认标记（不含密钥）。 |
 
@@ -99,6 +103,7 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 
 | 工具名 | 用途与防护 |
 | --- | --- |
+| `add_to_watchlist` / `remove_from_watchlist` | 幂等添加股票/ETF 到自选股，或移除无实盘持仓的自选标的并清理关联提醒。 |
 | `create_price_alert` | 创建价格提醒，支持简易参数（`direction` + `target_price`）或完整 AND/OR `condition_group`。 |
 | `update_price_alert` | 更新提醒阈值、组合条件、启停、冷却、日上限、到期时间或目标渠道。 |
 | `delete_price_alert` | 删除指定提醒规则及其命中记录。 |
