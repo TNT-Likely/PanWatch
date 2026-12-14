@@ -155,6 +155,45 @@ def test_saved_channel_is_not_verified_until_successful_test(setup, monkeypatch)
     assert not client.get("/api/onboarding").json()["channels"][0]["verified"]
 
 
+def test_channel_test_failure_reports_the_underlying_reason(setup, monkeypatch):
+    """测试失败时必须带上底层原因，而不是只丢一句“发送失败”。"""
+    client, factory = setup
+    response = client.post("/api/channels", json={"name": "TG", "type": "telegram", "config": {"bot_token": "t", "chat_id": "-1"}})
+    channel_id = response.json()["id"]
+    monkeypatch.setattr(channels.NotifierManager, "add_channel", lambda *a: None)
+    async def failure(*a, **kw):
+        return {"success": False, "error": "telegram 发送失败: Telegram API 错误: Bad Request: chat not found"}
+    monkeypatch.setattr(channels.NotifierManager, "notify_with_result", failure)
+
+    failed = client.post(f"/api/channels/{channel_id}/test")
+    assert failed.status_code == 500
+    assert "chat not found" in failed.json()["detail"]["message"]
+
+
+def test_channel_test_persists_the_migrated_supergroup_chat_id(setup, monkeypatch):
+    """群组升级为超级群后，新 chat_id 要写回渠道配置，且仍判定为已验证。"""
+    client, factory = setup
+    response = client.post("/api/channels", json={"name": "TG", "type": "telegram", "config": {"bot_token": "t", "chat_id": "-5092912875"}})
+    channel_id = response.json()["id"]
+    monkeypatch.setattr(channels.NotifierManager, "add_channel", lambda *a: None)
+
+    async def success(self, *a, **kw):
+        self.telegram_migrations = {"-5092912875": "-1006031292438"}
+        return {"success": True}
+    monkeypatch.setattr(channels.NotifierManager, "notify_with_result", success)
+
+    ok = client.post(f"/api/channels/{channel_id}/test")
+    assert ok.status_code == 200
+    assert "-1006031292438" in ok.json()["message"]
+    with factory() as db:
+        stored = db.query(NotifyChannel).filter(NotifyChannel.id == channel_id).one()
+        assert stored.config["chat_id"] == "-1006031292438"
+    # 指纹包含渠道配置：迁移后必须用新指纹记录校验结果，否则 onboarding 误判未验证。
+    assert client.get("/api/onboarding").json()["channels"][0]["verified"] is True
+    # 指纹包含渠道配置：迁移后必须用新指纹记录校验结果，否则 onboarding 误判未验证。
+    assert client.get("/api/onboarding").json()["channels"][0]["verified"] is True
+
+
 def test_only_enabled_unexpired_alerts_for_selected_stock_count(setup):
     client, factory = setup
     client.patch("/api/onboarding", json={"stock_id": 1})

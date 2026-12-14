@@ -108,7 +108,7 @@ def test_initialize_handshake(client_and_session):
 
 
 def test_tools_list_discovery(client_and_session):
-    """tools/list 暴露 7 个只读工具,含 inputSchema"""
+    """tools/list 暴露 11 个只读工具,含 inputSchema"""
     client, _ = client_and_session
     token = _create_pat(client)
     r = client.post(
@@ -125,9 +125,14 @@ def test_tools_list_discovery(client_and_session):
         "get_technical_analysis",
         "get_stock_suggestions",
         "get_watchlist",
+        "get_capital_flow",
+        "get_stock_news",
+        "get_stock_announcements",
+        "get_northbound_flow",
         "list_analysis_reports",
         "get_analysis_report",
     }
+    assert len(tools) == len(names)
     assert all("inputSchema" in t for t in tools)
 
 

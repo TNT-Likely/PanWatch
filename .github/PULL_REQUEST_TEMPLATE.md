@@ -28,6 +28,15 @@ Commands and results:
 <!-- Exact commands actually executed and their outcomes.
 Explain why any otherwise relevant check is not applicable. -->
 
+### Test report
+<!-- Required for external pull requests touching production code (exempt for docs/tests-only PRs,
+repository owner PRs, or when a maintainer applies `pr:qa-exempt`).
+Run isolated QA with `.agents/skills/panwatch-local-delivery`, upload the sanitized offline ZIP
+report to this PR, and paste the GitHub attachment link and SHA256 below:
+[Download the test report (ZIP)](https://github.com/user-attachments/files/<id>/<report>.zip)
+ZIP SHA256: <64-hex>
+-->
+
 ## Acceptance evidence
 
 Steps:

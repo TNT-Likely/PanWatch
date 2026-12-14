@@ -9,7 +9,7 @@
 - index.html：离线可打开，先展示需求、操作、截图、业务数据对照、逐项状态和限制。
 - OPEN.md：解压打开说明、版本、自动验收时间和当前人工验收环境状态。
 - evidence/：脱敏截图和 JSON；引用使用包内相对路径。
-- manifest.json：文件大小/hash、业务 SHA/内容 hash、构建 hash、run ID、技能版本/hash。
+- manifest.json：文件大小/hash、业务 SHA/内容 hash、构建 hash、run ID、技能版本/hash。为满足 `PR policy` 机械校验，至少包含顶层字段 `base_sha`（当前 PR head SHA）、`run_id`、`skill_version`（例如 `"1.3.0"`）以及 `summary`（含 `failed` 计数）。
 - SHA256SUMS：文件校验表。先完成其他内容，再生成 manifest 的文件清单（不包含 manifest 自身和 SHA256SUMS）；最后校验表包含 manifest，排除校验表自身。ZIP 自身 hash 留在包外。
 
 技术信息置于折叠附录。HTML 图片/样式/脚本均来自包内，不依赖 CDN、运行服务、file:// 或本机绝对路径。检查桌面和窄屏、长路径/JSON 换行及证据引用。

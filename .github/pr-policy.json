@@ -9,6 +9,18 @@
     "needsSplit": "pr:needs-split",
     "needsEvidence": "pr:needs-evidence",
     "hold": "pr:hold",
-    "scopeApproved": "pr:scope-approved"
+    "scopeApproved": "pr:scope-approved",
+    "qaExempt": "pr:qa-exempt"
+  },
+  "qaReport": {
+    "required": true,
+    "exemptAuthors": [
+      "TNT-Likely"
+    ],
+    "minSkillVersion": "1.3.0",
+    "maxZipBytes": 20971520,
+    "maxUncompressedBytes": 52428800,
+    "maxEntries": 500,
+    "fetchTimeoutMs": 15000
   }
 }

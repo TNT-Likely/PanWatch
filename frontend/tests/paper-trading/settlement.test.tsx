@@ -63,11 +63,11 @@ it('shows unknown dates without guessing a weekday', async () => {
   expect(await screen.findByText('待更新交收日历')).toBeTruthy()
 })
 
-it('shows English settlement details in trade history', async () => {
+it('shows quantity and English settlement details in trade history', async () => {
   await i18n.changeLanguage('en-US')
   vi.mocked(paperTradingApi.listTrades).mockResolvedValue({ total: 1, items: [{ id: 1,
     stock_symbol: 'TEST', stock_market: 'US', stock_name: 'Settlement test',
-    quantity: 100, entry_price: 10, exit_price: 11, pnl: 100, pnl_pct: 10,
+    quantity: 100.125, entry_price: 10, exit_price: 11, pnl: 100, pnl_pct: 10,
     exit_reason: 'manual', strategy_code: 'trend_follow', holding_days: 0,
     closed_at: '2026-10-09', settlement_date: '2026-10-13', settlement_status: 'pending',
   }] } as never)
@@ -75,6 +75,10 @@ it('shows English settlement details in trade history', async () => {
   expect(await screen.findByText('Settled available cash')).toBeTruthy()
   await userEvent.click(await screen.findByRole('button', { name: /^Closed trades/ }))
   const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getAllByRole('columnheader').slice(0, 3).map(cell => cell.textContent))
+    .toEqual(['Stock', 'Quantity', 'Entry price'])
+  const row = within(dialog).getByRole('row', { name: /Settlement test/ })
+  expect(within(row).getAllByRole('cell')[1].textContent).toBe('100.125')
   expect(within(dialog).getByText('Cash settlement')).toBeTruthy()
   expect(within(dialog).getByText('Pending')).toBeTruthy()
   expect(within(dialog).getByText('2026-10-13')).toBeTruthy()

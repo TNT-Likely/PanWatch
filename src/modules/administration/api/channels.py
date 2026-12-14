@@ -120,11 +120,59 @@ async def test_channel(channel_id: int, db: Session = Depends(get_db)):
         )
     except Exception as exc:
         record_check(db, "channel", channel.id, identity, False)
-        raise api_error(500, "channel_test_failed", "测试通知发送失败") from exc
+        raise api_error(500, "channel_test_failed", _failure_message(exc, english)) from exc
+
+    # 群组升级为超级群后旧 chat_id 失效：Telegram 会给出新的 chat_id，
+    # 这里把它写回渠道配置，避免用户每次都要手工改。
+    migrated_chat_id = _persist_telegram_migration(db, channel, notifier)
+    if migrated_chat_id:
+        # 指纹包含渠道配置：迁移后 chat_id 变了，必须用新指纹记录校验结果，
+        # 否则 onboarding 的 verified() 会拿旧指纹比对，误判为“未验证”。
+        identity = channel_fingerprint(channel)
 
     if result.get("success"):
         record_check(db, "channel", channel.id, identity, True)
-        return {"ok": True, "message": "Test notification sent" if english else "测试通知发送成功"}
+        if migrated_chat_id:
+            message = (
+                f"Telegram group was migrated to a supergroup; chat_id updated to {migrated_chat_id}"
+                if english
+                else f"Telegram 群组已升级为超级群，chat_id 已自动更新为 {migrated_chat_id}"
+            )
+        else:
+            message = "Test notification sent" if english else "测试通知发送成功"
+        return {"ok": True, "message": message}
     else:
         record_check(db, "channel", channel.id, identity, False)
-        raise api_error(500, "channel_test_failed", "测试通知发送失败")
+        raise api_error(
+            500,
+            "channel_test_failed",
+            _failure_message(result.get("error"), english),
+        )
+
+
+def _failure_message(detail: object, english: bool) -> str:
+    """把底层失败原因带进错误信息，别只丢一句“发送失败”。"""
+    base = "Test notification failed" if english else "测试通知发送失败"
+    text = str(detail or "").strip()
+    if not text:
+        return base
+    return f"{base}: {text}"
+
+
+def _persist_telegram_migration(
+    db: Session, channel: NotifyChannel, notifier: NotifierManager
+) -> str:
+    """把 Telegram 升级后的新 chat_id 写回渠道配置，返回新 id（没有则空）。"""
+    if channel.type != "telegram":
+        return ""
+    config = dict(channel.config or {})
+    new_chat_id = (getattr(notifier, "telegram_migrations", {}) or {}).get(
+        str(config.get("chat_id") or "")
+    )
+    if not new_chat_id or new_chat_id == str(config.get("chat_id") or ""):
+        return ""
+    config["chat_id"] = new_chat_id
+    channel.config = config
+    db.commit()
+    db.refresh(channel)
+    return new_chat_id

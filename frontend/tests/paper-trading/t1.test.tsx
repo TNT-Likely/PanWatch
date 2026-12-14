@@ -35,6 +35,21 @@ beforeEach(async () => {
 })
 afterEach(cleanup)
 
+it('shows the position quantity and the sellable quantity in adjacent columns', async () => {
+  vi.mocked(paperTradingApi.listPositions).mockResolvedValue([locked, {
+    ...locked, id: 2, stock_market: 'US', stock_name: '部分可卖', quantity: 12.34567,
+    sellable_quantity: 2.125, sell_block_reason: null,
+  }])
+  render(<MarketColorProvider><PaperTradingPage /></MarketColorProvider>)
+  const table = within(await screen.findByRole('table'))
+  expect(table.getAllByRole('columnheader').slice(0, 4).map(cell => cell.textContent))
+    .toEqual(['股票', '数量', '可卖', '入场价'])
+  const lockedRow = within(table.getByRole('row', { name: /今日买入/ }))
+  const partialRow = within(table.getByRole('row', { name: /部分可卖/ }))
+  expect(lockedRow.getAllByRole('cell').slice(1, 3).map(cell => cell.textContent)).toEqual(['100', '0'])
+  expect(partialRow.getAllByRole('cell').slice(1, 3).map(cell => cell.textContent)).toEqual(['12.34567', '2.125'])
+})
+
 it('explains the lock and prevents same-day UI sells while allowing settled sells', async () => {
   render(<MarketColorProvider><PaperTradingPage /></MarketColorProvider>)
   const row = (await screen.findByText('今日买入')).closest('tr')!
