@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from src.modules.administration.mcp_market_tools import MARKET_READ_TOOLS, McpToolError
+from src.modules.administration.mcp_report_tools import REPORT_READ_TOOLS
 from src.modules.administration.pat import (
     PAT_PREFIX,
     SCOPE_MCP_READ,
@@ -82,6 +83,14 @@ async def _execute_market_read(
     return summary + "\n" + json.dumps(result, ensure_ascii=False, default=_json_default)
 
 
+async def _execute_report_read(
+    db: Session, args: dict, *, handler: Callable[[Session, dict], dict]
+) -> str:
+    result = handler(db, args)
+    summary = result.pop("_summary")
+    return summary + "\n" + json.dumps(result, ensure_ascii=False, default=_json_default)
+
+
 for tool in ASSISTANT_TOOLS:
     function = tool["function"]
     name = function["name"]
@@ -98,6 +107,15 @@ for handler, description, properties, required in MARKET_READ_TOOLS:
         description,
         {"type": "object", "properties": properties, "required": required},
         partial(_execute_market_read, handler=handler),
+    )
+
+
+for handler, description, properties in REPORT_READ_TOOLS:
+    _register_read_tool(
+        handler.__name__,
+        description,
+        {"type": "object", "properties": properties, "required": []},
+        partial(_execute_report_read, handler=handler),
     )
 
 
