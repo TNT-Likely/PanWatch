@@ -4,7 +4,6 @@ import { Check, Eye, EyeOff, Plus, Pencil, Trash2, Star, Send, Cpu, Play, Downlo
 import { fetchAPI, type AIService, type AIModel, type NotifyChannel } from '@panwatch/api'
 import { useAvatar, saveAvatar, fileToAvatarDataUrl } from '@/hooks/use-avatar'
 import { buildTemplateImportFeedback, type TemplateImportSummary } from '@/lib/template-import-feedback'
-import PatSection from '@/components/PatSection'
 import MobileConnectionSection from '@/components/MobileConnectionSection'
 import { useGuidedTour } from '@/components/onboarding/GuidedTour'
 import { UserAvatar } from '@/components/UserAvatar'
@@ -685,7 +684,6 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
     { id: 'sec-notify', label: configT('configuration:settingsPage.nav.notifications'), hint: `${enabledChannels.length}/${channels.length} ${configT('configuration:settingsPage.hero.channelsEnabled')}` },
     { id: 'sec-system', label: configT('configuration:settingsPage.nav.system'), hint: health?.timezone ? `TZ ${health.timezone}` : undefined },
     { id: 'sec-appearance', label: configT('configuration:settingsPage.nav.appearance') },
-    { id: 'sec-pat', label: configT('configuration:settingsPage.nav.pat') },
   ]
 
   const scrollTo = (id: string) => {
@@ -1073,9 +1071,6 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
         </section>
 
         <MobileConnectionSection onOpen={onConnectPhone} />
-
-        {/* MCP 访问令牌 */}
-        <PatSection className="lg:col-span-7" />
 
       </div>
 
