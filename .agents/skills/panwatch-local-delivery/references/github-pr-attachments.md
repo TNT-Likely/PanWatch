@@ -38,3 +38,22 @@ ZIP SHA256: `<verified SHA256>`.
 ## 关联 Issue
 
 核对 Issue 的实际需求，再在 PR 正文链接它。仅修复其中一部分时注明本次覆盖范围；完整解决时才使用自动关闭关键词。
+
+## 前后对比截图上传（Gist / PR 图片附件）
+
+为让 PR 正文直接渲染功能前后对比图，且不把二进制截图提交到源码分支，可按以下流程通过 GitHub Gist 上传（当 `gh auth status` 具备 `gist` 权限时全程可命令行自动化）：
+
+1. 先按隐私规则核验所有 `.png` 截图已完成脱敏（无密码、无明文 PAT/API Key、无真实持仓）。
+2. 在私有临时目录创建或克隆一个专用 Gist 仓库（例如 `gh gist create --desc "PanWatch PR #<N> before/after screenshots" README.md` 取得 `<gist_id>`，再 `git clone` 该 Gist 仓库，拷贝脱敏 `.png` 文件提交并推送）。
+3. 取得推送后的完整 commit SHA，构造稳定直链：
+   `https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<commit_sha>/<filename>.png`
+4. 使用 `curl -fsI` 校验每张图片直链返回 `200` 且 `content-type` 为 `image/png`。
+5. 在 PR 正文 `Acceptance evidence` 中用 Markdown 并排表格嵌入：
+
+```markdown
+| Before | After |
+| :---: | :---: |
+| ![Before](https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<sha>/before.png) | ![After](https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<sha>/after.png) |
+```
+
+6. 清理本地临时 Gist clone 目录。如用户有其他已授权图片托管方式或 PR 网页附件上传可用，亦可替代 Gist，但同样必须脱敏并验证图片直链可公网渲染。前后对比截图是 PR 正文的直观预览，不能替代离线 QA 报告 ZIP。
