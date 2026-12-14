@@ -27,9 +27,11 @@ from src.modules.administration.api.settings import get_app_version
 from src.modules.administration.mcp_market_tools import MARKET_READ_TOOLS, McpToolError
 from src.modules.administration.mcp_prompts import get_mcp_prompt, list_mcp_prompts
 from src.modules.administration.mcp_read_tools import DOMAIN_READ_TOOLS
+from src.modules.administration.mcp_write_tools import DOMAIN_WRITE_TOOLS
 from src.modules.administration.pat import (
     PAT_PREFIX,
     SCOPE_MCP_READ,
+    SCOPE_MCP_WRITE,
     hash_token,
     looks_like_pat,
     verify_pat_hash,
@@ -54,28 +56,30 @@ SERVER_INFO = _server_info()
 
 
 @dataclass(frozen=True)
-class ReadTool:
+class McpTool:
     schema: dict
     handler: Callable[[Session, dict], Awaitable[str]]
+    required_scope: str = SCOPE_MCP_READ
 
 
-_READ_TOOLS: dict[str, ReadTool] = {}
+_MCP_TOOLS: dict[str, McpTool] = {}
 
 
-def _register_read_tool(
+def _register_tool(
     name: str,
     description: str,
     input_schema: dict,
     handler: Callable[[Session, dict], Awaitable[str]],
     *,
+    required_scope: str = SCOPE_MCP_READ,
     annotations: dict | None = None,
 ) -> None:
-    if name in _READ_TOOLS:
+    if name in _MCP_TOOLS:
         raise ValueError(f"Duplicate MCP tool: {name}")
     schema: dict = {"name": name, "description": description, "inputSchema": input_schema}
     if annotations:
         schema["annotations"] = dict(annotations)
-    _READ_TOOLS[name] = ReadTool(schema, handler)
+    _MCP_TOOLS[name] = McpTool(schema, handler, required_scope=required_scope)
 
 
 async def _execute_assistant_tool(db: Session, args: dict, *, name: str) -> str:
@@ -100,7 +104,7 @@ _ASSISTANT_OPEN_WORLD = {"get_stock_quote", "get_technical_analysis"}
 for tool in ASSISTANT_TOOLS:
     function = tool["function"]
     name = function["name"]
-    _register_read_tool(
+    _register_tool(
         name,
         function.get("description", ""),
         function.get("parameters", {"type": "object", "properties": {}}),
@@ -109,7 +113,7 @@ for tool in ASSISTANT_TOOLS:
     )
 
 for handler, description, properties, required in MARKET_READ_TOOLS:
-    _register_read_tool(
+    _register_tool(
         handler.__name__,
         description,
         {"type": "object", "properties": properties, "required": required},
@@ -118,11 +122,21 @@ for handler, description, properties, required in MARKET_READ_TOOLS:
     )
 
 for handler, description, properties, required, annotations in DOMAIN_READ_TOOLS:
-    _register_read_tool(
+    _register_tool(
         handler.__name__,
         description,
         {"type": "object", "properties": properties, "required": required},
         partial(_execute_market_read, handler=handler),
+        annotations=annotations,
+    )
+
+for handler, description, properties, required, annotations in DOMAIN_WRITE_TOOLS:
+    _register_tool(
+        handler.__name__,
+        description,
+        {"type": "object", "properties": properties, "required": required},
+        partial(_execute_market_read, handler=handler),
+        required_scope=SCOPE_MCP_WRITE,
         annotations=annotations,
     )
 
@@ -187,6 +201,7 @@ def authenticate_pat(request: Request, db: Session) -> dict:
         "id": row.id,
         "prefix": row.prefix,
         "name": row.name,
+        "scopes": scopes,
         "client_ip": request.client.host if request.client else None,
     }
 
@@ -194,7 +209,7 @@ def authenticate_pat(request: Request, db: Session) -> dict:
 # ──────────────── 审计日志 ────────────────
 
 
-_SECRET_FIELD = r"(?:api[-_ ]?key|authorization|(?:access[-_ ]?)?token|password|secret|cookie)"
+_SECRET_FIELD = r"(?:api[-_ ]?key|authorization|(?:access[-_ ]?)?token|password|secret|cookie|webhook)"
 _SECRET_DETAIL = re.compile(
     rf"""(?i)\b{_SECRET_FIELD}["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:bearer\s+)?[^\s,;&]+)"""
 )
@@ -306,10 +321,14 @@ async def _handle_tools_call(params: dict, db: Session, pat: dict, req_id) -> JS
     args = params.get("arguments") or {}
     if not name:
         return _rpc_error(req_id, -32602, "缺少工具名 name")
-    tool = _READ_TOOLS.get(name) if isinstance(name, str) else None
+    tool = _MCP_TOOLS.get(name) if isinstance(name, str) else None
     if tool is None:
         _write_call_log(pat, str(name), "error", "unknown tool", None, 0, pat.get("client_ip"))
         return _rpc_error(req_id, -32602, f"未知或不允许的工具: {_redact_secrets(str(name))}")
+    if tool.required_scope not in (pat.get("scopes") or {SCOPE_MCP_READ}):
+        reason = f"PAT 缺少所需权限 {tool.required_scope}"
+        _write_call_log(pat, str(name), "error", reason, _summarize_args(args if isinstance(args, dict) else {}), 0, pat.get("client_ip"))
+        return _rpc_error(req_id, -32001, f"{reason}，请创建开启写入权限的令牌")
 
     start = time.perf_counter()
     err: str | None = None
@@ -413,7 +432,8 @@ async def mcp_endpoint(request: Request, db: Session = Depends(get_db)):
     if method == "ping":
         return _rpc_result(req_id, {})
     if method == "tools/list":
-        return _rpc_result(req_id, {"tools": [tool.schema for tool in _READ_TOOLS.values()]})
+        scopes = pat.get("scopes") or {SCOPE_MCP_READ}
+        return _rpc_result(req_id, {"tools": [t.schema for t in _MCP_TOOLS.values() if t.required_scope in scopes]})
     if method == "tools/call":
         return await _handle_tools_call(params, db, pat, req_id)
     if method == "prompts/list":

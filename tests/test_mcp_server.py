@@ -44,8 +44,11 @@ def client_and_session(monkeypatch):
     return TestClient(app), TestSession
 
 
-def _create_pat(client, name="test") -> str:
-    resp = client.post("/api/pats", json={"name": name})
+def _create_pat(client, name="test", scopes=None) -> str:
+    payload = {"name": name}
+    if scopes is not None:
+        payload["scopes"] = scopes
+    resp = client.post("/api/pats", json=payload)
     assert resp.status_code == 200, resp.text
     return resp.json()["token"]
 
