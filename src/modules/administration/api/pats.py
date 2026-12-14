@@ -8,13 +8,13 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from src.modules.administration.pat import SCOPE_MCP_READ, generate_pat
 from src.platform.persistence.database import get_db
-from src.platform.persistence.models import PersonalAccessToken
+from src.platform.persistence.models import MCPCallLog, PersonalAccessToken
 from src.web.errors import api_error
 
 logger = logging.getLogger(__name__)
@@ -94,6 +94,43 @@ def list_pats(db: Session = Depends(get_db)):
         .all()
     )
     return {"items": [_serialize(r) for r in rows]}
+
+
+@router.get("/mcp-logs")
+def list_mcp_logs(
+    limit: int = Query(30, ge=1, le=200),
+    status: str | None = Query(None),
+    tool_name: str | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    """列出近期 MCP 调用审计记录（脱敏元数据，不含密钥或明文令牌）。"""
+    q = db.query(MCPCallLog)
+    if status in {"ok", "error"}:
+        q = q.filter(MCPCallLog.status == status)
+    if tool_name and tool_name.strip():
+        q = q.filter(MCPCallLog.tool_name == tool_name.strip())
+    total = q.count()
+    rows = q.order_by(MCPCallLog.called_at.desc(), MCPCallLog.id.desc()).limit(limit).all()
+    pat_ids = {r.pat_id for r in rows if r.pat_id is not None}
+    pat_names = (
+        {p.id: p.name for p in db.query(PersonalAccessToken).filter(PersonalAccessToken.id.in_(pat_ids)).all()}
+        if pat_ids
+        else {}
+    )
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": r.id, "pat_id": r.pat_id, "pat_prefix": r.pat_prefix,
+                "pat_name": pat_names.get(r.pat_id) if r.pat_id is not None else None,
+                "tool_name": r.tool_name, "status": r.status,
+                "error_message": r.error_message, "args_summary": r.args_summary,
+                "duration_ms": int(r.duration_ms or 0), "client_ip": r.client_ip,
+                "called_at": _iso(r.called_at),
+            }
+            for r in rows
+        ],
+    }
 
 
 @router.delete("/{pat_id}")
