@@ -21,8 +21,24 @@ PAT_PREFIX = "pwmcp_"
 PAT_RANDOM_BYTES = 32          # token_urlsafe 后约 43 字符,256bit 熵
 PAT_DISPLAY_PREFIX_LEN = 14    # 明文前 14 字符,如 pwmcp_a1b2c3d4
 
-# MCP scope(全只读)
+# MCP scopes: read-only by default; write requires explicit opt-in alongside read.
 SCOPE_MCP_READ = "mcp:read"
+SCOPE_MCP_WRITE = "mcp:write"
+ALL_MCP_SCOPES = (SCOPE_MCP_READ, SCOPE_MCP_WRITE)
+
+
+def normalize_pat_scopes(scopes: list[str] | None) -> list[str]:
+    """Validate and canonicalize PAT scopes (defaults to mcp:read; write requires read)."""
+    raw = [SCOPE_MCP_READ] if scopes is None else list(scopes)
+    if not raw:
+        raise ValueError("scopes 不能为空，至少需要 mcp:read")
+    invalid = [s for s in raw if s not in ALL_MCP_SCOPES]
+    if invalid:
+        raise ValueError(f"不支持的 scope: {invalid}")
+    scope_set = set(raw)
+    if SCOPE_MCP_READ not in scope_set:
+        raise ValueError("PAT 必须包含 mcp:read 权限")
+    return [scope for scope in ALL_MCP_SCOPES if scope in scope_set]
 
 
 def hash_token(token: str) -> str:

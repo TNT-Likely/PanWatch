@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from src.modules.administration.pat import SCOPE_MCP_READ, generate_pat
+from src.modules.administration.pat import generate_pat, normalize_pat_scopes
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import MCPCallLog, PersonalAccessToken
 from src.web.errors import api_error
@@ -20,12 +20,10 @@ from src.web.errors import api_error
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_ALLOWED_SCOPES = {SCOPE_MCP_READ}
-
 
 class CreatePatBody(BaseModel):
     name: str = Field("", max_length=100)
-    scopes: list[str] | None = None  # 默认 ["mcp:read"]
+    scopes: list[str] | None = None  # 默认 ["mcp:read"]，可选 ["mcp:read", "mcp:write"]
     expires_in_days: int | None = Field(90, ge=1, le=3650)  # None = 永不过期
 
 
@@ -57,10 +55,10 @@ def _serialize(row: PersonalAccessToken) -> dict:
 @router.post("")
 def create_pat(body: CreatePatBody, db: Session = Depends(get_db)):
     """创建 PAT，返回明文令牌(仅此一次)。"""
-    scopes = body.scopes or [SCOPE_MCP_READ]
-    invalid = [s for s in scopes if s not in _ALLOWED_SCOPES]
-    if invalid:
-        raise api_error(400, "pat_scope_invalid", f"不支持的 scope: {invalid}")
+    try:
+        scopes = normalize_pat_scopes(body.scopes)
+    except ValueError as exc:
+        raise api_error(400, "pat_scope_invalid", str(exc)) from exc
 
     plaintext, token_hash, prefix = generate_pat()
     expires_at = None
