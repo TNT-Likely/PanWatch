@@ -44,8 +44,11 @@ def client_and_session(monkeypatch):
     return TestClient(app), TestSession
 
 
-def _create_pat(client, name="test") -> str:
-    resp = client.post("/api/pats", json={"name": name})
+def _create_pat(client, name="test", scopes=None) -> str:
+    payload = {"name": name}
+    if scopes is not None:
+        payload["scopes"] = scopes
+    resp = client.post("/api/pats", json=payload)
     assert resp.status_code == 200, resp.text
     return resp.json()["token"]
 
@@ -107,8 +110,42 @@ def test_initialize_handshake(client_and_session):
     assert res["serverInfo"]["name"]
 
 
+EXPECTED_READ_TOOLS = {
+    "get_portfolio",
+    "get_stock_quote",
+    "get_technical_analysis",
+    "get_stock_suggestions",
+    "get_watchlist",
+    "get_capital_flow",
+    "get_stock_news",
+    "get_stock_announcements",
+    "get_northbound_flow",
+    "search_stocks",
+    "get_market_status",
+    "get_stock_fundamentals",
+    "get_monitoring_health",
+    "get_notification_channels",
+    "list_analysis_reports",
+    "get_analysis_report",
+    "list_accounts",
+    "list_positions",
+    "list_price_alerts",
+}
+
+EXPECTED_WRITE_TOOLS = {
+    "create_price_alert",
+    "update_price_alert",
+    "delete_price_alert",
+    "create_account",
+    "update_account",
+    "upsert_position",
+    "delete_position",
+    "import_positions",
+}
+
+
 def test_tools_list_discovery(client_and_session):
-    """tools/list 暴露 9 个只读工具,含 inputSchema"""
+    """只读 PAT 的 tools/list 仅暴露 19 个只读工具，含 inputSchema 与 annotations"""
     client, _ = client_and_session
     token = _create_pat(client)
     r = client.post(
@@ -119,18 +156,80 @@ def test_tools_list_discovery(client_and_session):
     assert r.status_code == 200
     tools = r.json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == {
-        "get_portfolio",
-        "get_stock_quote",
-        "get_technical_analysis",
-        "get_stock_suggestions",
-        "get_watchlist",
-        "get_capital_flow",
-        "get_stock_news",
-        "get_stock_announcements",
-        "get_northbound_flow",
-    }
+    assert names == EXPECTED_READ_TOOLS
     assert all("inputSchema" in t for t in tools)
+    assert all(t.get("annotations", {}).get("readOnlyHint") is True for t in tools)
+
+
+def test_tools_list_with_write_scope_and_enforcement(client_and_session):
+    """开启 mcp:write 后可见写工具；只读 PAT 调用写工具被拒绝并记审计日志"""
+    client, _ = client_and_session
+    read_token = _create_pat(client, name="readonly")
+    write_token = _create_pat(client, name="readwrite", scopes=["mcp:read", "mcp:write"])
+
+    # 只请求 mcp:write 缺少 mcp:read 必须拒绝
+    bad_scope = client.post("/api/pats", json={"name": "writeonly", "scopes": ["mcp:write"]})
+    assert bad_scope.status_code == 400
+
+    r_write = client.post(
+        "/mcp",
+        json=_rpc("tools/list"),
+        headers={"Authorization": f"Bearer {write_token}"},
+    )
+    assert r_write.status_code == 200
+    names = {t["name"] for t in r_write.json()["result"]["tools"]}
+    assert names == (EXPECTED_READ_TOOLS | EXPECTED_WRITE_TOOLS)
+
+    # 只读令牌调用写工具 → -32001 且落审计日志
+    denied = client.post(
+        "/mcp",
+        json=_rpc("tools/call", {"name": "create_account", "arguments": {"name": "非法写"}}),
+        headers={"Authorization": f"Bearer {read_token}"},
+    )
+    assert denied.status_code == 200
+    assert denied.json()["error"]["code"] == -32001
+    logs = client.get("/api/pats/mcp-logs").json()["items"]
+    assert len(logs) == 1
+    assert logs[0]["tool_name"] == "create_account"
+    assert logs[0]["status"] == "error"
+    assert logs[0]["pat_name"] == "readonly"
+
+
+def test_prompts_and_streamable_http_methods(client_and_session):
+    """支持 prompts/list、prompts/get 以及 Streamable HTTP GET(405)/DELETE(204)"""
+    client, _ = client_and_session
+    token = _create_pat(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    init = client.post("/mcp", json=_rpc("initialize"), headers=headers).json()["result"]
+    assert "prompts" in init["capabilities"]
+
+    plist = client.post("/mcp", json=_rpc("prompts/list"), headers=headers).json()["result"]["prompts"]
+    prompt_names = {p["name"] for p in plist}
+    assert prompt_names == {
+        "portfolio_daily_review",
+        "stock_deep_brief",
+        "pre_market_checklist",
+        "alert_setup_and_audit",
+    }
+
+    pget = client.post(
+        "/mcp",
+        json=_rpc("prompts/get", {"name": "stock_deep_brief", "arguments": {"symbol": "600519", "market": "CN"}}),
+        headers=headers,
+    ).json()["result"]
+    assert "600519" in pget["messages"][0]["content"]["text"]
+
+    missing_arg = client.post(
+        "/mcp",
+        json=_rpc("prompts/get", {"name": "stock_deep_brief", "arguments": {}}),
+        headers=headers,
+    ).json()
+    assert missing_arg["error"]["code"] == -32602
+
+    assert client.get("/mcp").status_code == 405
+    assert client.delete("/mcp").status_code == 401
+    assert client.delete("/mcp", headers=headers).status_code == 204
 
 
 def test_tools_call_and_audit_log(client_and_session):

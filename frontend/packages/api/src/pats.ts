@@ -25,6 +25,25 @@ export interface CreatePatBody {
   expires_in_days?: number | null
 }
 
+export interface McpCallLogItem {
+  id: number
+  pat_id: number | null
+  pat_prefix: string | null
+  pat_name: string | null
+  tool_name: string
+  status: 'ok' | 'error' | string
+  error_message: string | null
+  args_summary: string | null
+  duration_ms: number
+  client_ip: string | null
+  called_at: string | null
+}
+
+export interface McpCallLogsResponse {
+  total: number
+  items: McpCallLogItem[]
+}
+
 export const patsApi = {
   list: () => fetchAPI<{ items: PatItem[] }>('/pats'),
 
@@ -38,4 +57,13 @@ export const patsApi = {
     fetchAPI<{ ok: boolean; id: number }>(`/pats/${encodeURIComponent(String(id))}`, {
       method: 'DELETE',
     }),
+
+  logs: (params?: { limit?: number; status?: string; tool_name?: string }) => {
+    const query = new URLSearchParams()
+    if (params?.limit) query.set('limit', String(params.limit))
+    if (params?.status) query.set('status', params.status)
+    if (params?.tool_name) query.set('tool_name', params.tool_name)
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return fetchAPI<McpCallLogsResponse>(`/pats/mcp-logs${suffix}`)
+  },
 }
