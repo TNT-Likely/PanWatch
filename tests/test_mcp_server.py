@@ -107,30 +107,52 @@ def test_initialize_handshake(client_and_session):
     assert res["serverInfo"]["name"]
 
 
+EXPECTED_READ_TOOLS = {
+    "get_portfolio", "get_stock_quote", "get_technical_analysis", "get_stock_suggestions",
+    "get_watchlist", "get_capital_flow", "get_stock_news", "get_stock_announcements",
+    "get_northbound_flow", "search_stocks", "get_market_status", "get_stock_fundamentals",
+    "get_monitoring_health", "get_notification_channels", "list_analysis_reports",
+    "get_analysis_report", "list_accounts", "list_positions", "list_price_alerts",
+}
+
+
 def test_tools_list_discovery(client_and_session):
-    """tools/list 暴露 9 个只读工具,含 inputSchema"""
+    """tools/list 暴露 19 个只读工具，含 inputSchema 与 readOnlyHint annotations"""
     client, _ = client_and_session
     token = _create_pat(client)
-    r = client.post(
-        "/mcp",
-        json=_rpc("tools/list"),
-        headers={"Authorization": f"Bearer {token}"},
-    )
+    r = client.post("/mcp", json=_rpc("tools/list"), headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200
     tools = r.json()["result"]["tools"]
-    names = {t["name"] for t in tools}
-    assert names == {
-        "get_portfolio",
-        "get_stock_quote",
-        "get_technical_analysis",
-        "get_stock_suggestions",
-        "get_watchlist",
-        "get_capital_flow",
-        "get_stock_news",
-        "get_stock_announcements",
-        "get_northbound_flow",
-    }
+    assert {t["name"] for t in tools} == EXPECTED_READ_TOOLS
     assert all("inputSchema" in t for t in tools)
+    assert all(t.get("annotations", {}).get("readOnlyHint") is True for t in tools)
+
+
+def test_prompts_streamable_http_and_logs_api(client_and_session):
+    """支持 prompts/list、prompts/get、Streamable HTTP GET(405)/DELETE(204) 及审计日志 API"""
+    client, _ = client_and_session
+    token = _create_pat(client, name="reader")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    init = client.post("/mcp", json=_rpc("initialize"), headers=headers).json()["result"]
+    assert "prompts" in init["capabilities"]
+    plist = client.post("/mcp", json=_rpc("prompts/list"), headers=headers).json()["result"]["prompts"]
+    assert {p["name"] for p in plist} == {
+        "portfolio_daily_review", "stock_deep_brief", "pre_market_checklist", "alert_setup_and_audit",
+    }
+    pget = client.post("/mcp", json=_rpc("prompts/get", {"name": "stock_deep_brief", "arguments": {"symbol": "600519"}}), headers=headers).json()["result"]
+    assert "600519" in pget["messages"][0]["content"]["text"]
+    assert client.post("/mcp", json=_rpc("prompts/get", {"name": "stock_deep_brief", "arguments": {}}), headers=headers).json()["error"]["code"] == -32602
+
+    assert client.get("/mcp").status_code == 405
+    assert client.delete("/mcp").status_code == 401
+    assert client.delete("/mcp", headers=headers).status_code == 204
+
+    client.post("/mcp", json=_rpc("tools/call", {"name": "get_watchlist", "arguments": {}}), headers=headers)
+    logs = client.get("/api/pats/mcp-logs?limit=10").json()
+    assert logs["total"] == 1
+    assert logs["items"][0]["pat_name"] == "reader"
+    assert logs["items"][0]["tool_name"] == "get_watchlist"
 
 
 def test_tools_call_and_audit_log(client_and_session):
