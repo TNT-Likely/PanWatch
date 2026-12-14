@@ -13,6 +13,7 @@ export const pageLoaders = {
   evaluations: () => import('@/pages/Evaluations'),
   history: () => import('@/pages/History'),
   dataSources: () => import('@/pages/DataSources'),
+  mcpAccess: () => import('@/pages/McpAccess'),
   settings: () => import('@/pages/Settings'),
   analysisDetail: () => import('@/pages/AnalysisDetail'),
 } as const
@@ -32,6 +33,7 @@ export const routePages = {
   EvaluationsPage: lazy(pageLoaders.evaluations),
   HistoryPage: lazy(pageLoaders.history),
   DataSourcesPage: lazy(pageLoaders.dataSources),
+  McpAccessPage: lazy(pageLoaders.mcpAccess),
   SettingsPage: lazy(pageLoaders.settings),
   AnalysisDetailPage: lazy(pageLoaders.analysisDetail),
 } as const
@@ -49,6 +51,7 @@ const routeMatchers: Array<{ key: RouteKey; matches: (pathname: string) => boole
   { key: 'evaluations', matches: pathname => pathname === '/evaluations' },
   { key: 'history', matches: pathname => pathname === '/history' },
   { key: 'dataSources', matches: pathname => pathname === '/datasources' },
+  { key: 'mcpAccess', matches: pathname => pathname === '/mcp-access' },
   { key: 'settings', matches: pathname => pathname === '/settings' },
   { key: 'analysisDetail', matches: pathname => pathname.startsWith('/analysis/') },
 ]

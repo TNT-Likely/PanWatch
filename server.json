@@ -1,0 +1,39 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tnt-likely/panwatch",
+  "title": "PanWatch — Self-hosted AI Stock & Portfolio MCP Server",
+  "description": "Connect AI agents to your self-hosted PanWatch instance for A-share, HK & US portfolios, quotes, disclosures, TradingAgents reports, and price alerts.",
+  "version": "0.24.4",
+  "repository": {
+    "url": "https://github.com/TNT-Likely/PanWatch",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/TNT-Likely/PanWatch/blob/main/docs/mcp.md",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://{panwatch_host}/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer personal access token created in PanWatch MCP page (/mcp-access) (prefix pwmcp_).",
+          "value": "Bearer {panwatch_pat}",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ],
+      "variables": {
+        "panwatch_host": {
+          "description": "Host and optional port of your self-hosted PanWatch instance (for example panwatch.example.com or localhost:8000).",
+          "isRequired": true,
+          "default": "localhost:8000"
+        },
+        "panwatch_pat": {
+          "description": "PanWatch Personal Access Token (pwmcp_...) with mcp:read (and optional mcp:write) scope.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      }
+    }
+  ]
+}

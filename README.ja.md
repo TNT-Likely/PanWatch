@@ -88,11 +88,25 @@
 | **投資機会** | エントリー水準、目標値、リスクの文脈付きでランク付けされた候補を確認できます。 |
 | **ペーパートレード** | シグナルに基づくエントリーとエグジットをシミュレーションし、資産とパフォーマンスを追跡できます。 |
 | **通知** | Telegram、WeCom、DingTalk、Feishu、Bark、または Webhook でレポートやアラートを配信します。 |
+| **MCP と AI エージェント** | Streamable HTTP `/mcp` サーバー、権限分離 PAT（`mcp:read` / `mcp:write`）、組み込みプロンプト、監査ログ、公式 Agent Skill を備え、Claude Code / Cursor / OpenClaw / Cherry Studio と接続できます。 |
 | **モバイル** | PWA をホーム画面にインストールし、スマートフォンでも同じワークスペースを利用できます。 |
 
 株式と上場 ETF の検索、ウォッチリスト、保有銘柄、価格アラート、相場、ローソク足は、中国本土、香港、米国の市場で同じワークフローを共有しています。コードまたは名前で検索できます（例: `510300`、`159915`、`02800`、`SPY`）。資産タイプは銘柄ごとに保存されます。プロバイダー側の名称から ETF であると判別できないファンドには **ETF** を選択してください。
 
 ETF の詳細分析ではファンド固有の文脈を使用し、企業の財務諸表で代用することはありません。ファンドの組入銘柄、基準価額、手数料、トラッキングエラーは、まだ構造化データとして提供されていません。ペーパートレードは引き続き既存の市場ルールとコストモデルを使用します。ETF 固有の T+0 の例外や手数料体系はモデル化されていません。
+
+## AI エージェント連携（MCP & Skill）
+
+セルフホストした PanWatch を **Claude Code、Cursor、OpenClaw、Cherry Studio** などの MCP クライアントに直接接続できます:
+
+```bash
+claude mcp add --transport http panwatch http://localhost:8000/mcp \
+  --header "Authorization: Bearer pwmcp_YOUR_TOKEN"
+
+npx skills add TNT-Likely/PanWatch --skill panwatch
+```
+
+詳細は [MCP & Agent Skill ガイド](docs/mcp.md) を参照してください。
 
 ## クイックスタート
 

@@ -1,6 +1,6 @@
 import { Suspense, useState, useEffect, useRef } from 'react'
 import { Routes, Route, NavLink, useLocation, Navigate } from 'react-router-dom'
-import { TrendingUp, Bot, ScrollText, Settings, List, Database, Clock, LayoutDashboard, Github, BellRing, Sparkles, Activity, ClipboardCheck, MessageCircle, Compass } from 'lucide-react'
+import { TrendingUp, Bot, ScrollText, Settings, List, Database, Clock, LayoutDashboard, Github, BellRing, Sparkles, Activity, ClipboardCheck, MessageCircle, Compass, Cable } from 'lucide-react'
 import { useTheme } from '@/hooks/use-theme'
 import { appApi } from '@panwatch/api/app'
 import { fetchAPI, isAuthenticated } from '@panwatch/api/client'
@@ -28,6 +28,7 @@ const {
   AgentsPage,
   SettingsPage,
   DataSourcesPage,
+  McpAccessPage,
   HistoryPage,
   AnalysisDetailPage,
   PriceAlertsPage,
@@ -47,6 +48,7 @@ const NAV_ITEMS: Array<{ to: string; icon: typeof LayoutDashboard; labelKey: Nav
   { to: '/evaluations', icon: ClipboardCheck, labelKey: 'evaluations' },
   { to: '/history', icon: Clock, labelKey: 'history' },
   { to: '/datasources', icon: Database, labelKey: 'dataSources' },
+  { to: '/mcp-access', icon: Cable, labelKey: 'mcp' },
   { to: '/settings', icon: Settings, labelKey: 'settings' },
   { to: '/getting-started', icon: Compass, labelKey: 'gettingStarted' },
 ]
@@ -329,6 +331,7 @@ function App() {
               <Route path="/assistant" element={<AssistantPage />} />
               <Route path="/assistant/:conversationId" element={<AssistantPage />} />
               <Route path="/datasources" element={<DataSourcesPage />} />
+              <Route path="/mcp-access" element={<McpAccessPage />} />
               <Route path="/settings" element={<SettingsPage onConnectPhone={openMobileConnection} />} />
               <Route path="/analysis/:symbol/:date" element={<AnalysisDetailPage />} />
             </Routes>

@@ -1,0 +1,50 @@
+# PanWatch MCP Tool & Prompt Reference
+
+Endpoint: `POST <your-panwatch-origin>/mcp` with `Authorization: Bearer pwmcp_<token>`.
+
+## Read-Only Tools (`mcp:read`)
+
+### Portfolio & Watchlist
+- `get_portfolio`: Compact text summary of live and open paper holdings.
+- `get_watchlist`: Saved watchlist symbols across CN/HK/US.
+- `list_accounts`: Structured live brokerage accounts (`id`, `name`, `available_funds`, `enabled`, `position_count`).
+- `list_positions`: Structured live and/or paper holdings with account, symbol, exact quantity, cost price, and trading style.
+
+### Market Data & Research
+- `search_stocks`: Resolve company names or partial codes to canonical `(market, symbol, name, asset_type)`.
+- `get_market_status`: Live exchange status (`trading`, `closed`, `break`, etc.), timezones, and trading sessions for CN/HK/US.
+- `get_stock_quote`: Latest quote snapshot (price, change %, volume).
+- `get_technical_analysis`: Trend, MACD, RSI, support, and resistance summary.
+- `get_stock_fundamentals`: Valuation and fundamental metrics snapshot.
+- `get_capital_flow`: CN main/super/large/medium/small order capital flow (CNY).
+- `get_stock_news`: Aggregated recent stock news with source, timestamp, and bounded excerpt.
+- `get_stock_announcements`: CN regulatory announcement metadata (`external_id`, `title`, `published_at`, `url`).
+- `get_northbound_flow`: Market-wide northbound snapshot (100M CNY).
+
+### Saved AI Research & Monitoring
+- `get_stock_suggestions`: Latest AI suggestions and recent analysis excerpt for one symbol.
+- `list_analysis_reports`: Discover saved reports (`tradingagents`, `daily_report`, `premarket_outlook`, etc.) with metadata and excerpts.
+- `get_analysis_report`: Read bounded full text of a saved report (credential patterns automatically redacted).
+- `list_price_alerts`: List configured price alert rules with filters.
+- `get_monitoring_health`: Price-alert scanner heartbeat, per-rule check status, daily quota usage, and delivery counts.
+- `get_notification_channels`: List configured channel IDs, names, types, enabled and default flags (no secrets).
+
+## Write Tools (`mcp:write`, explicit opt-in required)
+
+- `create_price_alert`: Create a price alert (supports shorthand `direction` + `target_price` or full AND/OR `condition_group`).
+- `update_price_alert`: Modify conditions, thresholds, enabled flag, cooldown, daily limit, expiry, or target channels.
+- `delete_price_alert`: Remove an alert rule and its hit history.
+- `create_account` / `update_account`: Create or update live brokerage accounts.
+- `upsert_position` / `delete_position`: Create, update, or delete one live holding (positive quantities up to 8 decimal places).
+- `import_positions`: Batch preview (`dry_run: true`, default) and transactional apply (`dry_run: false`) for live holdings with English/Chinese column aliases; preserves unspecified holdings.
+
+## Built-in MCP Prompts (`prompts/list`, `prompts/get`)
+
+- `portfolio_daily_review` (`market?`)
+- `stock_deep_brief` (`symbol`, `market?`)
+- `pre_market_checklist` (`market?`)
+- `alert_setup_and_audit` (`symbol?`, `market?`)
+
+## Intentionally Excluded from MCP
+
+Instance-wide system settings, HTTP proxy configuration, AI provider API keys, and notification channel webhooks/secrets are never exposed over MCP and remain exclusive to the PanWatch Web Settings UI.
