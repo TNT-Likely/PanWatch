@@ -44,10 +44,36 @@ export interface McpCallLogsResponse {
   items: McpCallLogItem[]
 }
 
+export interface McpCapabilities {
+  protocol_version: string
+  server_info: { name: string; version: string }
+  read_tool_count: number
+  write_tool_count: number
+  prompt_count: number
+  read_tools: string[]
+  write_tools: string[]
+  prompts: string[]
+}
+
+export interface McpSelfTestResult {
+  ok: boolean
+  latency_ms: number
+  protocol_version: string
+  server_version: string
+  read_tool_count: number
+  write_tool_count: number
+  prompt_count: number
+  sample_tool: string
+  sample_summary: string
+  checked_at: string
+}
+
 export const patsApi = {
   list: () => fetchAPI<{ items: PatItem[] }>('/pats'),
   create: (body: CreatePatBody) => fetchAPI<PatCreated>('/pats', { method: 'POST', body: JSON.stringify(body) }),
   revoke: (id: number) => fetchAPI<{ ok: boolean; id: number }>(`/pats/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  capabilities: () => fetchAPI<McpCapabilities>('/pats/mcp-capabilities'),
+  selfTest: () => fetchAPI<McpSelfTestResult>('/pats/mcp-self-test', { method: 'POST' }),
   logs: (params?: { limit?: number; status?: string; tool_name?: string }) => {
     const q = new URLSearchParams()
     if (params?.limit) q.set('limit', String(params.limit))

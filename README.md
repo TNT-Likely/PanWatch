@@ -110,7 +110,7 @@ claude mcp add --transport http panwatch http://localhost:8000/mcp \
 npx skills add TNT-Likely/PanWatch --skill panwatch
 ```
 
-See the full [MCP & Agent Skill guide](docs/mcp.md) (19 read tools, 8 opt-in write tools, 4 built-in MCP Prompts, and client snippets).
+See the full [MCP & Agent Skill guide](docs/mcp.md) (23 read tools, 10 opt-in write tools, 4 built-in MCP Prompts, and client snippets).
 
 ## Quick Start
 

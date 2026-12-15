@@ -6,13 +6,17 @@
 
 import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from src.modules.administration.pat import generate_pat, normalize_pat_scopes
+from src.modules.administration.api.mcp import DEFAULT_PROTOCOL_VERSION, _MCP_TOOLS, _server_info
+from src.modules.administration.mcp_prompts import list_mcp_prompts
+from src.modules.administration.mcp_read_tools import get_market_status
+from src.modules.administration.pat import SCOPE_MCP_READ, SCOPE_MCP_WRITE, generate_pat, normalize_pat_scopes
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import MCPCallLog, PersonalAccessToken
 from src.web.errors import api_error
@@ -92,6 +96,45 @@ def list_pats(db: Session = Depends(get_db)):
         .all()
     )
     return {"items": [_serialize(r) for r in rows]}
+
+
+@router.get("/mcp-capabilities")
+def get_mcp_capabilities():
+    """返回当前 MCP 端点已注册的工具与 Prompt 能力清单（供独立 MCP 页面动态展示）。"""
+    read_tools = [name for name, spec in _MCP_TOOLS.items() if spec.required_scope == SCOPE_MCP_READ]
+    write_tools = [name for name, spec in _MCP_TOOLS.items() if spec.required_scope == SCOPE_MCP_WRITE]
+    prompts = [p["name"] for p in list_mcp_prompts()]
+    return {
+        "protocol_version": DEFAULT_PROTOCOL_VERSION,
+        "server_info": _server_info(),
+        "read_tool_count": len(read_tools),
+        "write_tool_count": len(write_tools),
+        "prompt_count": len(prompts),
+        "read_tools": read_tools,
+        "write_tools": write_tools,
+        "prompts": prompts,
+    }
+
+
+@router.post("/mcp-self-test")
+async def run_mcp_self_test(db: Session = Depends(get_db)):
+    """执行只读 MCP 连通性自检（不写入数据库、不消耗外部模型额度、不暴露任何 PAT）。"""
+    started = time.perf_counter()
+    caps = get_mcp_capabilities()
+    sample = await get_market_status(db, {})
+    latency_ms = max(0, int((time.perf_counter() - started) * 1000))
+    return {
+        "ok": True,
+        "latency_ms": latency_ms,
+        "protocol_version": caps["protocol_version"],
+        "server_version": (caps["server_info"] or {}).get("version") or "0.1.0",
+        "read_tool_count": caps["read_tool_count"],
+        "write_tool_count": caps["write_tool_count"],
+        "prompt_count": caps["prompt_count"],
+        "sample_tool": "get_market_status",
+        "sample_summary": sample.get("_summary") or "",
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @router.get("/mcp-logs")

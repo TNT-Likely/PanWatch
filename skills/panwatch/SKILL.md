@@ -32,10 +32,11 @@ Use this skill whenever the user asks to inspect, analyze, monitor, or update th
 
 | User Goal | Recommended Tool Sequence |
 |---|---|
-| Daily portfolio checkup / risk review | `get_market_status` → `list_accounts` + `list_positions` → `get_stock_quote` / `get_technical_analysis` → `list_analysis_reports` → `list_price_alerts` |
+| Daily portfolio checkup / risk review | `get_market_status` → `get_portfolio_diagnostics` + `list_accounts` + `list_positions` → `get_stock_quote` / `get_technical_analysis` → `list_analysis_reports` → `list_price_alerts` |
+| Market pulse & new opportunities | `get_market_status` → `get_market_overview` + `list_opportunities` → (`mcp:write`) `add_to_watchlist` |
 | Deep brief on one stock / ETF | `search_stocks` (if needed) → `get_market_status` → `get_stock_quote` + `get_technical_analysis` + `get_stock_fundamentals` + `get_stock_news` (+ CN: `get_capital_flow` + `get_stock_announcements`) → `list_analysis_reports` / `get_analysis_report` |
-| Pre-market preparation | `get_market_status` → `get_watchlist` + `list_positions(scope="live")` → `list_analysis_reports(agent_name="premarket_outlook")` → `get_monitoring_health` |
-| Set up or audit price alerts | `get_monitoring_health` + `get_notification_channels` + `list_price_alerts` → (`mcp:write`) `create_price_alert` / `update_price_alert` / `delete_price_alert` |
+| Pre-market preparation | `get_market_status` → `get_market_overview` + `get_watchlist` + `list_positions(scope="live")` → `list_analysis_reports(agent_name="premarket_outlook")` → `get_monitoring_health` |
+| Set up or audit price alerts | `get_monitoring_health` + `list_alert_hits` + `get_notification_channels` + `list_price_alerts` → (`mcp:write`) `create_price_alert` / `update_price_alert` / `delete_price_alert` |
 | Batch sync holdings from broker table / screenshot | Extract rows → `list_accounts` → `import_positions(dry_run=true)` → show preview & ask confirmation → `import_positions(dry_run=false)` |
 
 ## References

@@ -79,8 +79,10 @@ Clients supporting MCP Prompts (`prompts/list`, `prompts/get`) immediately get f
 | | `get_watchlist` | Saved watchlist instruments across CN, HK, and US. |
 | | `list_accounts` | Structured live brokerage accounts (`id`, `name`, `available_funds`, `enabled`, `position_count`). |
 | | `list_positions` | Structured live and/or open paper holdings filterable by `scope`, `account_id`, `market`, `symbol`. |
+| | `get_portfolio_diagnostics` | Concentration (HHI), max single weight, market split, cash exposure, risk alerts, and optional benchmark/attribution summary. |
 | **Market Data** | `search_stocks` | Resolve company names or partial codes to canonical `(market, symbol, name, asset_type)`. |
 | | `get_market_status` | Live CN/HK/US exchange status (`trading`/`closed`/`break`), timezone, and trading sessions. |
+| | `get_market_overview` | Major CN/HK/US indices plus hot sectors and hot stocks (auto-falls back to local scan snapshots). |
 | | `get_stock_quote` | Latest quote snapshot (price, change %, volume). |
 | | `get_technical_analysis` | Trend, MACD, RSI, support, and resistance summary. |
 | | `get_stock_fundamentals` | Valuation and fundamental metrics snapshot. |
@@ -88,10 +90,12 @@ Clients supporting MCP Prompts (`prompts/list`, `prompts/get`) immediately get f
 | | `get_stock_news` | Aggregated stock news (`limit` 1–20, `since_hours` 1–720). |
 | | `get_stock_announcements` | CN regulatory announcement metadata (`since_days` 1–365, `limit` 1–20). |
 | | `get_northbound_flow` | Market-wide northbound snapshot in 100M CNY. |
+| | `list_opportunities` | PanWatch entry candidates and active strategy signals filterable by market and minimum score. |
 | **Research & Monitoring** | `get_stock_suggestions` | Recent AI suggestions and analysis excerpt for one stock. |
 | | `list_analysis_reports` | Discover saved reports (`tradingagents`, `daily_report`, `premarket_outlook`) with excerpts. |
 | | `get_analysis_report` | Read bounded full text of a saved report (`report_id` or `symbol`), with automatic secret redaction. |
 | | `list_price_alerts` | List configured price alert rules with filters. |
+| | `list_alert_hits` | Query price alert trigger history (today's hits or per `rule_id`) with delivery counts. |
 | | `get_monitoring_health` | Alert scanner heartbeat, per-rule status, daily quota usage, and delivery counts. |
 | | `get_notification_channels` | Enabled/default notification channel IDs and types (no credentials or webhooks). |
 
@@ -99,6 +103,7 @@ Clients supporting MCP Prompts (`prompts/list`, `prompts/get`) immediately get f
 
 | Tool | Purpose & Safeguards |
 | --- | --- |
+| `add_to_watchlist` / `remove_from_watchlist` | Add stocks/ETFs to the watchlist (idempotent) or remove symbols without live holdings (cleans up associated alerts). |
 | `create_price_alert` | Create a price alert using shorthand (`direction` + `target_price`) or full AND/OR `condition_group`. |
 | `update_price_alert` | Update thresholds, conditions, enabled state, cooldown, daily limit, expiry, or channel IDs. |
 | `delete_price_alert` | Delete an alert rule and its hit history. |

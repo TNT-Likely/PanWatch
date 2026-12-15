@@ -11,10 +11,19 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   revoke: vi.fn(),
   logs: vi.fn(),
+  capabilities: vi.fn(),
+  selfTest: vi.fn(),
 }))
 
 vi.mock('@panwatch/api', () => ({
-  patsApi: { list: mocks.list, create: mocks.create, revoke: mocks.revoke, logs: mocks.logs },
+  patsApi: {
+    list: mocks.list,
+    create: mocks.create,
+    revoke: mocks.revoke,
+    logs: mocks.logs,
+    capabilities: mocks.capabilities,
+    selfTest: mocks.selfTest,
+  },
 }))
 
 function renderPage() {
@@ -45,6 +54,28 @@ describe('McpAccessPage', () => {
       created_at: '2026-12-14T00:00:00+00:00', revoked: false, token: 'pwmcp_abcdefgh_secret_once',
     })
     mocks.revoke.mockResolvedValue({ ok: true, id: 1 })
+    mocks.capabilities.mockResolvedValue({
+      protocol_version: '2025-03-26',
+      server_info: { name: 'PanWatch', version: '0.25.0' },
+      read_tool_count: 23,
+      write_tool_count: 10,
+      prompt_count: 4,
+      read_tools: [],
+      write_tools: [],
+      prompts: [],
+    })
+    mocks.selfTest.mockResolvedValue({
+      ok: true,
+      latency_ms: 6,
+      protocol_version: '2025-03-26',
+      server_version: '0.25.0',
+      read_tool_count: 23,
+      write_tool_count: 10,
+      prompt_count: 4,
+      sample_tool: 'get_market_status',
+      sample_summary: 'CN(A股): closed; HK(港股): closed; US(美股): closed',
+      checked_at: '2026-12-14T15:00:00+00:00',
+    })
     mocks.logs.mockResolvedValue({
       total: 1,
       items: [
@@ -99,5 +130,17 @@ describe('McpAccessPage', () => {
 
     await user.click(screen.getByRole('tab', { name: /失败|Error/i }))
     await waitFor(() => expect(mocks.logs).toHaveBeenCalledWith({ limit: 30, status: 'error' }))
+  })
+
+  it('shows dynamic capability counts and runs one-click MCP self-test', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(await screen.findByText(/23 (只读工具|read tools)/i)).toBeTruthy()
+    expect(await screen.findByText(/10 (可写工具|write tools)/i)).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: /连通性自检|Test connection/i }))
+    await waitFor(() => expect(mocks.selfTest).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText(/CN\(A股\): closed/i)).toBeTruthy()
   })
 })
