@@ -1,7 +1,7 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, Building2, ChevronDown, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain } from 'lucide-react'
+import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, Building2, ChevronDown, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, Upload } from 'lucide-react'
 import { fetchAPI, stocksApi, type AIService, type NotifyChannel } from '@panwatch/api'
 import { klinesApi } from '@panwatch/api/klines'
 import { useLocalStorage } from '@/lib/utils'
@@ -39,6 +39,7 @@ import FirstAnalysis from '@/components/onboarding/FirstAnalysis'
 
 import type { AgentResult, StockAgentInfo, Stock, Account, AgentConfig, SchedulePreview, SearchResult, QuoteRequestItem, StockForm, AccountForm, PositionForm, PoolSuggestion, NewsItem, PriceAlertRuleSummary } from '@/components/portfolio/types'
 import { AccountDialog } from '@/components/portfolio/AccountDialog'
+import { ImportPositionsDialog } from '@/components/portfolio/ImportPositionsDialog'
 import { NewsDialog } from '@/components/portfolio/NewsDialog'
 import { PositionDialog } from '@/components/portfolio/PositionDialog'
 import { useQuoteRefresh } from '@/hooks/useQuoteRefresh'
@@ -86,6 +87,7 @@ export default function StocksPage() {
   const agentName = (name: string, fallback?: string) => localizeAgentName(name, fallback, stockT)
   const [stocks, setStocks] = useState<Stock[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
+  const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [agents, setAgents] = useState<AgentConfig[]>([])
   const [services, setServices] = useState<AIService[]>([])
   const [channels, setChannels] = useState<NotifyChannel[]>([])
@@ -1354,6 +1356,9 @@ export default function StocksPage() {
               <RefreshCw className={`w-4 h-4 ${quotesLoading ? 'animate-spin' : ''}`} />
               {stockT('stocksPage.messages.refreshed')}
             </Button>
+            <Button variant="secondary" onClick={() => setImportDialogOpen(true)}>
+              <Upload className="w-4 h-4" /> {stockT('stocksPage.messages.importPositions')}
+            </Button>
             <Button variant="secondary" onClick={() => openAccountDialog()}>
               <Building2 className="w-4 h-4" /> {stockT('stocksPage.messages.addAccount')}
             </Button>
@@ -1365,6 +1370,9 @@ export default function StocksPage() {
           <div className="flex md:hidden items-center gap-1.5">
             <Button data-tour="refresh-quotes" aria-label={stockT('stocksPage.messages.refreshed')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={handleRefresh} disabled={quotesLoading || tour?.busy}>
               <RefreshCw className={`w-4 h-4 ${quotesLoading ? 'animate-spin' : ''}`} />
+            </Button>
+            <Button aria-label={stockT('stocksPage.messages.importPositions')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={() => setImportDialogOpen(true)}>
+              <Upload className="w-4 h-4" />
             </Button>
             <Button variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={() => openAccountDialog()}>
               <Building2 className="w-4 h-4" />
@@ -2607,6 +2615,13 @@ export default function StocksPage() {
 
       <NewsDialog open={newsDialogOpen} onOpenChange={setNewsDialogOpen} symbol={newsDialogSymbol}
         onSymbolChange={setNewsDialogSymbol} loading={newsLoading} news={news} stocks={stocks} onLoad={loadNews} />
+
+      <ImportPositionsDialog
+        open={importDialogOpen}
+        onOpenChange={setImportDialogOpen}
+        accounts={accounts}
+        onImported={async () => { await Promise.all([load(), loadPortfolio()]) }}
+      />
 
     </div>
   )

@@ -47,6 +47,7 @@ const API_ERROR_TEXT_EN: Record<string, string> = {
   ai_announcement_interpretation_failed: 'The AI announcement interpretation failed. Try again later.',
   ai_evaluation_failed: 'The AI evaluation failed. Try again later.',
   ai_model_discovery_failed: 'Model discovery failed. Try again later or add a model manually.',
+  ai_model_not_configured: 'No AI model is configured yet. Configure a vision-capable model in Settings, or switch to CSV import.',
   ai_model_not_found: 'The AI model could not be found.',
   ai_model_service_not_found: 'The AI service for this model could not be found.',
   ai_model_test_failed: 'The AI model test failed. Check the service configuration and try again.',
@@ -101,6 +102,7 @@ const API_ERROR_TEXT_EN: Record<string, string> = {
   position_calculation_invalid: 'The added quantity and price must both be greater than zero.',
   portfolio_ai_review_failed: 'The AI portfolio review failed. Try again later.',
   position_already_exists: 'This account already has a position in that stock.',
+  position_import_invalid: 'Position import data is invalid. Check the rows and try again.',
   position_not_found: 'The position could not be found.',
   price_alert_invalid: 'The price-alert settings are invalid.',
   price_alert_not_found: 'The price alert could not be found.',
@@ -216,7 +218,9 @@ export async function fetchAPI<T>(path: string, options?: ApiRequestOptions): Pr
       return { code: res.status, data: null as T, message: `HTTP ${res.status}` }
     })
     if (body.code !== 0 || body.success === false) {
-      throw new Error(localizedApiError(body, res.status))
+      const err = new Error(localizedApiError(body, res.status)) as Error & { errorCode?: string }
+      err.errorCode = body.error_code
+      throw err
     }
     return body.data
   } catch (error: any) {

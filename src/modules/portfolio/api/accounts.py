@@ -947,3 +947,91 @@ async def portfolio_ai_review(model_id: int | None = None, db: Session = Depends
         logger.exception("AI 体检失败")
         raise ai_api_error(e) from e
     return {"content": content, **prepared["result"]}
+
+
+class CsvImportRequest(BaseModel):
+    csv_text: str
+    default_account_id: int | None = None
+    default_account_name: str | None = None
+    create_missing_accounts: bool = True
+
+
+class ScreenshotImportRequest(BaseModel):
+    image_data_url: str
+    default_account_id: int | None = None
+    default_account_name: str | None = None
+    create_missing_accounts: bool = True
+    model_id: int | None = None
+
+
+class PositionImportApplyRequest(BaseModel):
+    positions: list[dict]
+    default_account_id: int | None = None
+    default_account_name: str | None = None
+    create_missing_accounts: bool = True
+
+
+@router.get("/positions/import/template")
+def get_position_import_template():
+    """返回标准持仓导入 CSV 模板。"""
+    from src.modules.portfolio.position_import import CSV_TEMPLATE
+
+    return {"filename": "panwatch-positions-template.csv", "content": CSV_TEMPLATE}
+
+
+@router.post("/positions/import/parse-csv")
+def parse_csv_position_import(body: CsvImportRequest, db: Session = Depends(get_db)):
+    """解析 CSV / 粘贴表格并返回持仓导入预览（不写入数据库）。"""
+    from src.modules.portfolio.position_import import (
+        PositionImportError,
+        parse_csv_positions,
+        preview_or_apply_positions,
+    )
+
+    try:
+        rows = parse_csv_positions(body.csv_text)
+        return preview_or_apply_positions(
+            db, rows, default_account_id=body.default_account_id,
+            default_account_name=body.default_account_name,
+            create_missing_accounts=body.create_missing_accounts, dry_run=True,
+        )
+    except PositionImportError as exc:
+        raise api_error(exc.status_code, exc.code, str(exc)) from exc
+
+
+@router.post("/positions/import/parse-screenshot")
+async def parse_screenshot_position_import(body: ScreenshotImportRequest, db: Session = Depends(get_db)):
+    """调用视觉模型解析券商持仓截图并返回导入预览（不写入数据库）。"""
+    from src.modules.portfolio.position_import import (
+        PositionImportError,
+        extract_positions_from_screenshot,
+        preview_or_apply_positions,
+    )
+
+    try:
+        rows = await extract_positions_from_screenshot(db, body.image_data_url, model_id=body.model_id)
+        return preview_or_apply_positions(
+            db, rows, default_account_id=body.default_account_id,
+            default_account_name=body.default_account_name,
+            create_missing_accounts=body.create_missing_accounts, dry_run=True,
+        )
+    except PositionImportError as exc:
+        raise api_error(exc.status_code, exc.code, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("截图识别持仓失败")
+        raise ai_api_error(exc) from exc
+
+
+@router.post("/positions/import/apply")
+def apply_position_import(body: PositionImportApplyRequest, db: Session = Depends(get_db)):
+    """事务应用用户确认后的持仓导入清单，保留未列出的既有持仓。"""
+    from src.modules.portfolio.position_import import PositionImportError, preview_or_apply_positions
+
+    try:
+        return preview_or_apply_positions(
+            db, body.positions, default_account_id=body.default_account_id,
+            default_account_name=body.default_account_name,
+            create_missing_accounts=body.create_missing_accounts, dry_run=False,
+        )
+    except PositionImportError as exc:
+        raise api_error(exc.status_code, exc.code, str(exc)) from exc

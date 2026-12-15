@@ -55,6 +55,62 @@ export const portfolioApi = {
 
   /** 组合 AI 体检(叙述结论 + 调仓建议)。 */
   aiReview: () => fetchAPI<PortfolioAiReview>('/portfolio/ai-review', { method: 'POST', timeoutMs: 60000 }),
+
+  /** 获取持仓批量导入 CSV 模板。 */
+  importTemplate: () => fetchAPI<{ filename: string; content: string }>('/positions/import/template'),
+
+  /** 解析 CSV / 粘贴文本并返回导入预览。 */
+  parseCsvImport: (body: { csv_text: string; default_account_id?: number; default_account_name?: string; create_missing_accounts?: boolean }) =>
+    fetchAPI<PositionImportPreview>('/positions/import/parse-csv', { method: 'POST', body: JSON.stringify(body) }),
+
+  /** 上传券商持仓截图(data URL)调用视觉模型解析预览。 */
+  parseScreenshotImport: (body: { image_data_url: string; default_account_id?: number; default_account_name?: string; create_missing_accounts?: boolean; model_id?: number }) =>
+    fetchAPI<PositionImportPreview>('/positions/import/parse-screenshot', { method: 'POST', body: JSON.stringify(body), timeoutMs: 90000 }),
+
+  /** 事务提交用户确认后的持仓批量导入。 */
+  applyPositionImport: (body: { positions: PositionImportApplyRow[]; default_account_id?: number; default_account_name?: string; create_missing_accounts?: boolean }) =>
+    fetchAPI<PositionImportApplyResult>('/positions/import/apply', { method: 'POST', body: JSON.stringify(body) }),
+}
+
+export interface PositionImportApplyRow {
+  symbol: string
+  market: string
+  stock_name?: string
+  quantity: number
+  cost_price: number
+  account_id?: number | null
+  account_name?: string | null
+  trading_style?: string
+}
+
+export interface PositionImportPreviewItem extends PositionImportApplyRow {
+  row: number
+  action: 'create' | 'update'
+  previous_quantity: number | null
+  previous_cost_price: number | null
+}
+
+export interface PositionImportPreview {
+  dry_run: boolean
+  summary: {
+    total_rows: number
+    to_create: number
+    to_update: number
+    error_count: number
+    accounts_to_create: string[]
+    stocks_to_create: string[]
+    preserves_unspecified_holdings: boolean
+  }
+  items: PositionImportPreviewItem[]
+  errors: Array<{ row: number; error: string }>
+}
+
+export interface PositionImportApplyResult {
+  dry_run: boolean
+  created: number
+  updated: number
+  accounts_created: string[]
+  stocks_created: string[]
 }
 
 export interface AttributionItem {
