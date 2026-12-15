@@ -26,6 +26,7 @@ type TourContextValue = {
   busy: boolean
   error: string
   openWelcome: () => void
+  exploreWithoutAi: () => Promise<void>
   refresh: () => Promise<void>
   selectStock: (id: number) => Promise<void>
   observeQuote: () => Promise<void>
@@ -139,6 +140,13 @@ export function GuidedTourProvider({ children }: { children: ReactNode }) {
   const pause = () => operation(() => onboardingApi.update({ deferred: true })).then(() => {
     if (opener.current?.isConnected) opener.current.focus()
   })
+  const exploreWithoutAi = useCallback(async () => {
+    const value = await operation(() => onboardingApi.update({ deferred: true }))
+    if (value) {
+      setWelcome(false)
+      navigate('/portfolio')
+    }
+  }, [navigate])
   const openWelcome = useCallback(() => {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setWelcome(true)
@@ -210,7 +218,7 @@ export function GuidedTourProvider({ children }: { children: ReactNode }) {
   const done = status?.steps.find(item => item.key === step)?.status === 'complete'
   const next: SetupStep | 'done' = index + 1 < sequence.length ? sequence[index + 1] : 'done'
   const virtualRef = useMemo(() => ({ current: { getBoundingClientRect: () => target?.rect || new DOMRect(), contextElement: target?.element } }), [target])
-  const value: TourContextValue = { status, active, step, busy, error, openWelcome, refresh, selectStock, observeQuote, accept: setStatus, startTrack, updateTrack }
+  const value: TourContextValue = { status, active, step, busy, error, openWelcome, exploreWithoutAi, refresh, selectStock, observeQuote, accept: setStatus, startTrack, updateTrack }
   const tooltip = active && onRoute && step && status && target && !target.dialog && <Popover open modal={false}>
     <PopoverAnchor virtualRef={virtualRef} />
     <PopoverContent side={target.rect.top > window.innerHeight / 2 ? 'top' : 'bottom'}
@@ -233,7 +241,7 @@ export function GuidedTourProvider({ children }: { children: ReactNode }) {
       <div className="mt-4 flex items-center justify-between gap-2">
         <Button size="sm" variant="ghost" disabled={busy || index === 0 || !!target.dialog} onClick={() => void move(sequence[index - 1])}><ArrowLeft className="h-3.5 w-3.5" />{t('tour.back')}</Button>
         <div className="flex gap-1">
-          {['alert', 'notify'].includes(step) && <Button size="sm" variant="ghost" disabled={busy || !!target.dialog} onClick={() => void move(next, { skip: step as 'alert' | 'notify' })}>{t('tour.skip')}</Button>}
+          {['ai', 'analysis', 'alert', 'notify'].includes(step) && <Button size="sm" variant="ghost" disabled={busy || !!target.dialog} onClick={() => void move(next, { skip: step as 'ai' | 'analysis' | 'alert' | 'notify' })}>{t('tour.skip')}</Button>}
           <Button size="sm" disabled={busy || !done || (!!target.dialog && step !== 'analysis')} onClick={() => void move(next)}>
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}{t(next === 'done' ? 'tour.finish' : 'tour.next')}<ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -274,9 +282,13 @@ export function GuidedTourProvider({ children }: { children: ReactNode }) {
             <span>{t(`gettingStarted.steps.${item}.title`)}{['alert', 'notify'].includes(item) && <span className="ml-1 text-xs text-muted-foreground">· {t('gettingStarted.optional')}</span>}</span>
           </li>)}
         </ol>
+        <div className="mt-4 rounded-xl border border-border/60 bg-accent/25 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+          {t('gettingStarted.exploreZeroKeyHint')}
+        </div>
         {error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <Button variant="ghost" disabled={busy} onClick={() => { void pause(); setWelcome(false) }}>{t('gettingStarted.later')}</Button>
+          <Button variant="outline" disabled={busy || !status} onClick={() => void exploreWithoutAi()}>{t('gettingStarted.exploreZeroKey')}</Button>
           {status?.tour_step && status.tour_step !== 'done' && <Button variant="secondary" disabled={busy} onClick={() => void move(resumeStep(status))}>{t('gettingStarted.resume')}</Button>}
           <Button disabled={busy || !status} onClick={() => void move('stock')}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}{t('tour.start')}</Button>
         </div>

@@ -198,6 +198,8 @@ export const bizUi = {
   title: '开始使用', description: '从一个关注的标的开始，亲手完成第一次行情查看和分析。进度会自动保存。',
   bannerTitle: '让盯盘侠开始为你工作', bannerDescription: '跟着高亮提示，在真实页面上完成第一次操作。',
   continue: '继续设置', start: '开始设置', later: '稍后处理', resume: '恢复引导', review: '查看开始指南',
+  exploreZeroKey: '先免 AI Key 浏览',
+  exploreZeroKeyHint: '暂时没有 AI API Key？可先跳过引导，直接体验 5 只示例标的的实时行情、K 线指标、价格提醒与 MCP 接入，随时再回来补配模型。',
   progress: '已完成 {{done}} / {{total}} 个必要步骤', loading: '正在读取设置进度…', retry: '重试',
   completed: '已完成', pending: '待完成', skipped: '稍后处理', optional: '可选', required: '必要',
   quotesGoal: '先看行情', quotesGoalDesc: '无需 AI 服务，先关注标的、查看价格。',

@@ -201,6 +201,8 @@ export const bizUi = {
   title: 'Getting started', description: 'Start with one symbol and see your first quote and analysis. Your progress is saved automatically.',
   bannerTitle: 'Put PanWatch to work', bannerDescription: 'Choose a symbol, view its quote, then connect AI and alerts when you need them.',
   continue: 'Continue setup', start: 'Start setup', later: 'Do this later', resume: 'Resume setup', review: 'Review getting started',
+  exploreZeroKey: 'Explore without AI key',
+  exploreZeroKeyHint: 'No AI API key yet? Skip setup for now to explore live CN/HK/US quotes, candlesticks, indicators, price alerts, and MCP with 5 preloaded sample symbols.',
   progress: '{{done}} / {{total}} required steps completed', loading: 'Loading setup progress…', retry: 'Retry',
   completed: 'Completed', pending: 'To do', skipped: 'Do later', optional: 'Optional', required: 'Required',
   quotesGoal: 'Start with quotes', quotesGoalDesc: 'Follow a symbol and see its price without an AI service.',
