@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Camera, Download, FileSpreadsheet, Loader2, Sparkles, Trash2, Upload, AlertCircle } from 'lucide-react'
@@ -36,18 +36,39 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
   const [busy, setBusy] = useState<'parse' | 'apply' | null>(null)
   const [errorMsg, setErrorMsg] = useState('')
   const [missingAiModel, setMissingAiModel] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
 
   const defaultAccountId = accountVal !== 'auto' ? Number(accountVal) : undefined
   const resetPreview = () => { setPreview(null); setItems([]); setErrorMsg(''); setMissingAiModel(false) }
-  const handleClose = (nextOpen: boolean) => { if (!nextOpen) { resetPreview(); setImageDataUrl(''); setImageName('') }; onOpenChange(nextOpen) }
+  const handleClose = (nextOpen: boolean) => { if (!nextOpen) { resetPreview(); setImageDataUrl(''); setImageName(''); setDragActive(false) }; onOpenChange(nextOpen) }
 
   const handleImagePick = (file: File | undefined) => {
     if (!file) return
     if (!VALID_IMAGE_TYPES.has(file.type) || file.size > MAX_IMAGE_BYTES) { setErrorMsg(tr('stocksPage.importDialog.invalidFile')); return }
-    resetPreview(); setImageName(file.name)
+    resetPreview(); setImageName(file.name || 'pasted-screenshot.png')
     const reader = new FileReader()
     reader.onload = () => { if (typeof reader.result === 'string') setImageDataUrl(reader.result) }
     reader.readAsDataURL(file)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const onPaste = (e: ClipboardEvent) => {
+      const imgItem = Array.from(e.clipboardData?.items || []).find(item => item.type.startsWith('image/'))
+      const file = imgItem?.getAsFile()
+      if (!file) return
+      e.preventDefault(); setTab('screenshot'); handleImagePick(file)
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [open])
+
+  const handleDrop = (e: DragEvent, mode: 'screenshot' | 'csv') => {
+    e.preventDefault(); setDragActive(false)
+    const file = e.dataTransfer?.files?.[0]
+    if (!file) return
+    if (mode === 'screenshot') handleImagePick(file)
+    else handleCsvPick(file)
   }
 
   const handleCsvPick = (file: File | undefined) => {
@@ -124,12 +145,17 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
           </div>
           <Tabs value={tab} onValueChange={v => { setTab(v as 'screenshot' | 'csv'); resetPreview() }}>
             <TabsList className="w-full grid grid-cols-2">
-              <TabsTrigger value="screenshot" className="gap-1.5 text-[12px] py-1.5"><Camera className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabScreenshot')}</TabsTrigger>
-              <TabsTrigger value="csv" className="gap-1.5 text-[12px] py-1.5"><FileSpreadsheet className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabCsv')}</TabsTrigger>
+              <TabsTrigger value="screenshot" className="inline-flex items-center justify-center gap-1.5 text-[12px] py-1.5"><Camera className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabScreenshot')}</TabsTrigger>
+              <TabsTrigger value="csv" className="inline-flex items-center justify-center gap-1.5 text-[12px] py-1.5"><FileSpreadsheet className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabCsv')}</TabsTrigger>
             </TabsList>
             <TabsContent value="screenshot" className="space-y-3">
               <input ref={imgInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => handleImagePick(e.target.files?.[0])} />
-              <div className="rounded-lg border border-dashed border-border/80 bg-accent/20 p-4 text-center space-y-2.5">
+              <div
+                onDragOver={e => { e.preventDefault(); setDragActive(true) }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={e => handleDrop(e, 'screenshot')}
+                className={`rounded-lg border border-dashed p-4 text-center space-y-2.5 transition-colors ${dragActive ? 'border-primary bg-primary/10' : 'border-border/80 bg-accent/20'}`}
+              >
                 {imageDataUrl ? (
                   <div className="space-y-2">
                     <img src={imageDataUrl} alt={imageName} className="max-h-44 mx-auto rounded-md border border-border/60 object-contain" />
@@ -151,7 +177,16 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
                 <Button type="button" variant="outline" size="sm" onClick={handleDownloadTemplate}><Download className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.downloadTemplate')}</Button>
                 <Button type="button" variant="secondary" size="sm" onClick={() => csvInputRef.current?.click()}><Upload className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.uploadCsv')}</Button>
               </div>
-              <textarea value={csvText} onChange={e => { setCsvText(e.target.value); if (preview) resetPreview() }} placeholder={tr('stocksPage.importDialog.csvPlaceholder')} rows={5} className="w-full rounded-lg border border-border bg-background p-2.5 font-mono text-[12px] leading-5 outline-none focus:border-primary scrollbar" />
+              <textarea
+                value={csvText}
+                onChange={e => { setCsvText(e.target.value); if (preview) resetPreview() }}
+                onDragOver={e => { e.preventDefault(); setDragActive(true) }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={e => handleDrop(e, 'csv')}
+                placeholder={tr('stocksPage.importDialog.csvPlaceholder')}
+                rows={5}
+                className={`w-full rounded-lg border bg-background p-2.5 font-mono text-[12px] leading-5 outline-none focus:border-primary scrollbar ${dragActive ? 'border-primary bg-primary/5' : 'border-border'}`}
+              />
               <div className="flex justify-end">
                 <Button type="button" size="sm" disabled={!csvText.trim() || busy !== null} onClick={() => handleParse('csv')}>
                   {busy === 'parse' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
