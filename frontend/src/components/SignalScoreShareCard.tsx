@@ -1,5 +1,5 @@
 import { type StrategySignalItem } from '@panwatch/api'
-import ShareCardDialog from './ShareCardDialog'
+import ShareCardDialog, { redactShareText, useSharePrivacy } from './ShareCardDialog'
 import { useTranslation } from 'react-i18next'
 import { useMarketColors } from '@/hooks/use-market-colors'
 import type { MarketColorPalette } from '@/lib/market-colors'
@@ -95,9 +95,10 @@ function FactorList({
 /**
  * 个股 AI 评分卡。Hero=AI 评分 X/10 + 操作标签 + 标的;下方利好/风险因子来自 factor_explain。
  */
-export default function SignalScoreShareCard({ open, onClose, item }: SignalScoreShareCardProps) {
+function SignalScoreCardBody({ item }: { item: StrategySignalItem }) {
   const { t } = useTranslation('configuration')
   const { palette } = useMarketColors()
+  const { privacyMode, hideTickers } = useSharePrivacy()
   const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const tr = (key: string, options?: Record<string, unknown>) => shareT(`p5.share.signal.${key}`, options)
   const marketKey = `p5.share.markets.${item.stock_market}`
@@ -106,49 +107,25 @@ export default function SignalScoreShareCard({ open, onClose, item }: SignalScor
   const av = actionVisual(item, tr, palette)
   const aiScore = typeof item.ai_score === 'number' ? item.ai_score : null
   const heroColor = aiScore != null ? scoreColor(aiScore) : SLATE
-  const name = item.stock_name || item.stock_symbol
+  const name = hideTickers ? shareT('p5.share.maskedSymbol') : (item.stock_name || item.stock_symbol)
+  const symbolLabel = hideTickers ? `${item.stock_market}:••••••` : `${item.stock_market}:${item.stock_symbol}`
   const positive = (item.factor_explain?.positive ?? []).slice(0, 4)
   const negative = (item.factor_explain?.negative ?? []).slice(0, 4)
-  const summary = (item.signal || item.reason || '').replace(/\s+/g, ' ').trim()
+  const rawSummary = (item.signal || item.reason || '').replace(/\s+/g, ' ').trim()
+  const summary = privacyMode ? redactShareText(rawSummary) : rawSummary
 
   return (
-    <ShareCardDialog open={open} onClose={onClose} filename={tr('filename', { name })}>
-      {/* Header */}
+    <>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
         <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.2, color: '#0f172a' }}>{tr('title')}</div>
-        <div style={{ fontSize: 14, color: '#94a3b8', fontWeight: 500, flexShrink: 0 }}>
-          {marketLabel}
-        </div>
+        <div style={{ fontSize: 14, color: '#94a3b8', fontWeight: 500, flexShrink: 0 }}>{marketLabel}</div>
       </div>
 
-      {/* Hero:AI 评分 + 操作标签 + 标的 */}
-      <div
-        style={{
-          marginTop: 18,
-          borderRadius: 18,
-          padding: '22px 24px',
-          background: `linear-gradient(135deg, ${heroColor} 0%, ${heroColor}cc 100%)`,
-          color: '#ffffff',
-          boxShadow: `0 10px 30px -8px ${heroColor}66`,
-        }}
-      >
+      <div style={{ marginTop: 18, borderRadius: 18, padding: '22px 24px', background: `linear-gradient(135deg, ${heroColor} 0%, ${heroColor}cc 100%)`, color: '#ffffff', boxShadow: `0 10px 30px -8px ${heroColor}66` }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <div style={{ minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: 22,
-                fontWeight: 800,
-                lineHeight: 1.2,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {name}
-            </div>
-            <div style={{ fontSize: 13, opacity: 0.9, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
-              {item.stock_market}:{item.stock_symbol}
-            </div>
+            <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</div>
+            <div style={{ fontSize: 13, opacity: 0.9, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>{symbolLabel}</div>
           </div>
           <div style={{ marginLeft: 'auto', textAlign: 'right', flexShrink: 0 }}>
             <div style={{ fontSize: 12, opacity: 0.92, fontWeight: 600, letterSpacing: 1 }}>{tr('score')}</div>
@@ -158,62 +135,34 @@ export default function SignalScoreShareCard({ open, onClose, item }: SignalScor
             </div>
           </div>
         </div>
-        <div
-          style={{
-            marginTop: 14,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            background: 'rgba(255,255,255,0.22)',
-            borderRadius: 999,
-            padding: '5px 14px',
-            fontSize: 14,
-            fontWeight: 700,
-          }}
-        >
+        <div style={{ marginTop: 14, display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(255,255,255,0.22)', borderRadius: 999, padding: '5px 14px', fontSize: 14, fontWeight: 700 }}>
           {av.label}
         </div>
       </div>
 
-      {/* 一句话信号 */}
       {summary && (
-        <div
-          style={{
-            marginTop: 16,
-            fontSize: 14,
-            lineHeight: 1.6,
-            color: '#334155',
-            display: '-webkit-box',
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: 'vertical',
-            overflow: 'hidden',
-          }}
-        >
+        <div style={{ marginTop: 16, fontSize: 14, lineHeight: 1.6, color: '#334155', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
           {summary}
         </div>
       )}
 
-      {/* 因子拆解:正向 / 负向，遵循当前涨跌配色偏好。 */}
       {(positive.length > 0 || negative.length > 0) && (
         <div style={{ marginTop: 18, display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-          <FactorList
-            title={tr('positiveFactors')}
-            color={palette.up.text}
-            bg={palette.up.soft}
-            border={palette.up.border}
-            items={positive}
-            sign="+"
-          />
-          <FactorList
-            title={tr('riskFactors')}
-            color={palette.down.text}
-            bg={palette.down.soft}
-            border={palette.down.border}
-            items={negative}
-            sign="-"
-          />
+          <FactorList title={tr('positiveFactors')} color={palette.up.text} bg={palette.up.soft} border={palette.up.border} items={positive} sign="+" />
+          <FactorList title={tr('riskFactors')} color={palette.down.text} bg={palette.down.soft} border={palette.down.border} items={negative} sign="-" />
         </div>
       )}
+    </>
+  )
+}
+
+export default function SignalScoreShareCard({ open, onClose, item }: SignalScoreShareCardProps) {
+  const { t } = useTranslation('configuration')
+  const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
+  const name = item.stock_name || item.stock_symbol
+  return (
+    <ShareCardDialog open={open} onClose={onClose} filename={shareT('p5.share.signal.filename', { name })} showHideTickersToggle>
+      <SignalScoreCardBody item={item} />
     </ShareCardDialog>
   )
 }

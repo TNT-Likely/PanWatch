@@ -500,7 +500,7 @@ export const configuration = {
   },
   p5: {
     share: {
-      title: 'Share image', description: 'Export a clean image card to share on social platforms.', disclaimer: 'For reference only; not investment advice', close: 'Close', generating: 'Generating…', download: 'Download image', imageFailed: 'Failed to generate image: {{message}}', imageFailedRetry: 'Failed to generate image. Try again.',
+      title: 'Share image', description: 'Export a clean image card to share on social platforms.', disclaimer: 'For reference only; not investment advice', close: 'Close', generating: 'Generating…', download: 'Download image', copyImage: 'Copy image', copiedImage: 'Image copied to clipboard', copyUnsupported: 'Image clipboard copy is not supported in this browser; please download PNG instead', privacyMode: 'Privacy mode', hideTickers: 'Mask symbols', privacyHint: 'Hides absolute amounts & share counts; keeps returns & ratios', privacyBadge: 'Privacy · Amounts hidden', maskedSymbol: 'Masked holding', imageFailed: 'Failed to generate image: {{message}}', imageFailedRetry: 'Failed to generate image. Try again.',
       markets: { CN: 'China A-shares', HK: 'Hong Kong', US: 'US' },
       actions: { buy: 'Buy', add: 'Add', hold: 'Hold', watch: 'Watch', reduce: 'Reduce', sell: 'Sell', review: 'Review required' },
       benchmark: { filename: 'AI-paper-trading-{{days}}d', title: 'AI paper-trading report', period: 'Last {{days}} days', excess: 'Excess return vs. {{benchmark}}', portfolioReturn: 'Portfolio return', informationRatio: 'Information ratio', relativeDrawdown: 'Relative drawdown', portfolioNav: 'Portfolio value', defaultBenchmark: 'CSI 300' },

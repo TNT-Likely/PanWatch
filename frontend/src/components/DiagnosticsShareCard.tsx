@@ -1,5 +1,5 @@
 import { type PortfolioDiagnostics } from '@panwatch/api'
-import ShareCardDialog from './ShareCardDialog'
+import ShareCardDialog, { redactShareText, useSharePrivacy } from './ShareCardDialog'
 import { useTranslation } from 'react-i18next'
 import { useMarketColors } from '@/hooks/use-market-colors'
 import type { MarketColorPalette } from '@/lib/market-colors'
@@ -62,15 +62,14 @@ function StatBox({ label, value, sub, color }: { label: string; value: string; s
  * 组合体检卡。脱敏:只展示比例 / 数量 / 风险提示,绝不出现任何金额(¥)。
  * total_market_value 仅用于把 by_market 的市值换算成「占比 %」,数值本身不展示。
  */
-export default function DiagnosticsShareCard({
-  open,
-  onClose,
+function DiagnosticsCardBody({
   diag,
   excessReturn,
   benchmarkLabel,
-}: DiagnosticsShareCardProps) {
+}: Omit<DiagnosticsShareCardProps, 'open' | 'onClose'>) {
   const { t } = useTranslation('configuration')
   const { palette } = useMarketColors()
+  const { privacyMode } = useSharePrivacy()
   const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const tr = (key: string, options?: Record<string, unknown>) => shareT(`p5.share.diagnostics.${key}`, options)
   const marketLabel = (market: string) => {
@@ -83,7 +82,7 @@ export default function DiagnosticsShareCard({
   const markets = Object.entries(diag.by_market || {})
     .map(([m, v]) => ({ m, w: totalMv > 0 ? (v / totalMv) * 100 : 0 }))
     .sort((a, b) => b.w - a.w)
-  const alerts = (
+  const rawAlerts = (
     diag.alert_details?.length
       ? diag.alert_details.map((alert) => {
           const market = alert.market ? marketLabel(alert.market) : ''
@@ -91,10 +90,11 @@ export default function DiagnosticsShareCard({
         })
       : (diag.alerts || [])
   ).slice(0, 3)
+  const alerts = privacyMode ? rawAlerts.map(redactShareText) : rawAlerts
   const hasExcess = excessReturn != null && isFinite(excessReturn)
 
   return (
-    <ShareCardDialog open={open} onClose={onClose} filename={tr('filename')}>
+    <>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
         <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.2, color: SLATE }}>{tr('title')}</div>
@@ -127,7 +127,11 @@ export default function DiagnosticsShareCard({
 
       {/* 关键指标 */}
       <div style={{ marginTop: 16, display: 'flex', gap: 12 }}>
-        <StatBox label={tr('positions')} value={`${diag.position_count}`} sub={tr('countUnit')} />
+        <StatBox
+          label={tr('positions')}
+          value={privacyMode ? '••' : `${diag.position_count}`}
+          sub={privacyMode ? band.label : tr('countUnit')}
+        />
         <StatBox
           label={tr('maxWeight')}
           value={`${(diag.max_weight * 100).toFixed(0)}%`}
@@ -212,6 +216,22 @@ export default function DiagnosticsShareCard({
           </div>
         )}
       </div>
+    </>
+  )
+}
+
+export default function DiagnosticsShareCard({
+  open,
+  onClose,
+  diag,
+  excessReturn,
+  benchmarkLabel,
+}: DiagnosticsShareCardProps) {
+  const { t } = useTranslation('configuration')
+  const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
+  return (
+    <ShareCardDialog open={open} onClose={onClose} filename={shareT('p5.share.diagnostics.filename')}>
+      <DiagnosticsCardBody diag={diag} excessReturn={excessReturn} benchmarkLabel={benchmarkLabel} />
     </ShareCardDialog>
   )
 }
