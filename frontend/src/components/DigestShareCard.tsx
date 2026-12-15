@@ -1,4 +1,4 @@
-import ShareCardDialog from './ShareCardDialog'
+import ShareCardDialog, { redactShareText, useSharePrivacy } from './ShareCardDialog'
 import { useTranslation } from 'react-i18next'
 import { useMarketColors } from '@/hooks/use-market-colors'
 import type { MarketColorPalette } from '@/lib/market-colors'
@@ -43,15 +43,16 @@ const FALLBACK_BADGE = { key: 'other', icon: '•', color: '#475569', bg: '#f1f5
 /**
  * 每日 digest 卡:今日盯盘要点(持仓异动 / 机会 / 风险 / 提醒)。保持可扫读。
  */
-export default function DigestShareCard({ open, onClose, date, items }: DigestShareCardProps) {
+function DigestCardBody({ date, items }: { date: string; items: DigestItem[] }) {
   const { t } = useTranslation('configuration')
   const { palette } = useMarketColors()
+  const { privacyMode, hideTickers } = useSharePrivacy()
   const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const tr = (key: string, options?: Record<string, unknown>) => shareT(`p5.share.digest.${key}`, options)
   const list = (items || []).slice(0, 8)
 
   return (
-    <ShareCardDialog open={open} onClose={onClose} filename={tr('filename', { date })}>
+    <>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
         <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.2, color: '#0f172a' }}>{tr('title')}</div>
@@ -80,6 +81,10 @@ export default function DigestShareCard({ open, onClose, date, items }: DigestSh
           list.map((it, i) => {
             const badge = TYPE_BADGE[it.type] || FALLBACK_BADGE
             const change = pct(it.change_pct)
+            const displayName = it.name
+              ? (hideTickers ? `${tr(`badges.${badge.key}`)} #${i + 1}` : it.name)
+              : undefined
+            const displayWhy = privacyMode ? redactShareText(it.why) : it.why
             return (
               <div
                 key={i}
@@ -111,7 +116,7 @@ export default function DigestShareCard({ open, onClose, date, items }: DigestSh
                   {tr(`badges.${badge.key}`)}
                 </span>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  {it.name && (
+                  {displayName && (
                     <div
                       style={{
                         fontSize: 14,
@@ -122,7 +127,7 @@ export default function DigestShareCard({ open, onClose, date, items }: DigestSh
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {it.name}
+                      {displayName}
                     </div>
                   )}
                   <div
@@ -135,7 +140,7 @@ export default function DigestShareCard({ open, onClose, date, items }: DigestSh
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {it.why}
+                    {displayWhy}
                   </div>
                 </div>
                 {change && (
@@ -156,6 +161,16 @@ export default function DigestShareCard({ open, onClose, date, items }: DigestSh
           })
         )}
       </div>
+    </>
+  )
+}
+
+export default function DigestShareCard({ open, onClose, date, items }: DigestShareCardProps) {
+  const { t } = useTranslation('configuration')
+  const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
+  return (
+    <ShareCardDialog open={open} onClose={onClose} filename={shareT('p5.share.digest.filename', { date })} showHideTickersToggle>
+      <DigestCardBody date={date} items={items} />
     </ShareCardDialog>
   )
 }

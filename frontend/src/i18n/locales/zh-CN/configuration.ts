@@ -497,7 +497,7 @@ export const configuration = {
   },
   p5: {
     share: {
-      title: '分享图片', description: '导出清晰的图片卡片，可分享到社交平台。', disclaimer: '仅供参考，不构成投资建议', close: '关闭', generating: '生成中…', download: '下载图片', imageFailed: '图片生成失败：{{message}}', imageFailedRetry: '图片生成失败，请重试',
+      title: '分享图片', description: '导出清晰的图片卡片，可分享到社交平台。', disclaimer: '仅供参考，不构成投资建议', close: '关闭', generating: '生成中…', download: '下载图片', copyImage: '复制图片', copiedImage: '图片已复制到剪贴板', copyUnsupported: '当前浏览器不支持复制图片，请点击下载图片', privacyMode: '脱敏模式', hideTickers: '隐藏标的', privacyHint: '隐藏绝对金额与股数，保留收益率、占比与 AI 评分', privacyBadge: '已脱敏 · 隐藏金额', maskedSymbol: '脱敏标的', imageFailed: '图片生成失败：{{message}}', imageFailedRetry: '图片生成失败，请重试',
       markets: { CN: 'A股', HK: '港股', US: '美股' },
       actions: { buy: '买入', add: '加仓', hold: '持有', watch: '观望', reduce: '减仓', sell: '卖出', review: '待人工复核' },
       benchmark: { filename: 'AI模拟盘成绩单-近{{days}}天', title: 'AI 模拟盘成绩单', period: '近 {{days}} 天', excess: '超额收益（相对 {{benchmark}}）', portfolioReturn: '组合收益', informationRatio: '信息比率', relativeDrawdown: '相对回撤', portfolioNav: '组合净值', defaultBenchmark: '沪深300' },
