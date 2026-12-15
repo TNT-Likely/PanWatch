@@ -359,3 +359,14 @@ def test_main_actions_cannot_be_skipped_by_changing_tour_position(setup):
     assert client.patch('/api/onboarding', json={'track': 'invalid'}).status_code == 422
     assert client.patch('/api/onboarding', json={'track': 'paper', 'tour_step': 'stock'}).status_code == 400
     assert client.get('/api/onboarding').json()['completed_count'] == 0
+
+
+def test_zero_key_users_can_skip_ai_and_analysis_to_reach_alerts(setup, monkeypatch):
+    client, _ = setup
+    assert select_with_quote(client, monkeypatch).status_code == 200
+    assert client.patch('/api/onboarding', json={'tour_step': 'alert'}).status_code == 409
+    res = client.patch('/api/onboarding', json={'skip': 'ai', 'tour_step': 'analysis'}).json()
+    assert res['tour_step'] == 'analysis'
+    assert next(s for s in res['steps'] if s['key'] == 'ai')['status'] == 'skipped'
+    res2 = client.patch('/api/onboarding', json={'skip': 'analysis', 'tour_step': 'alert'}).json()
+    assert res2['tour_step'] == 'alert' and not res2['completed']

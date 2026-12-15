@@ -3,7 +3,7 @@
   "name": "io.github.tnt-likely/panwatch",
   "title": "PanWatch — Self-hosted AI Stock & Portfolio MCP Server",
   "description": "Connect AI agents to your self-hosted PanWatch instance for A-share, HK & US portfolios, quotes, disclosures, TradingAgents reports, and price alerts.",
-  "version": "0.24.4",
+  "version": "0.25.0",
   "repository": {
     "url": "https://github.com/TNT-Likely/PanWatch",
     "source": "github"

@@ -208,6 +208,19 @@ class _ConsoleNoiseFilter(logging.Filter):
         return True
 
 
+def configure_playwright_path() -> str | None:
+    """配置 Playwright 浏览器目录（纯环境变量设置，零阻塞）。"""
+    if os.environ.get("PLAYWRIGHT_SKIP_BROWSER_INSTALL") == "1":
+        return None
+    if "PLAYWRIGHT_BROWSERS_PATH" in os.environ:
+        return os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+    if os.environ.get("DOCKER") == "1":
+        browser_dir = os.path.join(str(get_data_dir()), "playwright")
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = browser_dir
+        return browser_dir
+    return None
+
+
 def setup_playwright():
     """检查并安装 Playwright 浏览器
 
@@ -229,9 +242,7 @@ def setup_playwright():
         logger.info(f"使用自定义 Playwright 路径: {browser_dir}")
     # Docker 环境下安装到 data 目录
     elif os.environ.get("DOCKER") == "1":
-        data_dir = str(get_data_dir())
-        browser_dir = os.path.join(data_dir, "playwright")
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = browser_dir
+        browser_dir = configure_playwright_path()
         logger.info(f"Docker 环境，Playwright 路径: {browser_dir}")
     else:
         # 本地开发，使用系统默认路径，不做任何安装
@@ -1484,7 +1495,12 @@ async def lifespan(app):
         logger.warning(f"OTel 初始化跳过: {e}")
     setup_proxy()  # 设置进程 env 代理(HTTP_PROXY/NO_PROXY);所有 httpx(trust_env=True)据此走代理
     setup_ssl()
-    setup_playwright()
+    if os.environ.get("PLAYWRIGHT_EAGER_INSTALL") == "1":
+        setup_playwright()
+    else:
+        browser_dir = configure_playwright_path()
+        if browser_dir:
+            logger.info(f"Playwright 浏览器已配置按需安装（不阻塞首启）: {browser_dir}")
     # Complete V8's first isolate initialization before market data workers race
     # to create their first MiniRacer contexts (native fatal on macOS).
     warmup_javascript_runtime()

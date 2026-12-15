@@ -1,7 +1,10 @@
 """K线图截图采集器 - 基于 Playwright"""
+import asyncio
 import logging
 import os
+import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +40,41 @@ class ChartScreenshot:
         return os.path.exists(self.filepath)
 
 
+_PLAYWRIGHT_INSTALL_LOCK = threading.Lock()
+
+
+def _install_chromium_on_demand() -> bool:
+    """Install Chromium headless shell lazily when first needed by screenshot capture."""
+    if os.environ.get("PLAYWRIGHT_SKIP_BROWSER_INSTALL") == "1":
+        return False
+    browser_dir = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if not browser_dir and os.environ.get("DOCKER") != "1":
+        return False
+    with _PLAYWRIGHT_INSTALL_LOCK:
+        env = dict(os.environ)
+        if browser_dir:
+            os.makedirs(browser_dir, exist_ok=True)
+            env["PLAYWRIGHT_BROWSERS_PATH"] = browser_dir
+        logger.info("首次使用 K 线截图，正在按需安装 Playwright Chromium...")
+        result = subprocess.run(
+            ["playwright", "install", "chromium", "--only-shell"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        if result.returncode == 0:
+            logger.info("Playwright Chromium 按需安装完成")
+            return True
+        logger.error(f"Playwright Chromium 按需安装失败: {result.stderr}")
+        return False
+
+
+def _looks_like_missing_browser(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "executable doesn't exist" in msg or "playwright install" in msg
+
+
 class ScreenshotCollector:
     """
     K线图截图采集器
@@ -61,15 +99,25 @@ class ScreenshotCollector:
             from playwright.async_api import async_playwright
             self._playwright = await async_playwright().start()
 
-            # 使用反检测设置启动浏览器
-            self._browser = await self._playwright.chromium.launch(
-                headless=True,
-                args=[
-                    '--disable-blink-features=AutomationControlled',
-                    '--disable-dev-shm-usage',
-                    '--no-sandbox',
-                ]
-            )
+            # 使用反检测设置启动浏览器；若首启跳过了下载则按需安装后重试一次
+            launch_args = [
+                '--disable-blink-features=AutomationControlled',
+                '--disable-dev-shm-usage',
+                '--no-sandbox',
+            ]
+            try:
+                self._browser = await self._playwright.chromium.launch(
+                    headless=True,
+                    args=launch_args,
+                )
+            except Exception as launch_exc:
+                if _looks_like_missing_browser(launch_exc) and await asyncio.to_thread(_install_chromium_on_demand):
+                    self._browser = await self._playwright.chromium.launch(
+                        headless=True,
+                        args=launch_args,
+                    )
+                else:
+                    raise
             logger.info("Playwright 浏览器已启动")
         except ImportError:
             raise RuntimeError("请先安装 playwright: pip install playwright && playwright install chromium")

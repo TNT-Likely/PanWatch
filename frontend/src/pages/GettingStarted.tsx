@@ -16,7 +16,10 @@ export default function GettingStartedPage() {
     <section className="card border-primary/25 bg-primary/5 p-5 md:p-6" aria-label={t('guideCenter.mainTitle')}>
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div><p className="mb-2 text-xs font-medium text-primary">{t('guideCenter.mainBadge')}</p><h2 className="text-lg font-semibold">{t('guideCenter.mainTitle')}</h2><p className="mt-2 text-sm leading-relaxed text-muted-foreground">{t('guideCenter.mainDescription')}</p><p className="mt-3 text-xs text-muted-foreground">{status ? t('gettingStarted.progress', { done: status.completed_count, total: status.required_count }) : t('gettingStarted.loading')}</p></div>
-        <Button disabled={tour?.busy || !status} onClick={tour?.openWelcome}>{t(status?.completed ? 'guideCenter.replay' : status?.started ? 'gettingStarted.resume' : 'tour.start')}<ArrowRight className="h-4 w-4" /></Button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button variant="outline" disabled={tour?.busy || !status} onClick={() => void tour?.exploreWithoutAi()}>{t('gettingStarted.exploreZeroKey')}</Button>
+          <Button disabled={tour?.busy || !status} onClick={tour?.openWelcome}>{t(status?.completed ? 'guideCenter.replay' : status?.started ? 'gettingStarted.resume' : 'tour.start')}<ArrowRight className="h-4 w-4" /></Button>
+        </div>
       </div>
       <ol className="mt-4 flex flex-wrap gap-2" aria-label={t('tour.flow')}>{(['stock', 'quote', 'ai', 'analysis', 'alert', 'notify'] as const).map(key => <li key={key} className="flex items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-xs">{status?.steps.find(item => item.key === key)?.status === 'complete' && <Check className="h-3 w-3 text-primary" />}{t(`gettingStarted.steps.${key}.title`)}{['alert', 'notify'].includes(key) && <span className="text-muted-foreground">· {t('gettingStarted.optional')}</span>}</li>)}</ol>
     </section>
