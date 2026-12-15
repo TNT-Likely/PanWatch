@@ -171,7 +171,8 @@ class ResearchPolicy(Contract):
     max_tools: int = Field(default=6, ge=0, le=30)
     max_tool_rounds: int = Field(default=1, ge=0, le=2)
     concurrency: int = Field(default=3, ge=1, le=6)
-    deadline_seconds: float = Field(default=600, gt=0, le=600)
+    deadline_seconds: float = Field(default=600, gt=0, le=900)
+    thinking_mode: Literal["model_default", "off", "low", "on"] = "model_default"
     max_output_tokens: int = Field(default=16000, ge=128)
     max_input_chars: int = Field(default=250000, ge=1000, le=250000)
     max_total_tokens: int = Field(default=800000, ge=1000, le=1000000)

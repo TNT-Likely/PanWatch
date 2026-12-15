@@ -306,7 +306,9 @@ class InvestmentResearch:
 
     async def _report(self, role, payload, deps, prepared=None):
         reply, messages = await self._model(role, payload, deps)
-        for attempt in range(2):
+        base_messages = list(messages)
+        switched = False
+        for attempt in range(3):
             try:
                 report = RoleReport.model_validate_json(strip_code_fence(reply.content))
                 evidence = (prepared or deps.prepared).evidence + [e for a in deps.artifacts.values() for e in a.evidence]
@@ -320,15 +322,22 @@ class InvestmentResearch:
                 await deps.emit(role, "done", model=reply.model, usage=deps.budget.snapshot())
                 return report, reply.model
             except ValueError as exc:
-                if attempt or role in deps.repaired:
-                    await deps.emit(role, "failed", reason=str(exc), usage=deps.budget.snapshot())
-                    raise
-                deps.repaired.add(role)
-                await deps.emit(role, "retrying", reason="contract_validation_failed")
-                messages += [{"role": "assistant", "content": reply.content},
-                             {"role": "user", "content": f"Repair this contract error without adding facts: {exc} "
-                              f"{REPORT_FORMAT} Preserve already valid fields and citations. Return only the raw JSON object."}]
-                reply, _ = await self._model(role, payload, deps, messages=messages)
+                if attempt == 0 and role not in deps.repaired:
+                    deps.repaired.add(role)
+                    await deps.emit(role, "retrying", reason="contract_validation_failed")
+                    messages += [{"role": "assistant", "content": reply.content},
+                                 {"role": "user", "content": f"Repair this contract error without adding facts: {exc} "
+                                  f"{REPORT_FORMAT} Preserve already valid fields and citations. Return only the raw JSON object."}]
+                    reply, _ = await self._model(role, payload, deps, messages=messages)
+                    continue
+                demote = getattr(deps.model, "report_contract_failure", None)
+                if not switched and callable(demote) and demote(reply.model, role, str(exc)):
+                    switched = True
+                    await deps.emit(role, "retrying", reason="candidate_contract_switch")
+                    reply, messages = await self._model(role, payload, deps, messages=base_messages)
+                    continue
+                await deps.emit(role, "failed", reason=str(exc), usage=deps.budget.snapshot())
+                raise
 
     def _validate_session(self, report, prepared, profile, visible_evidence):
         if profile == "intraday":
@@ -446,21 +455,29 @@ class InvestmentResearch:
             prepared = ResearchInput.model_validate(state["prepared"])
             deps, reply = runtime.context, state["reply"]
             key = f"{state.get('group', 'portfolio')}/{state.get('epoch', 0)}/{state['role']}"
-            for attempt in range(2):
+            switched = False
+            for attempt in range(3):
                 try:
                     report = RoleReport.model_validate_json(strip_code_fence(reply.content))
                     self._validate(report, prepared, prepared.evidence, state["role"])
                     break
                 except ValueError as exc:
-                    if attempt or key in deps.repaired:
-                        await deps.emit(state["role"], "failed", reason=str(exc), usage=deps.budget.snapshot())
-                        raise
-                    deps.repaired.add(key)
-                    await deps.emit(state["role"], "retrying", reason="contract_validation_failed")
-                    messages = state["messages"] + [{"role": "assistant", "content": reply.content},
-                        {"role": "user", "content": f"Repair the JSON contract without adding facts: {exc} "
-                         f"{REPORT_FORMAT} Preserve already valid fields and citations. Return only the raw JSON object."}]
-                    reply, _ = await self._model(state["role"], {"input": market_input(prepared)}, deps, messages=messages)
+                    if attempt == 0 and key not in deps.repaired:
+                        deps.repaired.add(key)
+                        await deps.emit(state["role"], "retrying", reason="contract_validation_failed")
+                        messages = state["messages"] + [{"role": "assistant", "content": reply.content},
+                            {"role": "user", "content": f"Repair the JSON contract without adding facts: {exc} "
+                             f"{REPORT_FORMAT} Preserve already valid fields and citations. Return only the raw JSON object."}]
+                        reply, _ = await self._model(state["role"], {"input": market_input(prepared)}, deps, messages=messages)
+                        continue
+                    demote = getattr(deps.model, "report_contract_failure", None)
+                    if not switched and callable(demote) and demote(reply.model, state["role"], str(exc)):
+                        switched = True
+                        await deps.emit(state["role"], "retrying", reason="candidate_contract_switch")
+                        reply, _ = await self._model(state["role"], {"input": market_input(prepared)}, deps, messages=state["messages"])
+                        continue
+                    await deps.emit(state["role"], "failed", reason=str(exc), usage=deps.budget.snapshot())
+                    raise
             result = self._store(state, state["role"], report, reply.model, runtime.context, prepared.evidence)
             await deps.emit(state["role"], "done", model=reply.model, usage=deps.budget.snapshot())
             return result

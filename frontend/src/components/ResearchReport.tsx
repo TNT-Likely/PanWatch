@@ -25,8 +25,12 @@ export interface ResearchReportData {
   process: ProcessItem[]
   evidence: EvidenceItem[]
   models: string[]
-  usage: { attempts?: number; tools?: number; input_tokens?: number; output_tokens?: number; feedback?: number; unknown_usage?: number }
-  runtime?: { graph?: string; completion: string; as_of: string; stock_count: number; elapsed_seconds: number | null }
+  usage: { attempts?: number; tools?: number; input_tokens?: number; output_tokens?: number; reasoning_tokens?: number; feedback?: number; unknown_usage?: number }
+  runtime?: {
+    graph?: string; completion: string; as_of: string; stock_count: number; elapsed_seconds: number | null
+    prepare_seconds?: number | null; deadline_seconds?: number | null
+    failover_events?: { role?: string; from?: string; reason?: string }[]
+  }
 }
 
 export const markdownClass = 'prose prose-sm dark:prose-invert max-w-none break-words text-[13px] md:text-sm [&_h2]:border-b [&_h2]:border-border/50 [&_h2]:pb-2 [&_h2]:mt-5 [&_h2]:mb-3 [&_h3]:text-base [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:my-2 [&_p]:leading-6 [&_li]:my-1 [&_li]:leading-6 [&_ul]:my-2 [&_code]:break-all'
@@ -55,14 +59,27 @@ function RunOverview({ report }: { report: ResearchReportData }) {
     [Wrench, t('p4.history.toolReads'), format(report.usage.tools)],
     [ArrowDown, t('p4.history.inputTokens'), unknown && !report.usage.input_tokens ? '—' : format(report.usage.input_tokens)],
     [ArrowUp, t('p4.history.outputTokens'), unknown && !report.usage.output_tokens ? '—' : format(report.usage.output_tokens)],
+    ...(report.usage.reasoning_tokens ? [[Cpu, t('p4.history.reasoningTokens'), format(report.usage.reasoning_tokens)] as const] : []),
     [Clock, t('p4.history.elapsed'), report.runtime?.elapsed_seconds == null ? '—' : t('p4.history.seconds', { value: format(report.runtime.elapsed_seconds) })],
     [RotateCcw, t('p4.history.feedback'), format(report.usage.feedback)],
   ] as const
   return <section className="space-y-4" aria-label={t('p4.history.runInformation')}>
     <div className="rounded-xl border border-border/60 bg-background/60 p-4">
       <p className="font-medium">{report.runtime ? t(`p4.history.completion.${report.runtime.completion}`, { defaultValue: report.runtime.completion }) : t('p4.history.recordedRun')}</p>
-      {report.runtime && <p className="mt-1 text-xs text-muted-foreground">{report.runtime.as_of} · {t('p4.history.coveredStocks', { count: report.runtime.stock_count })}</p>}
+      {report.runtime && <p className="mt-1 text-xs text-muted-foreground">
+        {report.runtime.as_of} · {t('p4.history.coveredStocks', { count: report.runtime.stock_count })}
+        {report.runtime.prepare_seconds != null && ` · ${t('p4.history.prepareElapsed', { value: format(report.runtime.prepare_seconds) })}`}
+        {report.runtime.deadline_seconds != null && ` · ${t('p4.history.researchDeadline', { value: format(report.runtime.deadline_seconds) })}`}
+      </p>}
       <div className="mt-3 flex flex-wrap gap-2">{report.models.map(model => <span key={model} className="rounded-md bg-accent px-2 py-1 text-xs break-all">{model}</span>)}</div>
+      {!!report.runtime?.failover_events?.length && (
+        <div className="mt-3 space-y-1 border-t border-border/50 pt-2 text-xs text-muted-foreground">
+          <p className="font-medium text-foreground">{t('p4.history.failoverEvents')}</p>
+          {report.runtime.failover_events.map((ev, idx) => (
+            <p key={`${ev.role || 'r'}-${idx}`} className="break-all font-mono text-[11px]">{ev.role}: {ev.from} ({ev.reason})</p>
+          ))}
+        </div>
+      )}
     </div>
     <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3">{metrics.map(([Icon, label, value]) => <div key={label} className="min-w-0 rounded-xl border border-border/60 bg-background/60 p-3">
       <dt className="flex items-center gap-1.5 text-xs text-muted-foreground"><Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />{label}</dt>

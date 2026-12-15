@@ -54,17 +54,20 @@ paper_trading_scheduler: PaperTradingScheduler | None = None
 context_maintenance_scheduler: ContextMaintenanceScheduler | None = None
 
 
+_DEFAULT_NO_PROXY = "localhost,127.0.0.1,::1,0.0.0.0,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
+
+
 def apply_proxy_env(proxy: str | None) -> None:
     """统一更新进程环境变量代理,让所有 httpx 默认 Client (trust_env=True) 走该代理。
 
     传空字符串 / None 时清除环境变量(取消代理)。
-    NO_PROXY 默认含 localhost / 回环地址,避免本地访问绕一圈。
+    NO_PROXY 默认含回环与私网段,避免本地和局域网服务绕代理。
     """
     p = (proxy or "").strip()
     if p:
         os.environ["HTTP_PROXY"] = p
         os.environ["HTTPS_PROXY"] = p
-        os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,0.0.0.0")
+        os.environ.setdefault("NO_PROXY", _DEFAULT_NO_PROXY)
         logger.info(f"HTTP/HTTPS 代理已应用: {p}")
     else:
         for key in ("HTTP_PROXY", "HTTPS_PROXY"):
@@ -85,7 +88,7 @@ def setup_proxy():
             f"沿用现有环境变量代理: HTTP_PROXY={os.environ.get('HTTP_PROXY', '')} "
             f"HTTPS_PROXY={os.environ.get('HTTPS_PROXY', '')}"
         )
-        os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,0.0.0.0")
+        os.environ.setdefault("NO_PROXY", _DEFAULT_NO_PROXY)
         return
 
     proxy = ""
@@ -174,8 +177,11 @@ def setup_logging():
     )
     root.addHandler(console)
 
-    # 数据库持久化: 始终全量收录,UI 日志板可查 DEBUG
-    db_handler = DBLogHandler(level=logging.DEBUG)
+    # 数据库持久化: 默认 INFO 避免 httpcore/apscheduler DEBUG 洪水引发 SQLite 写锁争用;
+    # 需要深入排障时可通过环境变量 DB_LOG_LEVEL=DEBUG 开启全量落库。
+    db_level_name = os.environ.get("DB_LOG_LEVEL", "INFO").upper()
+    db_level = getattr(logging, db_level_name, logging.INFO)
+    db_handler = DBLogHandler(level=db_level)
     db_handler.setFormatter(logging.Formatter("%(message)s"))
     root.addHandler(db_handler)
 
@@ -1074,13 +1080,13 @@ def _build_notifier(channels: list[NotifyChannel]) -> NotifierManager:
     return notifier
 
 
-def _build_ai_client(model: AIModel | None, service: AIService | None, proxy: str):
+def _build_ai_client(model: AIModel | None, service: AIService | None, proxy: str, *, purpose: str = "chat"):
     """根据解析后的 model+service 构建带 failover 的 AI 客户端。
 
     主候选沿用四级路由选定的 model+service;备选由 build_failover_client 从库里
-    其余模型按优先级补齐。返回的 FailoverAIClient 与 AIClient 接口兼容,可原地替换。
+    其余兼容模型按用途与显式优先级补齐。
     """
-    return build_failover_client(model, service, proxy)
+    return build_failover_client(model, service, proxy, purpose=purpose)
 
 
 def build_context(agent_name: str, stock_agent_id: int | None = None) -> AgentContext:
@@ -1091,7 +1097,8 @@ def build_context(agent_name: str, stock_agent_id: int | None = None) -> AgentCo
     proxy = _get_proxy() or settings.http_proxy
 
     model, service = resolve_ai_model(agent_name, stock_agent_id)
-    ai_client = _build_ai_client(model, service, proxy)
+    purpose = "research" if agent_name in {"daily_report", "premarket_outlook", "intraday_monitor"} else "chat"
+    ai_client = _build_ai_client(model, service, proxy, purpose=purpose)
     channels = resolve_notify_channels(agent_name, stock_agent_id)
     notifier = _build_notifier(channels)
 
