@@ -164,7 +164,7 @@ async def _call_vision_model(db: Session, image_data_url: str, model_id: int | N
             ],
         },
     ]
-    return await client.chat_multi(messages, temperature=0.1, max_tokens=2048)
+    return await client.chat_multi(messages, temperature=0.1)
 
 
 def _extract_json_array(raw_text: str) -> list[dict]:
