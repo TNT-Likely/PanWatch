@@ -33,7 +33,8 @@ export function useSharePrivacy(): SharePrivacyState {
 export function redactShareText(text: string): string {
   if (!text) return text
   return text
-    .replace(/(?:HK\$|US\$|CNY|RMB|USD|HKD|[¥￥$])\s?\d[\d,]*(?:\.\d+)?(?:\s?[万亿KkMm])?/g, '***')
+    .replace(/(?:HK\$|US\$|CNY|RMB|USD|HKD|[¥￥$])\s?[+-]?\d[\d,]*(?:\.\d+)?(?:\s?[万亿KkMm])?/g, '***')
+    .replace(/[+-]?\d[\d,]*(?:\.\d+)?\s*(?:CNY|RMB|USD|HKD)\b/gi, '***')
     .replace(/\b\d[\d,]*(?:\.\d+)?\s?(?:万元|亿元|元|美元|港币|股|手|shares?)\b/gi, '***')
     .replace(/\d[\d,]*(?:\.\d+)?\s?(?:万元|亿元|元|美元|港币|股|手)/g, '***')
 }

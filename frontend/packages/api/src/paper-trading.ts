@@ -37,13 +37,14 @@ export interface PaperTradingAccountResponse {
   updated_at: string
 }
 
-export type MarketView = 'ALL' | 'CN' | 'HK' | 'US'
+export type MarketView = string
 export type SettlementStatus = 'pending' | 'settled' | 'unknown' | 'legacy'
 
 export interface PaperTradingPositionItem {
   id: number
   stock_symbol: string
   stock_market: string
+  market_paused?: boolean
   stock_name: string
   quantity: number
   /** Sell eligibility; execution still requires an open market and valid quote. */

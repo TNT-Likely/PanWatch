@@ -10,6 +10,7 @@ import {
 } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { useTranslation } from 'react-i18next'
+import { useMarketOptions } from '@/components/MarketCatalog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@panwatch/base-ui/components/ui/select'
 import { useLocalStorage } from '@/lib/utils'
 import StockInsightModal from '@panwatch/biz-ui/components/stock-insight-modal'
@@ -218,7 +219,9 @@ export default function OpportunitiesPage() {
   const [strategyCatalog, setStrategyCatalog] = useState<StrategyCatalogItem[]>([])
   const [watchlist, setWatchlist] = useState<Set<string>>(new Set())
 
-  const [market, setMarket] = useLocalStorage<'ALL' | 'CN' | 'HK' | 'US'>('panwatch_opportunities_market_v3', DEFAULT_FILTERS.market)
+  const markets = useMarketOptions()
+  const [savedMarket, setMarket] = useLocalStorage<string>('panwatch_opportunities_market_v3', DEFAULT_FILTERS.market)
+  const market = markets.some(entry => entry.id === savedMarket) ? savedMarket : 'ALL'
   const [source, setSource] = useLocalStorage<SourceFilter>('panwatch_opportunities_source_v3', DEFAULT_FILTERS.source)
   const [holding, setHolding] = useLocalStorage<HoldingFilter>('panwatch_opportunities_holding_v3', DEFAULT_FILTERS.holding)
   const [strategy, setStrategy] = useLocalStorage('panwatch_opportunities_strategy_v3', DEFAULT_FILTERS.strategy)
@@ -614,13 +617,11 @@ export default function OpportunitiesPage() {
 
       <div data-tour="opportunity-filters" className="card p-3 md:p-4 mb-4">
         <div className="grid grid-cols-2 md:grid-cols-8 gap-2">
-          <Select value={market} onValueChange={(v) => setMarket(v as 'ALL' | 'CN' | 'HK' | 'US')}>
-            <SelectTrigger className="h-8 text-[12px]"><SelectValue /></SelectTrigger>
+          <Select value={market} onValueChange={setMarket}>
+            <SelectTrigger aria-label={oppT('marketPreferences.filterMarket')} className="h-8 text-[12px]"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="ALL">{oppT('opportunities.markets.ALL')}</SelectItem>
-              <SelectItem value="CN">{oppT('opportunities.markets.CN')}</SelectItem>
-              <SelectItem value="HK">{oppT('opportunities.markets.HK')}</SelectItem>
-              <SelectItem value="US">{oppT('opportunities.markets.US')}</SelectItem>
+              {markets.map(entry => <SelectItem key={entry.id} value={entry.id}>{entry.label}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={source} onValueChange={(v) => setSource(v as SourceFilter)}>
