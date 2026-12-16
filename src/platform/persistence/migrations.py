@@ -2476,6 +2476,38 @@ def _m151_fractional_position_quantity(conn: Connection) -> None:
     logger.info("positions.quantity 已迁移为浮点列（保留 %s 行）", source_count)
 
 
+def _m152_ai_model_runtime_options(conn: Connection) -> None:
+    """Add explicit proxy, thinking, capability, and failover options for AI services/models."""
+    _add_column_if_missing(
+        conn, "ai_services", "proxy_mode",
+        "ALTER TABLE ai_services ADD COLUMN proxy_mode TEXT NOT NULL DEFAULT 'inherit'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "model_type",
+        "ALTER TABLE ai_models ADD COLUMN model_type TEXT NOT NULL DEFAULT 'chat'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "thinking_mode",
+        "ALTER TABLE ai_models ADD COLUMN thinking_mode TEXT NOT NULL DEFAULT 'default'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "thinking_protocol",
+        "ALTER TABLE ai_models ADD COLUMN thinking_protocol TEXT NOT NULL DEFAULT 'auto'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "allow_failover",
+        "ALTER TABLE ai_models ADD COLUMN allow_failover INTEGER NOT NULL DEFAULT 1",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "failover_priority",
+        "ALTER TABLE ai_models ADD COLUMN failover_priority INTEGER NOT NULL DEFAULT 100",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "request_timeout_seconds",
+        "ALTER TABLE ai_models ADD COLUMN request_timeout_seconds INTEGER",
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2528,6 +2560,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(149, "mobile_assistant_conversations", _m149_mobile_assistant_conversations),
     Migration(150, "mobile_assistant_reminder_approvals", _m150_mobile_assistant_approvals),
     Migration(151, "fractional_position_quantity", _m151_fractional_position_quantity),
+    Migration(152, "ai_model_runtime_options", _m152_ai_model_runtime_options),
 )
 
 

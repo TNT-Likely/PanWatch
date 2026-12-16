@@ -45,6 +45,12 @@ class TemplateAIModel(BaseModel):
     name: str
     model: str
     is_default: bool = False
+    model_type: str = "chat"
+    thinking_mode: str = "default"
+    thinking_protocol: str = "auto"
+    allow_failover: bool = True
+    failover_priority: int = 100
+    request_timeout_seconds: int | None = None
 
 
 class TemplateAIService(BaseModel):
@@ -52,6 +58,7 @@ class TemplateAIService(BaseModel):
     name: str
     base_url: str
     api_key: str = ""
+    proxy_mode: str = "inherit"
     models: list[TemplateAIModel] = Field(default_factory=list)
 
 
@@ -230,12 +237,19 @@ def export_template(
                 "name": service.name,
                 "base_url": service.base_url,
                 "api_key": service.api_key or "",
+                "proxy_mode": service.proxy_mode or "inherit",
                 "models": [
                     {
                         "source_id": model.id,
                         "name": model.name,
                         "model": model.model,
                         "is_default": bool(model.is_default),
+                        "model_type": model.model_type or "chat",
+                        "thinking_mode": model.thinking_mode or "default",
+                        "thinking_protocol": model.thinking_protocol or "auto",
+                        "allow_failover": True if model.allow_failover is None else bool(model.allow_failover),
+                        "failover_priority": 100 if model.failover_priority is None else int(model.failover_priority),
+                        "request_timeout_seconds": model.request_timeout_seconds,
                     }
                     for model in sorted(service.models, key=lambda item: item.id)
                 ],
@@ -428,12 +442,14 @@ def import_template(
                     name=service_data.name,
                     base_url=service_data.base_url,
                     api_key=service_data.api_key or "",
+                    proxy_mode=service_data.proxy_mode or "inherit",
                 )
                 db.add(service)
                 db.flush()
                 created_ai_services += 1
             else:
                 service.api_key = service_data.api_key or ""
+                service.proxy_mode = service_data.proxy_mode or "inherit"
                 updated_ai_services += 1
 
             for model_data in service_data.models or []:
@@ -457,6 +473,12 @@ def import_template(
                     updated_ai_models += 1
                 model.name = model_data.name or model_data.model
                 model.is_default = bool(model_data.is_default)
+                model.model_type = model_data.model_type or "chat"
+                model.thinking_mode = model_data.thinking_mode or "default"
+                model.thinking_protocol = model_data.thinking_protocol or "auto"
+                model.allow_failover = bool(model_data.allow_failover)
+                model.failover_priority = int(model_data.failover_priority or 100)
+                model.request_timeout_seconds = model_data.request_timeout_seconds
                 if model.is_default:
                     db.flush()
                     db.query(AIModel).filter(AIModel.id != model.id).update(

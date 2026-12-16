@@ -313,8 +313,82 @@ class FailoverAIClient:
         raise last_exc or RuntimeError("所有候选模型均失败(流式)")
 
 
-def _make_client(base_url: str, api_key: str, model: str, proxy: str) -> AIClient:
-    return AIClient(base_url=base_url, api_key=api_key, model=model, proxy=proxy)
+def _model_client_options(model, service) -> dict:
+    return {
+        "proxy_mode": getattr(service, "proxy_mode", None) or "inherit",
+        "model_type": getattr(model, "model_type", None) or "chat",
+        "thinking_mode": getattr(model, "thinking_mode", None) or "default",
+        "thinking_protocol": getattr(model, "thinking_protocol", None) or "auto",
+        "request_timeout_seconds": getattr(model, "request_timeout_seconds", None),
+    }
+
+
+def _make_client(base_url: str, api_key: str, model: str, proxy: str, **options) -> AIClient:
+    return AIClient(base_url=base_url, api_key=api_key, model=model, proxy=proxy, **options)
+
+
+def _eligible_fallback(model, purpose: str) -> bool:
+    if not getattr(model, "allow_failover", True):
+        return False
+    mtype = getattr(model, "model_type", None) or "chat"
+    if purpose == "vision":
+        return mtype in ("vision", "chat")
+    return mtype == "chat"
+
+
+def preview_failover_chain(
+    db,
+    *,
+    purpose: str = "research",
+    primary_model_id: int | None = None,
+    max_fallbacks: int = 3,
+) -> list[dict]:
+    """Return the exact ordered failover chain for UI inspection and diagnostics."""
+    from src.platform.persistence.models import AIModel, AIService
+
+    primary, primary_svc = resolve_configured_model(db, primary_model_id)
+    services = {s.id: s for s in db.query(AIService).all()}
+    chain: list[dict] = []
+    seen_ids: set[int] = set()
+    if primary and primary_svc:
+        seen_ids.add(primary.id)
+        chain.append({
+            "id": primary.id,
+            "name": primary.name or primary.model,
+            "model": primary.model,
+            "service_name": primary_svc.name,
+            "label": f"{primary_svc.name}/{primary.model}",
+            "model_type": getattr(primary, "model_type", None) or "chat",
+            "thinking_mode": getattr(primary, "thinking_mode", None) or "default",
+            "failover_priority": int(getattr(primary, "failover_priority", 100) or 100),
+            "is_primary": True,
+        })
+    rows = (
+        db.query(AIModel)
+        .order_by(AIModel.is_default.desc(), AIModel.failover_priority.asc(), AIModel.id.asc())
+        .all()
+    )
+    for m in rows:
+        if len(chain) >= max_fallbacks + 1:
+            break
+        if m.id in seen_ids or not _eligible_fallback(m, purpose):
+            continue
+        svc = services.get(m.service_id)
+        if not svc:
+            continue
+        seen_ids.add(m.id)
+        chain.append({
+            "id": m.id,
+            "name": m.name or m.model,
+            "model": m.model,
+            "service_name": svc.name,
+            "label": f"{svc.name}/{m.model}",
+            "model_type": getattr(m, "model_type", None) or "chat",
+            "thinking_mode": getattr(m, "thinking_mode", None) or "default",
+            "failover_priority": int(getattr(m, "failover_priority", 100) or 100),
+            "is_primary": False,
+        })
+    return chain
 
 
 def build_failover_client(
@@ -325,20 +399,9 @@ def build_failover_client(
     db=None,
     settings=None,
     max_fallbacks: int = 3,
+    purpose: str = "chat",
 ) -> FailoverAIClient:
-    """根据主模型 + 库里其余模型构建候选链。
-
-    Args:
-        primary_model / primary_service: 上层四级/三级路由已选定的主模型(可为 detached
-            ORM 对象;仅读字段,不触发 lazy load)。二者任一为空时用环境变量作主候选。
-        proxy: HTTP 代理。
-        db: 可选的 Session;传入则复用,否则内部开一个只读会话查备选模型。
-        settings: 可选的 Settings(环境变量兜底用)。
-        max_fallbacks: 主模型之外最多挂几个备选。
-
-    与四级路由自洽:主候选沿用上层已解析结果,备选按 `is_default` 优先、其余按 id
-    顺序补齐,天然复用现有 AIService/AIModel 配置体系,无需新增全局配置。
-    """
+    """根据主模型 + 库里其余兼容模型构建候选链。"""
     from src.platform.runtime.config import Settings
 
     candidates: list[tuple[AIClient, str]] = []
@@ -352,6 +415,7 @@ def build_failover_client(
                     primary_service.api_key or "local",
                     primary_model.model,
                     proxy,
+                    **_model_client_options(primary_model, primary_service),
                 ),
                 f"{primary_service.name}/{primary_model.model}",
             )
@@ -366,7 +430,7 @@ def build_failover_client(
             )
         )
 
-    # 补齐备选候选
+    # 补齐备选候选（按用途过滤 + 允许容灾 + 显式优先级）
     own_session = False
     if db is None:
         from src.platform.persistence.database import SessionLocal
@@ -378,7 +442,7 @@ def build_failover_client(
 
         rows = (
             db.query(AIModel)
-            .order_by(AIModel.is_default.desc(), AIModel.id.asc())
+            .order_by(AIModel.is_default.desc(), AIModel.failover_priority.asc(), AIModel.id.asc())
             .all()
         )
         for m in rows:
@@ -386,12 +450,20 @@ def build_failover_client(
                 break
             if primary_model_id is not None and m.id == primary_model_id:
                 continue
+            if not _eligible_fallback(m, purpose):
+                continue
             svc = db.query(AIService).filter(AIService.id == m.service_id).first()
             if not svc:
                 continue
             candidates.append(
                 (
-                    _make_client(svc.base_url, svc.api_key or "local", m.model, proxy),
+                    _make_client(
+                        svc.base_url,
+                        svc.api_key or "local",
+                        m.model,
+                        proxy,
+                        **_model_client_options(m, svc),
+                    ),
                     f"{svc.name}/{m.model}",
                 )
             )
@@ -414,12 +486,17 @@ def resolve_configured_model(db, model_id: int | None = None):
     if not model:
         model = db.query(AIModel).filter(AIModel.is_default.is_(True)).order_by(AIModel.id).first()
     if not model:
-        model = db.query(AIModel).order_by(AIModel.id).first()
+        model = db.query(AIModel).order_by(AIModel.failover_priority.asc(), AIModel.id.asc()).first()
     service = db.query(AIService).filter(AIService.id == model.service_id).first() if model else None
     return model, service
 
 
-def get_configured_failover_client(db, model_id: int | None = None) -> FailoverAIClient:
+def get_configured_failover_client(db, model_id: int | None = None, *, purpose: str = "chat") -> FailoverAIClient:
     """Use the persisted model selection and the instance's existing failover chain."""
+    from src.platform.persistence.models import AppSettings
+    from src.platform.runtime.config import Settings
+
     model, service = resolve_configured_model(db, model_id)
-    return build_failover_client(model, service, db=db)
+    row = db.query(AppSettings).filter(AppSettings.key == "http_proxy").first()
+    proxy = (row.value if row and row.value else "").strip() or (Settings().http_proxy or "")
+    return build_failover_client(model, service, proxy, db=db, purpose=purpose)

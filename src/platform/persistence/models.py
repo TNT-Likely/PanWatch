@@ -27,6 +27,7 @@ class AIService(Base):
     name = Column(String, nullable=False)  # "OpenAI", "智谱", "DeepSeek"
     base_url = Column(String, nullable=False)
     api_key = Column(String, default="")
+    proxy_mode = Column(String, nullable=False, default="inherit", server_default="inherit")
     created_at = Column(DateTime, server_default=func.now())
 
     models = relationship(
@@ -46,6 +47,12 @@ class AIModel(Base):
     )
     model = Column(String, nullable=False)  # 实际模型标识，如 "glm-4-flash"
     is_default = Column(Boolean, default=False)
+    model_type = Column(String, nullable=False, default="chat", server_default="chat")
+    thinking_mode = Column(String, nullable=False, default="default", server_default="default")
+    thinking_protocol = Column(String, nullable=False, default="auto", server_default="auto")
+    allow_failover = Column(Boolean, nullable=False, default=True, server_default=text("1"))
+    failover_priority = Column(Integer, nullable=False, default=100, server_default="100")
+    request_timeout_seconds = Column(Integer, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     service = relationship("AIService", back_populates="models")

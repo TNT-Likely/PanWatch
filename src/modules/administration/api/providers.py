@@ -1,16 +1,24 @@
 import time
+from typing import Literal
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from src.platform.ai.ai_client import AIClient
+from src.platform.ai.ai_failover import preview_failover_chain
 from src.platform.persistence.database import get_db
-from src.platform.persistence.models import AIModel, AIService
+from src.platform.persistence.models import AIModel, AIService, AppSettings
+from src.platform.runtime.config import Settings
 from src.web.errors import ai_api_error, api_error
 
 router = APIRouter()
+
+ProxyMode = Literal["inherit", "direct", "proxy"]
+ModelType = Literal["chat", "vision", "specialized"]
+ThinkingMode = Literal["default", "off", "low", "on"]
+ThinkingProtocol = Literal["auto", "enable_thinking", "openai_reasoning", "zhipu_thinking"]
 
 
 # --- Service ---
@@ -20,12 +28,14 @@ class ServiceCreate(BaseModel):
     name: str
     base_url: str
     api_key: str = ""
+    proxy_mode: ProxyMode = "inherit"
 
 
 class ServiceUpdate(BaseModel):
     name: str | None = None
     base_url: str | None = None
     api_key: str | None = None
+    proxy_mode: ProxyMode | None = None
 
 
 class ModelResponse(BaseModel):
@@ -34,6 +44,12 @@ class ModelResponse(BaseModel):
     service_id: int
     model: str
     is_default: bool
+    model_type: ModelType = "chat"
+    thinking_mode: ThinkingMode = "default"
+    thinking_protocol: ThinkingProtocol = "auto"
+    allow_failover: bool = True
+    failover_priority: int = 100
+    request_timeout_seconds: int | None = None
 
     class Config:
         from_attributes = True
@@ -44,6 +60,7 @@ class ServiceResponse(BaseModel):
     name: str
     base_url: str
     api_key: str
+    proxy_mode: ProxyMode = "inherit"
     models: list[ModelResponse] = []
 
     class Config:
@@ -56,12 +73,22 @@ def list_services(db: Session = Depends(get_db)):
     return [_service_to_response(s) for s in services]
 
 
+@router.get("/failover-preview")
+def get_failover_preview(
+    purpose: Literal["chat", "research", "vision"] = Query("research"),
+    model_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    return {"purpose": purpose, "chain": preview_failover_chain(db, purpose=purpose, primary_model_id=model_id)}
+
+
 def _service_to_response(service: AIService) -> dict:
     return {
         "id": service.id,
         "name": service.name,
         "base_url": service.base_url,
         "api_key": service.api_key or "",
+        "proxy_mode": service.proxy_mode or "inherit",
         "models": [
             {
                 "id": m.id,
@@ -69,6 +96,12 @@ def _service_to_response(service: AIService) -> dict:
                 "service_id": m.service_id,
                 "model": m.model,
                 "is_default": m.is_default,
+                "model_type": m.model_type or "chat",
+                "thinking_mode": m.thinking_mode or "default",
+                "thinking_protocol": m.thinking_protocol or "auto",
+                "allow_failover": True if m.allow_failover is None else bool(m.allow_failover),
+                "failover_priority": 100 if m.failover_priority is None else int(m.failover_priority),
+                "request_timeout_seconds": m.request_timeout_seconds,
             }
             for m in service.models
         ],
@@ -116,6 +149,12 @@ class ModelCreate(BaseModel):
     service_id: int
     model: str
     is_default: bool = False
+    model_type: ModelType = "chat"
+    thinking_mode: ThinkingMode = "default"
+    thinking_protocol: ThinkingProtocol = "auto"
+    allow_failover: bool = True
+    failover_priority: int = Field(default=100, ge=1, le=9999)
+    request_timeout_seconds: int | None = Field(default=None, ge=15, le=300)
 
 
 class ModelUpdate(BaseModel):
@@ -123,12 +162,21 @@ class ModelUpdate(BaseModel):
     service_id: int | None = None
     model: str | None = None
     is_default: bool | None = None
+    model_type: ModelType | None = None
+    thinking_mode: ThinkingMode | None = None
+    thinking_protocol: ThinkingProtocol | None = None
+    allow_failover: bool | None = None
+    failover_priority: int | None = Field(default=None, ge=1, le=9999)
+    request_timeout_seconds: int | None = Field(default=None, ge=15, le=300)
 
 
 class BatchModelItem(BaseModel):
     name: str = ""
     model: str
     is_default: bool = False
+    model_type: ModelType = "chat"
+    thinking_mode: ThinkingMode = "default"
+    allow_failover: bool = True
 
 
 class BatchModelCreate(BaseModel):
@@ -201,22 +249,59 @@ async def test_model(model_id: int, db: Session = Depends(get_db)):
     identity = model_fingerprint(model, service)
 
     try:
+        proxy_row = db.query(AppSettings).filter(AppSettings.key == "http_proxy").first()
+        proxy = (proxy_row.value if proxy_row and proxy_row.value else "").strip() or (Settings().http_proxy or "")
         client = AIClient(
             base_url=service.base_url,
             api_key=service.api_key,
             model=model.model,
+            proxy=proxy,
+            proxy_mode=service.proxy_mode or "inherit",
+            model_type=model.model_type or "chat",
+            thinking_mode=model.thinking_mode or "default",
+            thinking_protocol=model.thinking_protocol or "auto",
+            request_timeout_seconds=model.request_timeout_seconds,
         )
-        # 测试连通性时不下发 temperature:部分模型(如 o1/claude-opus 等)不接受该参数,
-        # 省略后对所有模型都安全,避免因 temperature 报错而误判模型不可用。
+        t0 = time.monotonic()
+        # 测试连通性时不下发 temperature:部分模型不接受该参数,省略更安全。
         reply = await client.chat(
             system_prompt="You are a helpful assistant.",
             user_content="Say 'OK' in one word.",
             temperature=None,
         )
+        info = getattr(client, "last_reasoning_info", None) or {}
+        eff_thinking_mode = getattr(client, "thinking_mode", model.thinking_mode or "default")
+        eff_thinking_protocol = getattr(client, "thinking_protocol", model.thinking_protocol or "auto")
+        last_protocol = getattr(client, "last_thinking_protocol", None)
+        # 若用户显式要求关闭思考且自动协商的首选协议被服务端 200 静默忽略，顺手探测下一协议
+        if (
+            eff_thinking_mode == "off"
+            and eff_thinking_protocol == "auto"
+            and info.get("has_reasoning_content")
+            and last_protocol is not None
+        ):
+            t0 = time.monotonic()
+            reply = await client.chat(
+                system_prompt="You are a helpful assistant.",
+                user_content="Say 'OK' in one word.",
+                temperature=None,
+            )
+            info = getattr(client, "last_reasoning_info", None) or {}
+            last_protocol = getattr(client, "last_thinking_protocol", None)
+        latency_ms = int((time.monotonic() - t0) * 1000)
         if not reply.strip():
             raise ValueError("Empty model test response")
         record_check(db, "model", model.id, identity, True)
-        return {"ok": True, "reply": reply.strip()}
+        return {
+            "ok": True,
+            "reply": reply.strip(),
+            "latency_ms": latency_ms,
+            "thinking_mode": eff_thinking_mode,
+            "effective_protocol": last_protocol,
+            "reasoning_tokens": int(info.get("reasoning_tokens") or 0),
+            "has_reasoning_content": bool(info.get("has_reasoning_content")),
+            "thinking_effective": (not bool(info.get("has_reasoning_content"))) if eff_thinking_mode == "off" else True,
+        }
     except Exception as exc:
         record_check(db, "model", model.id, identity, False)
         raise ai_api_error(exc, status_code=400) from exc
@@ -228,7 +313,14 @@ async def discover_models(service_id: int, db: Session = Depends(get_db)):
     if not service:
         raise api_error(404, "ai_service_not_found", "AI 服务商不存在")
     try:
-        client = AIClient(base_url=service.base_url, api_key=service.api_key)
+        proxy_row = db.query(AppSettings).filter(AppSettings.key == "http_proxy").first()
+        proxy = (proxy_row.value if proxy_row and proxy_row.value else "").strip() or (Settings().http_proxy or "")
+        client = AIClient(
+            base_url=service.base_url,
+            api_key=service.api_key,
+            proxy=proxy,
+            proxy_mode=service.proxy_mode or "inherit",
+        )
         models = await client.list_models()
         return {"models": models}
     except Exception as exc:
@@ -253,6 +345,9 @@ def _batch_add_models_once(service_id: int, body: BatchModelCreate, db: Session)
                 service_id=service_id,
                 model=item.model,
                 is_default=item.is_default,
+                model_type=item.model_type,
+                thinking_mode=item.thinking_mode,
+                allow_failover=item.allow_failover,
             )
         )
         existing.add(item.model)
