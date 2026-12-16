@@ -1,0 +1,84 @@
+import { render, cleanup, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ConfirmProvider } from '@panwatch/base-ui/components/ui/confirm-dialog'
+import { fetchAPI } from '@panwatch/api/client'
+import { marketsApi, type MarketSettings } from '@panwatch/api/markets'
+import { MarketSettingsSection } from '@/components/MarketSettingsSection'
+import { MarketCatalogProvider, MarketScopedPage } from '@/components/MarketCatalog'
+import StocksPage from '@/pages/Stocks'
+import { MarketColorProvider } from '@/hooks/use-market-colors'
+
+vi.mock('@panwatch/api/client', async importOriginal => ({
+  ...await importOriginal<typeof import('@panwatch/api/client')>(),
+  fetchAPI: vi.fn(),
+}))
+
+const markets = [
+  { id: 'CN', names: { 'zh-CN': 'A 股' }, currency: 'CNY', position_count: 0, enabled_alert_count: 0 },
+  { id: 'HK', names: { 'zh-CN': '港股' }, currency: 'HKD', position_count: 1, enabled_alert_count: 1 },
+  { id: 'US', names: { 'zh-CN': '美股' }, currency: 'USD', position_count: 0, enabled_alert_count: 0 },
+]
+const settings: MarketSettings = {
+  state: 'ready', revision: 'r1', catalog_version: 'c1', enabled_ids: ['HK'], markets,
+  base_currency: 'HKD', base_currency_options: ['CNY', 'HKD', 'USD'], unavailable_ids: [],
+}
+const labels = { title: '确认', confirm: '确认', cancel: '取消' }
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear() })
+
+it('keeps the last market enabled and saves a replacement market with a new base currency in one request', async () => {
+  vi.spyOn(marketsApi, 'settings').mockResolvedValue(settings)
+  const save = vi.spyOn(marketsApi, 'save').mockResolvedValue({
+    ...settings, revision: 'r2', enabled_ids: ['US'], base_currency: 'USD',
+  })
+  const user = userEvent.setup()
+  render(<ConfirmProvider labels={labels}><MarketSettingsSection /></ConfirmProvider>)
+  const hk = await screen.findByRole('switch', { name: '港股' }) as HTMLButtonElement
+  expect(hk.disabled).toBe(true)
+  await user.click(screen.getByRole('switch', { name: '美股' }))
+  await user.click(hk)
+  await user.click(screen.getByRole('combobox', { name: '主货币' }))
+  await user.click(screen.getByRole('option', { name: /USD/ }))
+  await user.click(screen.getByRole('button', { name: '保存更改' }))
+  const dialog = screen.getByRole('dialog')
+  await user.click(within(dialog).getByRole('button', { name: '取消' }))
+  expect(save).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: '保存更改' }))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认' }))
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+  expect(save).toHaveBeenCalledWith({ revision: 'r1', catalog_version: 'c1', enabled_ids: ['US'], base_currency: 'USD' })
+  await waitFor(() => expect((screen.getByRole('switch', { name: '美股' }) as HTMLButtonElement).disabled).toBe(true))
+})
+
+it('leaves disabled holdings outside the active summary and displays their original cost on demand', async () => {
+  const marketVersion = { revision: 'r1', catalog_version: 'c1' }
+  const asMetric = (value: number) => ({ value, coverage: 'complete' })
+  const total = { market_value: asMetric(0), cost: asMetric(0), cash: asMetric(200), assets: asMetric(200),
+    unrealized_pnl: asMetric(0), daily_pnl: asMetric(0), unrealized_pnl_pct: null }
+  vi.mocked(fetchAPI).mockImplementation(async path => {
+    if (path === '/markets') return { ...marketVersion, base_currency: 'USD', markets: [markets[2]], disabled_ids: ['CN', 'HK'] }
+    if (path.startsWith('/portfolio/summary?valuation=base')) return {
+      ...marketVersion, base_currency: 'USD', disabled_position_count: 1, unavailable_position_count: 0, total,
+      accounts: [{ id: 1, name: 'A', positions: [], total, cash: { amount: 1500, currency: 'CNY', amount_base: 200 } }],
+    }
+    if (path === '/portfolio/disabled-positions') return { ...marketVersion, items: [{
+      id: 12, account_id: 1, account_name: 'A', market: 'HK', symbol: '00700', name: '示例乙',
+      cost_price: 22.5, cost_amount: 2250, quantity: 100, currency: 'HKD',
+    }] }
+    if (path.startsWith('/suggestions')) return {}
+    return []
+  })
+  const user = userEvent.setup()
+  render(<MemoryRouter><MarketColorProvider><MarketCatalogProvider><MarketScopedPage><StocksPage /></MarketScopedPage></MarketCatalogProvider></MarketColorProvider></MemoryRouter>)
+  expect((await screen.findAllByText('200.00 USD')).length).toBeGreaterThan(0)
+  expect(screen.queryByText('示例乙')).toBeNull()
+  await user.click(screen.getByRole('button', { name: '已关闭市场（1）' }))
+  await screen.findByText('示例乙')
+  expect(screen.getByText('2,250 HKD')).toBeTruthy()
+  expect(screen.queryByText('200.00 USD')).toBeNull()
+  expect(vi.mocked(fetchAPI).mock.calls.filter(([path]) => path === '/quotes/batch')).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: '已启用市场' }))
+  expect(screen.queryByText('示例乙')).toBeNull()
+  expect(screen.getAllByText('200.00 USD').length).toBeGreaterThan(0)
+})

@@ -8,6 +8,7 @@ import { Label } from '@panwatch/base-ui/components/ui/label'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@panwatch/base-ui/components/ui/dialog'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@panwatch/base-ui/components/ui/select'
 import { parseQuantity } from '@/lib/position-quantity'
+import { useMarketCatalog, useMarketOptions } from '@/components/MarketCatalog'
 import type { Account, PositionForm, SearchResult } from './types'
 
 interface Props {
@@ -36,6 +37,11 @@ interface Props {
 }
 export function PositionDialog({ positionDialogOpen, setPositionDialogOpen, editPositionId, positionForm, setPositionForm, accounts, positionDialogAccountId, positionSearchQuery, setPositionSearchQuery, positionSearchResults, setPositionSearchResults, showPositionDropdown, setShowPositionDropdown, positionSearchMarket, setPositionSearchMarket, positionSearching, positionDropdownRef, handlePositionSearchMarketChange, handlePositionSearchInput, selectPositionStock, handlePositionSubmit, marketBadge }: Props) {
   const { t: stockT } = useTranslation('configuration')
+  const catalog = useMarketCatalog()
+  const marketOptions = useMarketOptions()
+  const examples = positionSearchMarket
+    ? marketOptions.find(item => item.id === positionSearchMarket)?.examples
+    : marketOptions.flatMap(item => item.examples?.slice(0, 1) ?? [])
   return (
     <Dialog
       open={positionDialogOpen}
@@ -79,9 +85,7 @@ export function PositionDialog({ positionDialogOpen, setPositionDialogOpen, edit
                 <div className="flex items-center gap-1">
                   {[
                     { value: '', label: stockT('stocksPage.markets.all') },
-                    { value: 'CN', label: stockT('stocksPage.markets.cn') },
-                    { value: 'HK', label: stockT('stocksPage.markets.hk') },
-                    { value: 'US', label: stockT('stocksPage.markets.us') },
+                    ...marketOptions,
                   ].map(opt => (
                     <button
                       key={opt.value}
@@ -105,7 +109,7 @@ export function PositionDialog({ positionDialogOpen, setPositionDialogOpen, edit
                     value={positionSearchQuery}
                     onChange={e => handlePositionSearchInput(e.target.value)}
                     onFocus={() => positionSearchResults.length > 0 && setShowPositionDropdown(true)}
-                    placeholder={stockT('stocksPage.messages.searchPlaceholder', { example: positionSearchMarket === 'HK' ? '00700 / 02800' : positionSearchMarket === 'US' ? 'AAPL / SPY' : positionSearchMarket === 'CN' ? '600519 / 510300' : '510300 / 02800 / SPY' })}
+                    placeholder={catalog ? stockT('marketPreferences.searchInstrument', { example: examples?.slice(0, 3).join(' / ') ?? '' }) : stockT('stocksPage.messages.searchPlaceholder', { example: '510300 / 02800 / SPY' })}
                     className="pl-9"
                     autoComplete="off"
                   />
