@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import (
     Stock,
@@ -128,10 +129,13 @@ def _stock_to_response(stock: Stock, agent_display_names: dict[str, str] | None 
 
 
 @router.get("/markets/status")
-def get_market_status():
+def get_market_status(db: Session = Depends(get_db)):
     """获取各市场的交易状态"""
     result = []
+    scope = active_scope(db)
     for market_code, market_def in MARKETS.items():
+        if not scope.contains(market_code.value):
+            continue
         try:
             now = trading_calendar._now_in_market_tz(market_code)
             status = trading_calendar.market_status(market_code, now)
@@ -177,42 +181,45 @@ def get_market_status():
 
 
 @router.get("/markets/calendar")
-def get_market_calendars(days: int = Query(default=14, ge=1, le=31), timezone: str = "Asia/Shanghai"):
+def get_market_calendars(days: int = Query(default=14, ge=1, le=31), timezone: str = "Asia/Shanghai", db: Session = Depends(get_db)):
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     try:
         display_tz = ZoneInfo(timezone)
     except (ValueError, ZoneInfoNotFoundError) as exc:
         raise api_error(400, "timezone_invalid", "时区无效") from exc
+    scope = active_scope(db)
     now = trading_calendar._now_in_market_tz(MarketCode.CN).astimezone(display_tz)
     return {"timezone": timezone, "start_date": now.date().isoformat(),
             "markets": [trading_calendar.upcoming_calendar(code, days=days, start_date=now.date())
-                        for code in MARKETS]}
+                        for code in MARKETS if scope.contains(code.value)]}
 
 
 @router.get("/markets/{market}/calendar")
-def get_market_calendar(market: str, days: int = Query(default=14, ge=1, le=31)):
-    code = trading_calendar._to_market_code(market)
+def get_market_calendar(market: str, days: int = Query(default=14, ge=1, le=31), db: Session = Depends(get_db)):
+    code = trading_calendar._to_market_code(require_enabled(active_scope(db), market))
     if code is None:
         raise api_error(400, "market_invalid", "市场代码无效")
     return trading_calendar.upcoming_calendar(code, days=days)
 
 
 @router.get("/search")
-def search(q: str = Query("", min_length=1), market: str = Query("")):
+def search(q: str = Query("", min_length=1), market: str = Query(""), db: Session = Depends(get_db)):
     """模糊搜索股票(代码/名称)"""
-    return search_stocks(q, market)
+    scope = active_scope(db)
+    code = require_enabled(scope, market) if market else ""
+    return search_stocks(q, code, enabled_ids=scope.enabled_ids)
 
 
 @router.post("/refresh-list")
-def refresh_list():
+def refresh_list(db: Session = Depends(get_db)):
     """刷新股票列表缓存"""
-    stocks = refresh_stock_list()
+    stocks = refresh_stock_list(enabled_ids=active_scope(db).enabled_ids)
     return {"count": len(stocks)}
 
 
 @router.get("", response_model=list[StockResponse])
 def list_stocks(db: Session = Depends(get_db)):
-    stocks = db.query(Stock).order_by(Stock.sort_order.asc(), Stock.id.asc()).all()
+    stocks = db.query(Stock).filter(Stock.market.in_(active_scope(db).enabled_ids)).order_by(Stock.sort_order.asc(), Stock.id.asc()).all()
     agent_display_names = _agent_display_names(db, stocks)
     return [_stock_to_response(s, agent_display_names) for s in stocks]
 
@@ -220,7 +227,7 @@ def list_stocks(db: Session = Depends(get_db)):
 @router.get("/quotes")
 def get_quotes(db: Session = Depends(get_db)):
     """获取所有自选股的实时行情"""
-    stocks = db.query(Stock).all()
+    stocks = db.query(Stock).filter(Stock.market.in_(active_scope(db).enabled_ids)).all()
     if not stocks:
         return {}
 
@@ -267,6 +274,9 @@ def reorder_stocks(body: StockReorderRequest, db: Session = Depends(get_db)):
         return {"updated": 0}
     ids = [int(x.id) for x in body.items]
     rows = db.query(Stock).filter(Stock.id.in_(ids)).all()
+    scope = require_current_scope(db, active_scope(db))
+    for row in rows:
+        require_enabled(scope, row.market)
     row_map = {r.id: r for r in rows}
     updated = 0
     for item in body.items:
@@ -284,6 +294,7 @@ def update_stock(stock_id: int, stock: StockUpdate, db: Session = Depends(get_db
     db_stock = db.query(Stock).filter(Stock.id == stock_id).first()
     if not db_stock:
         raise api_error(404, "stock_not_found", "股票不存在")
+    require_enabled(require_current_scope(db, active_scope(db)), db_stock.market)
 
     for key, value in stock.model_dump(exclude_unset=True, exclude_none=True).items():
         setattr(db_stock, key, value)
@@ -298,6 +309,7 @@ def delete_stock(stock_id: int, db: Session = Depends(get_db)):
     db_stock = db.query(Stock).filter(Stock.id == stock_id).first()
     if not db_stock:
         raise api_error(404, "stock_not_found", "股票不存在")
+    require_enabled(require_current_scope(db, active_scope(db)), db_stock.market)
 
     # 删除股票前，要求先清理持仓，避免误删资产数据。
     has_position = db.query(Position.id).filter(Position.stock_id == stock_id).first()
@@ -337,6 +349,7 @@ def update_stock_agents(stock_id: int, body: StockAgentUpdate, db: Session = Dep
     db_stock = db.query(Stock).filter(Stock.id == stock_id).first()
     if not db_stock:
         raise api_error(404, "stock_not_found", "股票不存在")
+    require_enabled(require_current_scope(db, active_scope(db)), db_stock.market)
 
     for item in body.agents:
         if item.schedule:
@@ -398,6 +411,7 @@ async def trigger_stock_agent(
         if not db_stock:
             raise api_error(404, "stock_not_found", "股票不存在")
 
+        require_enabled(active_scope(db), db_stock.market)
         sa = db.query(StockAgent).filter(
             StockAgent.stock_id == stock_id, StockAgent.agent_name == agent_name
         ).first()
@@ -416,7 +430,7 @@ async def trigger_stock_agent(
         if not allow_unbound:
             raise api_error(400, "stock_agent_unbound_not_allowed", "当 stock_id<=0 时，需设置 allow_unbound=true")
 
-        market = (market or "CN").strip().upper() or "CN"
+        market = require_enabled(active_scope(db), market or "CN")
         name = (name or "").strip() or symbol
         db_stock = db.query(Stock).filter(
             Stock.symbol == symbol, Stock.market == market

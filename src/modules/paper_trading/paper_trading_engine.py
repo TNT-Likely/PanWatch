@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from src.platform.marketdata.marketdata_client import md_quote_rows
 from src.platform.marketdata.models import MarketCode
+from src.platform.markets.registry import get_market, installed_markets
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.marketdata.quote_display import quote_date_is_current
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import (
@@ -111,7 +113,8 @@ def sell_block_reason(pos: PaperTradingPosition, *, now: datetime | None = None)
     SQLite stores naive UTC timestamps. T+1 uses the Shanghai purchase date,
     not elapsed 24-hour periods. The existing calendar guards enforce sessions.
     """
-    if pos.stock_market != "CN":
+    market = get_market(pos.stock_market)
+    if not market or not market.paper or market.paper.policy != "cn_equity":
         return None
     if pos.opened_at is None:
         return "paper_trading_open_time_missing"
@@ -121,17 +124,14 @@ def sell_block_reason(pos: PaperTradingPosition, *, now: datetime | None = None)
     current = now if now is not None else _utc_now()
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
-    shanghai = ZoneInfo("Asia/Shanghai")
-    if opened.astimezone(shanghai).date() >= current.astimezone(shanghai).date():
+    zone = ZoneInfo(market.timezone)
+    if opened.astimezone(zone).date() >= current.astimezone(zone).date():
         return "paper_trading_t1_locked"
     return None
 
 
 def _to_market(market: str) -> MarketCode:
-    try:
-        return MarketCode(market)
-    except Exception:
-        return MarketCode.CN
+    return MarketCode(market)
 
 
 def _is_trading_time(market: str) -> bool:
@@ -152,15 +152,15 @@ def _safe_float(v: Any) -> float | None:
 # 分市场资金配置（投资比例 → 子池现金）
 # ---------------------------------------------------------------------------
 
-ALL_MARKETS: tuple[str, ...] = ("CN", "HK", "US")
-DEFAULT_ALLOCATIONS: dict[str, float] = {"CN": 0.5, "HK": 0.3, "US": 0.2}
+DEFAULT_ALLOCATIONS = {market.id: market.paper.default_allocation for market in installed_markets() if market.paper}
+ALL_MARKETS = tuple(DEFAULT_ALLOCATIONS)
 
 
 def normalize_allocations(raw: dict | None) -> dict[str, float]:
     """补齐三市场、clamp 到 [0,1]，返回 {market: ratio}。"""
     raw = raw or {}
     out: dict[str, float] = {}
-    for m in ALL_MARKETS:
+    for m in dict.fromkeys((*ALL_MARKETS, *raw)):
         try:
             v = float(raw.get(m, 0.0) or 0.0)
         except Exception:
@@ -330,7 +330,9 @@ class PaperTradingEngine:
         self, db: Session, account: PaperTradingAccount,
     ) -> tuple[int, set[tuple[str, str]], list[tuple[PaperTradingPosition, StrategySignalRun | None]]]:
         """检查可入场的策略信号，自动建仓。返回 (建仓数, 新建仓股票key集合, 建仓事件列表)。"""
-        active_markets = [market for market in ALL_MARKETS if _is_trading_time(market)]
+        scope = active_scope(db)
+        active_markets = [market for market in scope.enabled_ids
+                          if market in ALL_MARKETS and _is_trading_time(market)]
         if not active_markets:
             return 0, set(), []
         # 查询最新活跃买入信号
@@ -383,6 +385,7 @@ class PaperTradingEngine:
         # 批量获取报价
         syms = [(s.stock_symbol, s.stock_market) for s in candidates]
         quotes = self._fetch_quotes_map(syms)
+        require_current_scope(db, scope)
 
         # 预算各市场可用现金（建仓时按市场子池逐笔扣减）
         market_cash = {m: market_available_cash(db, account, m, alloc) for m in ALL_MARKETS}
@@ -565,7 +568,9 @@ class PaperTradingEngine:
     ) -> tuple[int, list[tuple[PaperTradingPosition, PaperTradingTrade]]]:
         """检查持仓止损/止盈/信号反转，自动平仓。skip_keys 中的股票跳过（本轮新建仓）。"""
         exit_events: list[tuple[PaperTradingPosition, PaperTradingTrade]] = []
-        active_markets = [market for market in ALL_MARKETS if _is_trading_time(market)]
+        scope = active_scope(db)
+        active_markets = [market for market in scope.enabled_ids
+                          if market in ALL_MARKETS and _is_trading_time(market)]
         if not active_markets:
             return 0, exit_events
         positions = (
@@ -579,6 +584,7 @@ class PaperTradingEngine:
         # 批量获取报价
         syms = [(p.stock_symbol, p.stock_market) for p in positions]
         quotes = self._fetch_quotes_map(syms)
+        require_current_scope(db, scope)
 
         closed = 0
         for pos in positions:
@@ -763,6 +769,8 @@ class PaperTradingEngine:
             if not pos:
                 return {"ok": False, "error": "持仓不存在或已平仓"}
 
+            scope = active_scope(db)
+            require_enabled(scope, pos.stock_market)
             block = sell_block_reason(pos)
             if block:
                 return {"ok": False, "error_code": block, "error": SELL_BLOCK_MESSAGES[block]}
@@ -780,6 +788,7 @@ class PaperTradingEngine:
             if not _is_trading_time(pos.stock_market):
                 return {"ok": False, "error": "该市场当前非交易时段，无法成交"}
 
+            require_enabled(require_current_scope(db, scope), pos.stock_market)
             trade = self._close_position(db, account, pos, exit_price, "manual")
             settle_due(db, now=_utc_now())
             self._update_account_metrics(db, account)
@@ -801,7 +810,7 @@ class PaperTradingEngine:
                 from src.modules.paper_trading.paper_trading_notifier import notify_exit
                 pos_data = result.pop("pos_data", None)
                 trade_data = result.pop("trade_data", None)
-                if pos_data and trade_data:
+                if pos_data and trade_data and active_scope().contains(trade_data["stock_market"]):
                     await notify_exit(pos_data, trade_data)
             except Exception:
                 logger.exception("[模拟盘] 手动平仓通知失败")
@@ -813,9 +822,11 @@ class PaperTradingEngine:
             from src.modules.paper_trading.paper_trading_notifier import notify_entry, notify_exit
 
             for evt in result.pop("entry_events", []):
-                await notify_entry(evt["pos_data"], evt.get("sig_data"))
+                if active_scope().contains(evt["pos_data"]["stock_market"]):
+                    await notify_entry(evt["pos_data"], evt.get("sig_data"))
             for evt in result.pop("exit_events", []):
-                await notify_exit(evt["pos_data"], evt["trade_data"])
+                if active_scope().contains(evt["trade_data"]["stock_market"]):
+                    await notify_exit(evt["pos_data"], evt["trade_data"])
         except Exception:
             logger.exception("[模拟盘] 通知发送失败")
 
@@ -824,6 +835,14 @@ class PaperTradingEngine:
         """重置模拟盘（清空所有数据）。"""
         db = SessionLocal()
         try:
+            scope = require_current_scope(db, active_scope(db))
+            hidden_positions = db.query(PaperTradingPosition.id).filter(
+                PaperTradingPosition.stock_market.notin_(scope.enabled_ids)).first()
+            hidden_trades = db.query(PaperTradingTrade.id).filter(
+                PaperTradingTrade.stock_market.notin_(scope.enabled_ids)).first()
+            if hidden_positions or hidden_trades:
+                return {"ok": False, "error_code": "paper_trading_hidden_records",
+                        "error": "请先开启所有有记录的市场，再重置模拟盘"}
             db.query(PaperTradingSettlement).delete()
             db.query(PaperTradingPosition).delete()
             db.query(PaperTradingTrade).delete()

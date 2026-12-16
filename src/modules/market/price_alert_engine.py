@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.platform.markets.scope import MarketScopeError, active_scope, require_current_scope
 from src.platform.marketdata.collectors.kline_collector import KlineCollector, kline_source
 from src.platform.marketdata.marketdata_client import md_quote_rows
 from src.platform.marketdata.models import MarketCode, MARKETS
@@ -38,10 +39,7 @@ def _safe_float(v: Any) -> float | None:
 
 
 def _to_market(market: str) -> MarketCode:
-    try:
-        return MarketCode(market)
-    except Exception:
-        return MarketCode.CN
+    return MarketCode(market)
 
 
 def _is_trading_time(market: MarketCode) -> bool:
@@ -318,12 +316,18 @@ class PriceAlertEngine:
 
         return title, content
 
-    def _persist_hit(self, rule_id, now, snapshot, price):
+    def _persist_hit(self, rule_id, now, snapshot, price, scope=None):
         from sqlalchemy.exc import IntegrityError
         from src.modules.notifications.sources import price_hit
         with SessionLocal() as db:
             rule = db.get(PriceAlertRule, rule_id)
             if rule is None or not rule.enabled:
+                return None
+            try:
+                current = require_current_scope(db, scope or active_scope(db))
+            except MarketScopeError:
+                return None
+            if not rule.stock or not current.contains(rule.stock.market):
                 return None
             can, _reason = self._can_trigger(rule, now)
             if not can:
@@ -399,6 +403,7 @@ class PriceAlertEngine:
         if not dry_run:
             await asyncio.to_thread(self._persist_health, now, started=True)
         try:
+            scope = active_scope(db)
             query = db.query(PriceAlertRule).join(Stock).filter(PriceAlertRule.enabled == True)
             if only_rule_id:
                 query = query.filter(PriceAlertRule.id == only_rule_id)
@@ -409,7 +414,8 @@ class PriceAlertEngine:
                 return {"total_rules": 0, "triggered": 0, "skipped": 0, "items": []}
 
             # Apply the gate before any quote/K-line request.
-            gates = {r.id: self._can_trigger(r, now, bypass_market_hours=bypass_market_hours)
+            gates = {r.id: (self._can_trigger(r, now, bypass_market_hours=bypass_market_hours)
+                           if scope.contains(r.stock.market) else (False, "market_disabled"))
                      for r in rules if r.stock is not None}
             stocks = [r.stock for r in rules if r.stock is not None and gates[r.id][0]]
             try:
@@ -484,7 +490,7 @@ class PriceAlertEngine:
                     continue
 
                 hit_id = await asyncio.to_thread(
-                    self._persist_hit, rule.id, now, ev.snapshot, quote.get("current_price"),
+                    self._persist_hit, rule.id, now, ev.snapshot, quote.get("current_price"), scope,
                 )
                 if hit_id is None:
                     skipped += 1

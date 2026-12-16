@@ -7,6 +7,7 @@ from typing import Any
 
 from src.platform.notifications.notifier import NotifierManager
 from src.platform.scheduling import trading_calendar as calendar
+from src.platform.markets.scope import active_scope
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import (
     AppSettings,
@@ -381,7 +382,9 @@ async def send_premarket_plan(*, markets: list[str] | None = None) -> None:
 
             from src.modules.paper_trading.paper_trading_engine import market_allocations_or_default
             alloc = market_allocations_or_default(account)
-            for market in calendar.eligible_markets(markets):
+            scope = active_scope(db)
+            targets = [market for market in scope.enabled_ids if markets is None or market in markets]
+            for market in calendar.eligible_markets(targets):
                 if alloc.get(market, 0.0) <= 0:
                     continue
                 signals = (db.query(StrategySignalRun).filter(
@@ -394,7 +397,8 @@ async def send_premarket_plan(*, markets: list[str] | None = None) -> None:
                 title, body = _format_premarket_plan(signals, account, english=_report_is_english(),
                     funds=_account_funds(db, account))
                 day = calendar._resolve_date(calendar._to_market_code(market), None)
-                await mgr.notify(f"{title} {market} · {day}", body)
+                if active_scope(db).revision == scope.revision:
+                    await mgr.notify(f"{title} {market} · {day}", body)
         finally:
             db.close()
     except Exception:
@@ -418,9 +422,13 @@ async def send_daily_summary(*, markets: list[str] | None = None) -> None:
 
             from src.modules.paper_trading.paper_trading_engine import market_allocations_or_default
             alloc = market_allocations_or_default(account)
-            all_positions = db.query(PaperTradingPosition).filter(PaperTradingPosition.status == "open").all()
+            scope = active_scope(db)
+            all_positions = db.query(PaperTradingPosition).filter(
+                PaperTradingPosition.status == "open", PaperTradingPosition.stock_market.in_(scope.enabled_ids),
+            ).all()
             total_equity = account.current_capital + sum((p.current_price or p.entry_price) * p.quantity for p in all_positions)
-            for market in calendar.eligible_markets(markets):
+            targets = [market for market in scope.enabled_ids if markets is None or market in markets]
+            for market in calendar.eligible_markets(targets):
                 start, end = calendar.local_day_bounds(market)
                 trades = (db.query(PaperTradingTrade).filter(
                     PaperTradingTrade.stock_market == market,
@@ -434,7 +442,8 @@ async def send_daily_summary(*, markets: list[str] | None = None) -> None:
                     english=_report_is_english(), total_equity=total_equity,
                     funds=_account_funds(db, account))
                 day = calendar._resolve_date(calendar._to_market_code(market), None)
-                await mgr.notify(f"{title} {market} · {day}", body)
+                if active_scope(db).revision == scope.revision:
+                    await mgr.notify(f"{title} {market} · {day}", body)
         finally:
             db.close()
     except Exception:

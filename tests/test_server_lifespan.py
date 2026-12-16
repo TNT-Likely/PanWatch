@@ -19,6 +19,7 @@ def _isolate_startup(monkeypatch, server):
     startup_db = MagicMock()
     startup_db.__enter__.return_value = startup_db
     monkeypatch.setattr(server, "SessionLocal", lambda: startup_db)
+    monkeypatch.setattr(server, "initialize_preferences", Mock(return_value=SimpleNamespace(state="ready")))
     from src.modules.administration import onboarding
     monkeypatch.setattr(
         onboarding,

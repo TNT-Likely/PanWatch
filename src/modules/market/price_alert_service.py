@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.persistence.models import NotifyChannel, PriceAlertHit, PriceAlertRule, Stock
 
 
@@ -139,6 +140,7 @@ def create_alert_rule(
     stock = db.query(Stock).filter(Stock.id == stock_id).first()
     if stock is None:
         raise LookupError("股票不存在")
+    require_enabled(require_current_scope(db, active_scope(db)), stock.market)
     group = validate_condition_group(condition_group)
     cooldown = nonnegative_integer(cooldown_minutes)
     max_triggers = nonnegative_integer(max_triggers_per_day)
@@ -219,6 +221,7 @@ def update_alert_rule(
     rule = get_alert_rule(db, rule_id)
     if rule is None:
         raise LookupError("价格提醒不存在")
+    require_enabled(require_current_scope(db, active_scope(db)), rule.stock.market)
     if not updates:
         raise ValueError("至少提供一个要修改的字段")
 
@@ -340,6 +343,7 @@ def delete_alert_rule(db: Session, rule_id: int) -> None:
     rule = get_alert_rule(db, rule_id)
     if rule is None:
         raise LookupError("价格提醒不存在")
+    require_enabled(require_current_scope(db, active_scope(db)), rule.stock.market)
     from src.platform.persistence.models import PriceAlertDelivery, PriceAlertHealth
     hit_ids = db.query(PriceAlertHit.id).filter(PriceAlertHit.rule_id == rule_id)
     db.query(PriceAlertDelivery).filter(PriceAlertDelivery.hit_id.in_(hit_ids)).delete(synchronize_session=False)
