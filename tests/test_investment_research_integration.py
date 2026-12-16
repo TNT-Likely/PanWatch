@@ -261,13 +261,13 @@ def test_gateway_meters_each_fallback_and_disables_sdk_retries(with_tools):
     response = SimpleNamespace(model="actual-model", usage=SimpleNamespace(prompt_tokens=12, completion_tokens=4),
         choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{}', tool_calls=[]))])
     succeeded = AsyncMock(return_value=response)
-    def candidate(create, name):
+    def candidate(create, name, thinking_mode="default"):
         sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         def with_options(**kwargs):
             options.append(kwargs)
             return sdk
-        return SimpleNamespace(model=name, client=SimpleNamespace(with_options=with_options))
-    primary, secondary = candidate(failed, "failed-model"), candidate(succeeded, "glm-5.3-flash")
+        return SimpleNamespace(model=name, thinking_mode=thinking_mode, client=SimpleNamespace(with_options=with_options))
+    primary, secondary = candidate(failed, "glm-5.3-flash", "default"), candidate(succeeded, "any-model", "low")
     client = SimpleNamespace(_iter_candidates=lambda: [(primary, "qa-primary"), (secondary, "qa-secondary")])
     async def permit():
         sent.append("permit")

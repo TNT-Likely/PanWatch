@@ -11,7 +11,9 @@ SESSION_TEMPLATES = {
     "intraday_monitor": ("intraday_fast",),
 }
 DEFAULT_TEMPLATES = {agent: templates[0] for agent, templates in SESSION_TEMPLATES.items()}
-SESSION_TIMEOUTS = {"intraday_monitor": 60, "premarket_outlook": 180, "daily_report": 180}
+PREPARE_TIMEOUTS = {"intraday_monitor": 20, "premarket_outlook": 45, "daily_report": 45}
+SESSION_TIMEOUTS = {"intraday_monitor": 120, "premarket_outlook": 480, "daily_report": 600}
+MAX_SESSION_TIMEOUTS = {"intraday_monitor": 180, "premarket_outlook": 900, "daily_report": 900}
 STABLE = {"specialists": ["technical", "events"], "debate": False, "max_feedback": 0}
 PRESETS = {
     "premarket_stable": {**STABLE, "deadline_seconds": 480},

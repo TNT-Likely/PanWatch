@@ -83,6 +83,25 @@ describe('reader-facing research report', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3)
   })
 
+  it('displays prepare timing, research deadline, reasoning tokens, and failover events in Run overview', () => {
+    render(<ResearchReport content="" report={{
+      ...report,
+      usage: { ...report.usage, reasoning_tokens: 1850 },
+      runtime: {
+        ...report.runtime!,
+        prepare_seconds: 12.5,
+        deadline_seconds: 600,
+        failover_events: [{ role: 'strategy', from: 'SiliconFlow/DeepSeek-V4-Flash', reason: 'ReadTimeout' }],
+      },
+    }} />)
+    openTab('运行概览')
+    expect(screen.getByText(/采集 12\.5 秒/)).toBeTruthy()
+    expect(screen.getByText(/研究时限 600 秒/)).toBeTruthy()
+    expect(screen.getByText('1,850')).toBeTruthy()
+    expect(screen.getByText('模型切换记录')).toBeTruthy()
+    expect(screen.getByText(/SiliconFlow\/DeepSeek-V4-Flash \(ReadTimeout\)/)).toBeTruthy()
+  })
+
   it('retains legacy Markdown and unstructured artifacts while localizing controls', async () => {
     await i18n.changeLanguage('en-US')
     const { rerender } = render(<ResearchReport content="## Legacy report" />)

@@ -6,9 +6,10 @@
 
 import logging
 import threading
+import time
 from datetime import datetime, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import LogEntry
@@ -19,12 +20,19 @@ MAX_BUFFERED_ENTRIES = 2_000
 BUFFER_SIZE = 80
 FLUSH_INTERVAL = 1.0  # seconds
 CLEANUP_EVERY_FLUSHES = 10
+CLEANUP_MIN_INTERVAL_S = 300.0
+CLEANUP_BATCH_LIMIT = 2_000
 INFRA_LOGGER_PREFIXES = (
     "httpx",
+    "httpx2",
     "httpcore",
+    "httpcore2",
     "urllib3",
     "uvicorn.access",
     "sqlalchemy.engine",
+    "openai",
+    "apscheduler",
+    "apprise",
 )
 
 _ACTIVE_HANDLER = None
@@ -67,6 +75,7 @@ class DBLogHandler(logging.Handler):
         self._last_flush_error = ""
         self._last_flush_at = None
         self._flush_count = 0
+        self._last_cleanup_monotonic = 0.0
         global _ACTIVE_HANDLER
         _ACTIVE_HANDLER = self
         self._worker = threading.Thread(target=self._write_loop, name="db-log-writer", daemon=True)
@@ -130,7 +139,13 @@ class DBLogHandler(logging.Handler):
                 with self._lock:
                     self._last_flush_at = datetime.now(timezone.utc)
                     self._flush_count += 1
-                if self._flush_count % CLEANUP_EVERY_FLUSHES == 0:
+                    flush_count = self._flush_count
+                now_mono = time.monotonic()
+                if flush_count % CLEANUP_EVERY_FLUSHES == 0 and (
+                    self._last_cleanup_monotonic == 0.0
+                    or now_mono - self._last_cleanup_monotonic >= CLEANUP_MIN_INTERVAL_S
+                ):
+                    self._last_cleanup_monotonic = now_mono
                     self._cleanup(db)
             finally:
                 db.close()
@@ -145,38 +160,41 @@ class DBLogHandler(logging.Handler):
                 self._buffer = pending[-MAX_BUFFERED_ENTRIES:]
 
     def _cleanup(self, db):
-        """Retention policy: prioritize preserving business logs."""
-        # 1) cap infrastructure noise first
-        infra_filters = [LogEntry.logger_name.startswith(p) for p in INFRA_LOGGER_PREFIXES]
-        infra_count = db.query(LogEntry).filter(or_(*infra_filters)).count()
-        if infra_count > MAX_INFRA_LOG_ENTRIES:
-            overflow = infra_count - MAX_INFRA_LOG_ENTRIES
-            # delete oldest infra logs in one batch
-            victim_ids = (
-                db.query(LogEntry.id)
-                .filter(or_(*infra_filters))
+        """Retention policy: short bounded batches to avoid holding SQLite write locks."""
+        max_id = db.query(func.max(LogEntry.id)).scalar()
+        if not max_id:
+            return
+        min_id = db.query(func.min(LogEntry.id)).scalar() or 0
+        # 1) cap infrastructure noise first (bounded batch delete)
+        if max_id - min_id > MAX_INFRA_LOG_ENTRIES:
+            infra_filters = [LogEntry.logger_name.startswith(p) for p in INFRA_LOGGER_PREFIXES]
+            victim_ids = [
+                row[0]
+                for row in db.query(LogEntry.id)
+                .filter(LogEntry.id <= max_id - MAX_INFRA_LOG_ENTRIES, or_(*infra_filters))
                 .order_by(LogEntry.id.asc())
-                .limit(overflow)
+                .limit(CLEANUP_BATCH_LIMIT)
                 .all()
-            )
+            ]
             if victim_ids:
-                ids = [x[0] for x in victim_ids]
-                db.query(LogEntry).filter(LogEntry.id.in_(ids)).delete(
+                db.query(LogEntry).filter(LogEntry.id.in_(victim_ids)).delete(
                     synchronize_session=False
                 )
                 db.commit()
 
-        # 2) global hard cap
-        total = db.query(LogEntry).count()
-        if total > MAX_LOG_ENTRIES_TOTAL:
-            cutoff = (
-                db.query(LogEntry.id)
-                .order_by(LogEntry.id.desc())
-                .offset(MAX_LOG_ENTRIES_TOTAL)
-                .first()
-            )
-            if cutoff:
-                db.query(LogEntry).filter(LogEntry.id <= cutoff[0]).delete(
+        # 2) global hard cap via id range (O(log N) PK lookup, bounded delete)
+        cutoff_id = max_id - MAX_LOG_ENTRIES_TOTAL
+        if cutoff_id > 0:
+            victim_ids = [
+                row[0]
+                for row in db.query(LogEntry.id)
+                .filter(LogEntry.id <= cutoff_id)
+                .order_by(LogEntry.id.asc())
+                .limit(CLEANUP_BATCH_LIMIT)
+                .all()
+            ]
+            if victim_ids:
+                db.query(LogEntry).filter(LogEntry.id.in_(victim_ids)).delete(
                     synchronize_session=False
                 )
                 db.commit()

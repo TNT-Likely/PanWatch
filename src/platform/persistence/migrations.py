@@ -2508,6 +2508,22 @@ def _m152_ai_model_runtime_options(conn: Connection) -> None:
     )
 
 
+def _m153_research_history_lookup_indexes(conn: Connection) -> None:
+    """Add composite indexes to speed up prior_plan history/run lookups."""
+    if _has_table(conn, "analysis_history"):
+        _create_index_if_missing(
+            conn,
+            "ix_analysis_history_agent_updated",
+            "CREATE INDEX ix_analysis_history_agent_updated ON analysis_history (agent_name, updated_at)",
+        )
+    if _has_table(conn, "research_runs"):
+        _create_index_if_missing(
+            conn,
+            "ix_research_runs_agent_finished",
+            "CREATE INDEX ix_research_runs_agent_finished ON research_runs (agent_name, finished_at)",
+        )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2561,6 +2577,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(150, "mobile_assistant_reminder_approvals", _m150_mobile_assistant_approvals),
     Migration(151, "fractional_position_quantity", _m151_fractional_position_quantity),
     Migration(152, "ai_model_runtime_options", _m152_ai_model_runtime_options),
+    Migration(153, "research_history_lookup_indexes", _m153_research_history_lookup_indexes),
 )
 
 

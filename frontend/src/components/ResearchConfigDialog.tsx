@@ -14,7 +14,7 @@ type TemplateId = 'intraday_fast' | 'premarket_stable' | 'postmarket_stable' | '
 type Specialist = 'technical' | 'flow' | 'events'
 interface Template { id: TemplateId; graph: string; defaults: Record<string, unknown>; allowed_specialists: Specialist[] }
 interface Templates { default_template: TemplateId; templates: Template[] }
-type ResearchLabel = 'title' | 'description' | 'attempts' | 'deadline' | 'cancel' | 'save' | 'saved' | 'failed' | 'template' | 'templateHint' | 'specialists' | 'debate' | 'never' | 'material' | 'always' | 'preview' | 'fastHint' | 'rulesRequired' | 'advanced' | 'tools' | 'feedback' | 'concurrency' | 'tokens' | 'output' | 'loading' | 'invalid' | 'loadFailed' | 'triggerMode' | 'changes' | 'continuous' | 'budgetEnabled' | 'budgetHint'
+type ResearchLabel = 'title' | 'description' | 'attempts' | 'deadline' | 'cancel' | 'save' | 'saved' | 'failed' | 'template' | 'templateHint' | 'specialists' | 'debate' | 'never' | 'material' | 'always' | 'thinkingMode' | 'thinkingModelDefault' | 'thinkingOff' | 'thinkingLow' | 'thinkingOn' | 'preview' | 'fastHint' | 'rulesRequired' | 'advanced' | 'tools' | 'feedback' | 'concurrency' | 'tokens' | 'output' | 'loading' | 'invalid' | 'loadFailed' | 'triggerMode' | 'changes' | 'continuous' | 'budgetEnabled' | 'budgetHint'
 
 export default function ResearchConfigDialog({ agent, onClose, onSaved }: {
   agent: ResearchAgentConfig | null; onClose: () => void; onSaved: () => void
@@ -48,7 +48,7 @@ export default function ResearchConfigDialog({ agent, onClose, onSaved }: {
   const specialists = (value.specialists || []) as Specialist[]
   const debate = !value.debate ? 'never' : value.debate_on === 'material' ? 'material' : 'always'
   const budgetEnabled = value.budget_enabled === true
-  const valid = metadata && specialists.length > 0 && (!budgetEnabled || (Number.isInteger(value.max_attempts) && Number(value.max_attempts) >= 1 && Number(value.max_attempts) <= 100 && Number(value.deadline_seconds) > 0 && Number(value.deadline_seconds) <= 600))
+  const valid = metadata && specialists.length > 0 && (!budgetEnabled || (Number.isInteger(value.max_attempts) && Number(value.max_attempts) >= 1 && Number(value.max_attempts) <= 100 && Number(value.deadline_seconds) > 0 && Number(value.deadline_seconds) <= 900))
   const numberInput = (name: ResearchLabel, field: string, min: number, max?: number) => <div className="space-y-2"><Label htmlFor={`research-${field}`}>{key(name)}</Label>
     <Input id={`research-${field}`} type="number" min={min} max={max} value={Number(value[field] ?? min)} onChange={e => setValue({ ...value, [field]: Number(e.target.value) })} /></div>
   async function save() {
@@ -79,6 +79,13 @@ export default function ResearchConfigDialog({ agent, onClose, onSaved }: {
           <SelectTrigger id="research-trigger" aria-label={key('triggerMode')}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="changes">{key('changes')}</SelectItem><SelectItem value="always">{key('continuous')}</SelectItem></SelectContent></Select></div>}
         {!fast && <div className="space-y-2"><Label htmlFor="research-debate">{key('debate')}</Label><Select value={debate} onValueChange={mode => setValue({ ...value, debate: mode !== 'never', debate_on: mode === 'material' ? 'material' : 'always' })}>
           <SelectTrigger id="research-debate" aria-label={key('debate')}><SelectValue /></SelectTrigger><SelectContent>{(['never', 'material', 'always'] as const).map(mode => <SelectItem key={mode} value={mode}>{key(mode)}</SelectItem>)}</SelectContent></Select></div>}
+        <div className="space-y-2"><Label htmlFor="research-thinking-mode">{key('thinkingMode')}</Label><Select value={String(value.thinking_mode || 'model_default')} onValueChange={thinking_mode => setValue({ ...value, thinking_mode })}>
+          <SelectTrigger id="research-thinking-mode" aria-label={key('thinkingMode')}><SelectValue /></SelectTrigger><SelectContent>
+            <SelectItem value="model_default">{key('thinkingModelDefault')}</SelectItem>
+            <SelectItem value="off">{key('thinkingOff')}</SelectItem>
+            <SelectItem value="low">{key('thinkingLow')}</SelectItem>
+            <SelectItem value="on">{key('thinkingOn')}</SelectItem>
+          </SelectContent></Select></div>
         <div className="rounded-xl border border-border bg-muted/30 p-3 text-xs leading-6" role="img" aria-label={key('preview')}>
           {fast && <p>{t('p4.history.graphRoles.gate')} ↓</p>}<p>{specialists.map(roleLabel).join(' / ')} ↓</p>
           {!fast && <><p>{debate !== 'never' ? `${t('p4.history.graphRoles.bull')} / ${t('p4.history.graphRoles.bear')} (${key(debate === 'material' ? 'material' : 'always')}) ↓` : ''}</p><p>{t('p4.history.graphRoles.manager')} ↓</p></>}
@@ -86,7 +93,7 @@ export default function ResearchConfigDialog({ agent, onClose, onSaved }: {
         </div>
         <p className="text-xs text-muted-foreground">{key(fast ? 'fastHint' : 'rulesRequired')}</p>
         <div className="space-y-2"><div className="flex items-center justify-between gap-3"><Label htmlFor="research-budget-enabled">{key('budgetEnabled')}</Label><Switch id="research-budget-enabled" checked={budgetEnabled} onCheckedChange={budget_enabled => setValue({ ...value, budget_enabled })} /></div><p className="text-xs text-muted-foreground">{key('budgetHint')}</p></div>
-        {budgetEnabled && <div className="grid grid-cols-2 gap-3">{numberInput('attempts', 'max_attempts', 1, 100)}{numberInput('deadline', 'deadline_seconds', 1, 600)}</div>}
+        {budgetEnabled && <div className="grid grid-cols-2 gap-3">{numberInput('attempts', 'max_attempts', 1, 100)}{numberInput('deadline', 'deadline_seconds', 1, 900)}</div>}
         <details className="rounded-lg border border-border p-3"><summary className="cursor-pointer text-sm">{key('advanced')}</summary><div className="mt-3 grid grid-cols-2 gap-3">
           {numberInput('concurrency', 'concurrency', 1, 6)}{!fast && numberInput('feedback', 'max_feedback', 0, 2)}{budgetEnabled && <>{numberInput('tokens', 'max_total_tokens', 1000, 1000000)}{numberInput('output', 'max_output_tokens', 128)}</>}
         </div></details>
