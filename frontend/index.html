@@ -20,6 +20,33 @@
     <!-- Lightweight Charts (CDN) -->
     <script defer src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"
       onerror="(function(){var s=document.createElement('script');s.defer=true;s.src='https://cdn.jsdelivr.net/npm/lightweight-charts/dist/lightweight-charts.standalone.production.js';document.head.appendChild(s);}())"></script>
+    <!-- 首屏防闪烁：在 React 挂载前同步已保存的主题/字体/字号 -->
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var rawTheme = localStorage.getItem('panwatch-theme');
+          var themeMap = { light: 'crisp', dark: 'one-dark', system: 'claude' };
+          var allowedThemes = ['claude', 'crisp', 'solarized-light', 'nord', 'one-dark', 'catppuccin'];
+          var theme = themeMap[rawTheme] || (allowedThemes.indexOf(rawTheme) !== -1 ? rawTheme : 'claude');
+          var isDark = theme === 'nord' || theme === 'one-dark' || theme === 'catppuccin';
+          root.setAttribute('data-theme', theme);
+          root.classList.remove('light', 'dark');
+          root.classList.add(isDark ? 'dark' : 'light');
+
+          var rawFont = localStorage.getItem('panwatch-font');
+          var allowedFonts = ['claude', 'sans', 'mono', 'fira', 'source', 'serif'];
+          var font = allowedFonts.indexOf(rawFont) !== -1 ? rawFont : 'claude';
+          root.setAttribute('data-font', font);
+
+          var rawSize = localStorage.getItem('panwatch-font-size');
+          var allowedSizes = ['12', '13', '14', '15', '16', '18'];
+          var size = allowedSizes.indexOf(rawSize) !== -1 ? rawSize : '14';
+          root.setAttribute('data-font-size', size);
+          root.style.setProperty('--base-size', size + 'px');
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

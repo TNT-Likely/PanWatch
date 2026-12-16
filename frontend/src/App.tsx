@@ -86,7 +86,7 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 
 function App() {
   const { t } = useTranslation(['common', 'navigation'])
-  const { mode, setMode } = useTheme()
+  const { mode, setMode, font, setFont, fontSize, setFontSize } = useTheme()
   const location = useLocation()
   const isLoginRoute = location.pathname === '/login'
   const isAssistantRoute = location.pathname === '/assistant' || location.pathname.startsWith('/assistant/')
@@ -237,6 +237,10 @@ function App() {
                 navItems={desktopMoreNavItems}
                 mode={mode}
                 onSetMode={setMode}
+                font={font}
+                onSetFont={setFont}
+                fontSize={fontSize}
+                onSetFontSize={setFontSize}
                 onOpenSelfCheck={() => setSelfCheckOpen(true)}
               />
             </div>
@@ -277,6 +281,10 @@ function App() {
                 navItems={mobileMoreNavItems}
                 mode={mode}
                 onSetMode={setMode}
+                font={font}
+                onSetFont={setFont}
+                fontSize={fontSize}
+                onSetFontSize={setFontSize}
                 onOpenSelfCheck={() => setSelfCheckOpen(true)}
               />
             </div>
