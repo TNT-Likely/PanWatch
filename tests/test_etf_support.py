@@ -140,7 +140,7 @@ def test_sina_etf_fallback_fetches_all_pages(monkeypatch):
 
 
 @pytest.fixture
-def api(monkeypatch):
+def api(monkeypatch, portfolio_fx):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
@@ -149,8 +149,6 @@ def api(monkeypatch):
     app.include_router(accounts.router)
     app.include_router(price_alerts.router, prefix="/price-alerts")
     app.dependency_overrides[get_db] = lambda: session
-    monkeypatch.setattr(accounts, "get_hkd_cny_rate", lambda: 0.9)
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", lambda: 7.0)
     yield TestClient(app), session
     session.close()
     engine.dispose()

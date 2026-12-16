@@ -40,11 +40,16 @@ def test_delete_position_logs_relationship_names_before_commit():
     engine.dispose()
 
 
-def test_delete_position_does_not_read_detached_relationships_after_delete():
+def test_delete_position_does_not_read_detached_relationships_after_delete(monkeypatch):
     """关系对象在删除提交后不可用时，删除接口仍应正常返回。"""
-    from src.modules.portfolio.api.accounts import delete_position
+    from src.modules.portfolio.api import accounts
+    monkeypatch.setattr(accounts, "read_scope", lambda _: "test")
+    monkeypatch.setattr(accounts, "require_current_scope", lambda _, scope: scope)
+    monkeypatch.setattr(accounts, "require_enabled", lambda *_: None)
 
     class Relation:
+        market = "CN"
+
         def __init__(self, name: str, owner: "FakePosition"):
             self.name = name
             self._owner = owner
@@ -87,4 +92,4 @@ def test_delete_position_does_not_read_detached_relationships_after_delete():
 
     position = FakePosition()
 
-    assert delete_position(position.id, FakeSession(position)) == {"success": True}
+    assert accounts.delete_position(position.id, FakeSession(position)) == {"success": True}

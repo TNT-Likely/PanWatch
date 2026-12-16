@@ -13,6 +13,7 @@ import logging
 from src.platform.marketdata.collectors.kline_collector import KlineCollector, KlineData
 from src.platform.marketdata.collectors.market_http import market_get
 from src.platform.marketdata.models import MarketCode
+from src.platform.markets.registry import get_market, installed_markets
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,19 @@ _ANNUALIZE = 242  # A股年化交易日数
 
 
 def benchmark_label(code: str) -> str:
-    return INDEX_TENCENT.get(code, (code, code))[1]
+    if code in INDEX_TENCENT:
+        return INDEX_TENCENT[code][1]
+    return next((index.names["zh-CN"] for market in installed_markets()
+                 for index in market.indices if index.symbol == code), code)
+
+
+def benchmark_options(enabled_ids: tuple[str, ...]) -> list[str]:
+    options = list(INDEX_TENCENT) if "CN" in enabled_ids else []
+    for market in enabled_ids:
+        definition = get_market(market)
+        if definition and definition.benchmark and definition.benchmark not in options:
+            options.append(definition.benchmark)
+    return options
 
 
 def compute_benchmark_metrics(
@@ -128,9 +141,12 @@ def compute_benchmark_metrics(
 
 def _fetch_benchmark_series(code: str, days: int) -> tuple[list[str], list[float]]:
     """取基准指数日K → (dates, closes);失败返回 ([], [])。"""
-    tsym = INDEX_TENCENT.get(
-        code, (code if code.startswith(("sh", "sz")) else f"sh{code}", code)
-    )[0]
+    tsym = INDEX_TENCENT[code][0] if code in INDEX_TENCENT else next(
+        (index.vendor_symbols["tencent"] for market in installed_markets() for index in market.indices
+         if index.symbol == code and index.vendor_symbols.get("tencent")), None,
+    )
+    if tsym is None:
+        return [], []
     text = market_get(
         _TENCENT_KLINE_URL,
         host_key="web.ifzq.gtimg.cn",
