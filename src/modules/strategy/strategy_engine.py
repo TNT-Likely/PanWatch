@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from src.platform.markets.scope import active_scope, require_current_scope
 from src.platform.marketdata.outcome_prices import completed_outcome_bar
 
 import logging
@@ -232,10 +233,7 @@ def _safe_float(value) -> float | None:
 
 
 def _to_market(value: str | None) -> MarketCode:
-    try:
-        return MarketCode((value or "CN").strip().upper())
-    except Exception:
-        return MarketCode.CN
+    return MarketCode((value or "CN").strip().upper())
 
 
 def _parse_day(value: str | None) -> date | None:
@@ -1207,7 +1205,10 @@ def refresh_strategy_signals(
     limit_candidates: int = 2000,
     markets: list[str] | None = None,
 ) -> dict:
-    if markets == []:
+    scope = active_scope()
+    requested = set(markets) if markets is not None else set(scope.enabled_ids)
+    markets = [market for market in scope.enabled_ids if market in requested]
+    if not markets:
         return {"snapshot_date": snapshot_date, "count": 0, "items": []}
     ensure_strategy_catalog()
     if rebuild_candidates:
@@ -1216,7 +1217,7 @@ def refresh_strategy_signals(
             snapshot_date=snapshot_date or None,
             market_scan_limit=market_scan_limit,
             max_kline_symbols=max_kline_symbols,
-            **({"markets": markets} if markets is not None else {}),
+            markets=markets,
         )
 
     db = SessionLocal()
@@ -1225,6 +1226,7 @@ def refresh_strategy_signals(
         if not snapshot:
             latest = (
                 db.query(EntryCandidate.snapshot_date)
+                .filter(EntryCandidate.stock_market.in_(markets))
                 .order_by(EntryCandidate.snapshot_date.desc())
                 .first()
             )
@@ -1235,7 +1237,7 @@ def refresh_strategy_signals(
         candidates = (
             db.query(EntryCandidate)
             .filter(EntryCandidate.snapshot_date == snapshot,
-                    EntryCandidate.stock_market.in_(markets) if markets is not None else True)
+                    EntryCandidate.stock_market.in_(markets))
             .order_by(EntryCandidate.score.desc(), EntryCandidate.updated_at.desc())
             .limit(max(20, int(limit_candidates)))
             .all()
@@ -1259,7 +1261,7 @@ def refresh_strategy_signals(
         existing_rows = (
             db.query(StrategySignalRun)
             .filter(StrategySignalRun.snapshot_date == snapshot,
-                    StrategySignalRun.stock_market.in_(markets) if markets is not None else True)
+                    StrategySignalRun.stock_market.in_(markets))
             .all()
         )
         existing: dict[tuple[int, str], StrategySignalRun] = {}
@@ -1283,7 +1285,7 @@ def refresh_strategy_signals(
                 weight_cache[market] = weights
             factor_weights = factor_weight_cache.get(market)
             if factor_weights is None:
-                factor_weights = get_factor_weights(market, db=db)
+                factor_weights = get_factor_weights(market, db=db, seed=False)
                 factor_weight_cache[market] = factor_weights
             codes = _strategy_codes_for_candidate(c)
             for code in codes:
@@ -1411,12 +1413,13 @@ def refresh_strategy_signals(
                 StrategySignalRun.id.in_(stale_ids)
             ).delete(synchronize_session=False)
 
-        db.commit()
+        require_current_scope(db, scope)
+        db.flush()
 
         rows = (
             db.query(StrategySignalRun)
             .filter(StrategySignalRun.snapshot_date == snapshot,
-                    StrategySignalRun.stock_market.in_(markets) if markets is not None else True)
+                    StrategySignalRun.stock_market.in_(markets))
             .order_by(StrategySignalRun.rank_score.desc(), StrategySignalRun.updated_at.desc())
             .all()
         )
@@ -1473,10 +1476,14 @@ def list_strategy_signals(
     ensure_strategy_catalog()
     db = SessionLocal()
     try:
+        enabled = active_scope(db).enabled_ids
+        mkt = (market or "").strip().upper()
+        selected = tuple(code for code in enabled if not mkt or mkt == code)
         snapshot = (snapshot_date or "").strip()
         if not snapshot:
             latest = (
                 db.query(StrategySignalRun.snapshot_date)
+                .filter(StrategySignalRun.stock_market.in_(selected))
                 .order_by(StrategySignalRun.snapshot_date.desc())
                 .first()
             )
@@ -1484,10 +1491,8 @@ def list_strategy_signals(
         if not snapshot:
             return {"snapshot_date": "", "count": 0, "items": []}
 
-        q = db.query(StrategySignalRun).filter(StrategySignalRun.snapshot_date == snapshot)
-        mkt = (market or "").strip().upper()
-        if mkt:
-            q = q.filter(StrategySignalRun.stock_market == mkt)
+        q = db.query(StrategySignalRun).filter(StrategySignalRun.snapshot_date == snapshot,
+                                                 StrategySignalRun.stock_market.in_(selected))
         st = (status or "").strip().lower()
         if st and st != "all":
             q = q.filter(StrategySignalRun.status == st)
@@ -1593,11 +1598,13 @@ def evaluate_strategy_outcomes(
 
     db = SessionLocal()
     try:
+        scope = active_scope(db)
         cutoff = date.today() - timedelta(days=max(7, int(snapshot_days)))
         signals = (
             db.query(StrategySignalRun)
             .filter(
                 StrategySignalRun.snapshot_date >= cutoff.strftime("%Y-%m-%d"),
+                StrategySignalRun.stock_market.in_(scope.enabled_ids),
                 StrategySignalRun.status.in_(("active", "inactive")),
                 StrategySignalRun.action.in_(("buy", "add", "hold", "watch")),
             )
@@ -1725,10 +1732,13 @@ def evaluate_strategy_outcomes(
 
             # 分批提交:累计到阈值即落盘,缩短写事务,避免与 60s 调度器并发写长时间持锁
             if pending >= 50:
+                require_current_scope(db, scope)
                 db.commit()
                 pending = 0
 
-        db.commit()
+        if pending:
+            require_current_scope(db, scope)
+            db.commit()
         return stats
     except Exception as e:
         db.rollback()
@@ -1738,7 +1748,7 @@ def evaluate_strategy_outcomes(
         db.close()
 
 
-def _aggregate_recent_outcomes(*, db, days: int):
+def _aggregate_recent_outcomes(*, db, days: int, enabled):
     since = utc_now() - timedelta(days=max(1, int(days)))
     rows = (
         db.query(
@@ -1750,6 +1760,7 @@ def _aggregate_recent_outcomes(*, db, days: int):
         )
         .filter(
             StrategyOutcome.created_at >= since,
+            StrategyOutcome.stock_market.in_(enabled),
             StrategyOutcome.outcome_status.in_(("evaluated", "hit_target", "hit_stop")),
         )
         .group_by(StrategyOutcome.strategy_code, StrategyOutcome.stock_market)
@@ -1788,8 +1799,9 @@ def rebalance_strategy_weights(
 
     db = SessionLocal()
     try:
+        scope = active_scope(db)
         catalogs = list_strategy_catalog(enabled_only=True)
-        by_pair, by_all = _aggregate_recent_outcomes(db=db, days=window_days)
+        by_pair, by_all = _aggregate_recent_outcomes(db=db, days=window_days, enabled=scope.enabled_ids)
 
         changed = 0
         checked = 0
@@ -1802,7 +1814,7 @@ def rebalance_strategy_weights(
             default_weight = float(c.get("default_weight", 1.0))
             all_metrics = by_all.get(code, {"sample_size": 0, "wins": 0, "avg_return_pct": 0.0})
             targets.append((code, "ALL", {"default_weight": default_weight, **all_metrics}))
-            for market in ("CN", "HK", "US"):
+            for market in scope.enabled_ids:
                 metrics = by_pair.get((code, market), {"sample_size": 0, "wins": 0, "avg_return_pct": 0.0})
                 targets.append((code, market, {"default_weight": default_weight, **metrics}))
 
@@ -1889,6 +1901,7 @@ def rebalance_strategy_weights(
                 }
             )
 
+        require_current_scope(db, scope)
         db.commit()
         return {
             "window_days": window_days,
@@ -1922,8 +1935,10 @@ def get_strategy_stats(*, days: int = 45) -> dict:
     since = utc_now() - timedelta(days=days)
     db = SessionLocal()
     try:
+        enabled = active_scope(db).enabled_ids
         latest_snapshot_row = (
             db.query(StrategySignalRun.snapshot_date)
+            .filter(StrategySignalRun.stock_market.in_(enabled))
             .order_by(StrategySignalRun.snapshot_date.desc())
             .first()
         )
@@ -1939,7 +1954,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
         if snapshot:
             total_signals = (
                 db.query(func.count(StrategySignalRun.id))
-                .filter(StrategySignalRun.snapshot_date == snapshot)
+                .filter(StrategySignalRun.stock_market.in_(enabled), StrategySignalRun.snapshot_date == snapshot)
                 .scalar()
             ) or 0
             active_signals = (
@@ -1947,6 +1962,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
                 .filter(
                     StrategySignalRun.snapshot_date == snapshot,
                     StrategySignalRun.status == "active",
+                    StrategySignalRun.stock_market.in_(enabled),
                 )
                 .scalar()
             ) or 0
@@ -1955,6 +1971,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
                 .filter(
                     StrategySignalRun.snapshot_date == snapshot,
                     StrategySignalRun.source_pool.in_(("market_scan", "mixed")),
+                    StrategySignalRun.stock_market.in_(enabled),
                 )
                 .scalar()
             ) or 0
@@ -1963,6 +1980,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
                 .filter(
                     StrategySignalRun.snapshot_date == snapshot,
                     StrategySignalRun.source_pool == "mixed",
+                    StrategySignalRun.stock_market.in_(enabled),
                 )
                 .scalar()
             ) or 0
@@ -1990,6 +2008,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
             )
             .filter(
                 StrategyOutcome.created_at >= since,
+                StrategyOutcome.stock_market.in_(enabled),
                 StrategyOutcome.outcome_status.in_(("evaluated", "hit_target", "hit_stop")),
             )
             .group_by(
@@ -2048,6 +2067,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
             )
             .filter(
                 StrategyOutcome.created_at >= since,
+                StrategyOutcome.stock_market.in_(enabled),
                 StrategyOutcome.outcome_status.in_(("evaluated", "hit_target", "hit_stop")),
             )
             .group_by(StrategyOutcome.stock_market)
@@ -2088,7 +2108,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
         if snapshot:
             rows = (
                 db.query(StrategySignalRun)
-                .filter(StrategySignalRun.snapshot_date == snapshot)
+                .filter(StrategySignalRun.snapshot_date == snapshot, StrategySignalRun.stock_market.in_(enabled))
                 .order_by(StrategySignalRun.rank_score.desc(), StrategySignalRun.updated_at.desc())
                 .limit(20)
                 .all()
@@ -2108,7 +2128,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
                     func.avg(StrategyFactorSnapshot.crowd_penalty).label("crowd"),
                     func.count(StrategyFactorSnapshot.id).label("cnt"),
                 )
-                .filter(StrategyFactorSnapshot.snapshot_date == snapshot)
+                .filter(StrategyFactorSnapshot.snapshot_date == snapshot, StrategyFactorSnapshot.stock_market.in_(enabled))
                 .first()
             )
             if factor_rows:
@@ -2122,7 +2142,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
                 }
             regimes = (
                 db.query(MarketRegimeSnapshot)
-                .filter(MarketRegimeSnapshot.snapshot_date == snapshot)
+                .filter(MarketRegimeSnapshot.snapshot_date == snapshot, MarketRegimeSnapshot.market.in_(enabled))
                 .order_by(MarketRegimeSnapshot.market.asc())
                 .all()
             )
@@ -2145,7 +2165,7 @@ def get_strategy_stats(*, days: int = 45) -> dict:
                 )
             risks = (
                 db.query(PortfolioRiskSnapshot)
-                .filter(PortfolioRiskSnapshot.snapshot_date == snapshot)
+                .filter(PortfolioRiskSnapshot.snapshot_date == snapshot, PortfolioRiskSnapshot.market.in_(enabled))
                 .order_by(PortfolioRiskSnapshot.market.asc())
                 .all()
             )
@@ -2195,7 +2215,8 @@ def list_market_regime_snapshots(
 ) -> dict:
     db = SessionLocal()
     try:
-        q = db.query(MarketRegimeSnapshot)
+        enabled = active_scope(db).enabled_ids
+        q = db.query(MarketRegimeSnapshot).filter(MarketRegimeSnapshot.market.in_(enabled))
         snap = (snapshot_date or "").strip()
         if snap:
             q = q.filter(MarketRegimeSnapshot.snapshot_date == snap)
@@ -2244,7 +2265,8 @@ def list_portfolio_risk_snapshots(
 ) -> dict:
     db = SessionLocal()
     try:
-        q = db.query(PortfolioRiskSnapshot)
+        enabled = active_scope(db).enabled_ids
+        q = db.query(PortfolioRiskSnapshot).filter(PortfolioRiskSnapshot.market.in_(enabled))
         snap = (snapshot_date or "").strip()
         if snap:
             q = q.filter(PortfolioRiskSnapshot.snapshot_date == snap)
@@ -2289,7 +2311,8 @@ def get_strategy_factor_snapshot(signal_run_id: int) -> dict:
     try:
         row = (
             db.query(StrategyFactorSnapshot)
-            .filter(StrategyFactorSnapshot.signal_run_id == int(signal_run_id))
+            .filter(StrategyFactorSnapshot.signal_run_id == int(signal_run_id),
+                    StrategyFactorSnapshot.stock_market.in_(active_scope(db).enabled_ids))
             .first()
         )
         if not row:
@@ -2325,7 +2348,8 @@ def list_strategy_weight_history(
 ) -> dict:
     db = SessionLocal()
     try:
-        q = db.query(StrategyWeightHistory)
+        enabled = active_scope(db).enabled_ids
+        q = db.query(StrategyWeightHistory).filter(StrategyWeightHistory.market.in_((*enabled, "ALL")))
         code = (strategy_code or "").strip()
         if code:
             q = q.filter(StrategyWeightHistory.strategy_code == code)

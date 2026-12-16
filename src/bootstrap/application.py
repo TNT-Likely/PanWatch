@@ -32,6 +32,7 @@ from src.modules.market.api import (
     discovery,
     klines,
     market,
+    markets,
     news,
     price_alerts,
     quotes,
@@ -106,6 +107,8 @@ async def market_scope_error(_request: Request, exc: MarketScopeError):
     )
 
 
+app.include_router(markets.router, prefix="/api/markets", tags=["markets"],
+                   dependencies=[Depends(require_management_session)])
 app.include_router(onboarding.router, prefix="/api/onboarding", tags=["onboarding"], dependencies=protected)
 app.include_router(
     stocks.router, prefix="/api/stocks", tags=["stocks"], dependencies=protected

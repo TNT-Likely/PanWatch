@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.scheduling.timezone import utc_now
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import FactorWeight, FactorWeightHistory
@@ -33,7 +34,7 @@ PENALTY_FACTORS = frozenset({"risk_penalty", "crowd_penalty"})
 MARKETS = ("CN", "HK", "US")
 
 
-def get_factor_weights(market: str, *, db=None) -> dict[str, float]:
+def get_factor_weights(market: str, *, db=None, seed: bool = True) -> dict[str, float]:
     """读取某市场各可标定因子的权重;缺失因子 lazy seed 为 1.0。
 
     返回 {factor_code: weight},键恒为 CALIBRATABLE_FACTORS 全集。
@@ -42,13 +43,16 @@ def get_factor_weights(market: str, *, db=None) -> dict[str, float]:
     own = db is None
     db = db or SessionLocal()
     try:
+        scope = active_scope(db)
+        market = require_enabled(scope, market)
         rows = db.query(FactorWeight).filter(FactorWeight.market == market).all()
         existing = {r.factor_code: float(r.weight) for r in rows}
         missing = [f for f in CALIBRATABLE_FACTORS if f not in existing]
-        if missing:
+        if missing and seed:
+            require_current_scope(db, scope)
             for f in missing:
                 db.add(FactorWeight(factor_code=f, market=market, weight=1.0))
-            db.commit()
+            db.commit() if own else db.flush()
             for f in missing:
                 existing[f] = 1.0
         return {f: existing.get(f, 1.0) for f in CALIBRATABLE_FACTORS}
@@ -79,10 +83,14 @@ def get_all_factor_weights(*, db=None) -> list[dict]:
     own = db is None
     db = db or SessionLocal()
     try:
-        for m in MARKETS:
-            get_factor_weights(m, db=db)  # 确保各市场已 seed
+        scope = active_scope(db)
+        for market in scope.enabled_ids:
+            get_factor_weights(market, db=db)
+        if own:
+            db.commit()
         rows = (
             db.query(FactorWeight)
+            .filter(FactorWeight.market.in_(scope.enabled_ids))
             .order_by(FactorWeight.market, FactorWeight.factor_code)
             .all()
         )
@@ -100,11 +108,12 @@ def set_factor_weight(
     """手动覆盖某因子权重 / pin / 开关自动标定;权重变化写 manual 审计。"""
     if factor_code not in CALIBRATABLE_FACTORS:
         raise ValueError(f"未知因子: {factor_code}")
-    if market not in MARKETS:
-        raise ValueError(f"未知市场: {market}")
     own = db is None
     db = db or SessionLocal()
     try:
+        scope = active_scope(db)
+        market = require_enabled(scope, market)
+        require_current_scope(db, scope)
         get_factor_weights(market, db=db)  # 确保行存在
         row = (
             db.query(FactorWeight)

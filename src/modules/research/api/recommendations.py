@@ -26,6 +26,7 @@ from src.modules.strategy.strategy_engine import (
 )
 from src.modules.strategy.factor_eval import evaluate_factor_ic
 from src.modules.research.signal_explain import enrich_signal
+from src.platform.markets.scope import active_scope
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import StrategySignalRun
 
@@ -51,6 +52,7 @@ def _latest_strategy_snapshot() -> str:
     try:
         row = (
             db.query(StrategySignalRun.snapshot_date)
+            .filter(StrategySignalRun.stock_market.in_(active_scope(db).enabled_ids))
             .order_by(StrategySignalRun.snapshot_date.desc())
             .first()
         )
