@@ -24,17 +24,17 @@ def test_get_index_klines_passes_correct_code_and_market(monkeypatch):
 
 
 def test_get_index_klines_unknown_returns_empty():
-    """未映射的指数(如美股 .INX,东财K线不支持)→ 空列表,fail-soft 不抛。"""
+    """未声明的指数应返回空列表。"""
     from src.platform.marketdata.collectors import kline_collector
 
-    assert kline_collector.get_index_klines(".INX", MarketCode.US) == []
+    assert kline_collector.get_index_klines("UNKNOWN", MarketCode.US) == []
 
 
 def test_fetch_index_context_us_failsoft():
-    """美股指数无东财K线 → _fetch_index_context 返回 available False,不抛。"""
+    """未声明的指数在研究中显示为不可用。"""
     from src.modules.research.context_builder import ContextBuilder
 
-    ctx = ContextBuilder()._fetch_index_context(".INX", MarketCode.US)
+    ctx = ContextBuilder()._fetch_index_context("UNKNOWN", MarketCode.US)
     assert ctx.get("available") is False
 
 

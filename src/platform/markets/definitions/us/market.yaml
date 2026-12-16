@@ -1,0 +1,29 @@
+schema: 1
+id: US
+names: {zh-CN: 美股, en-US: US}
+aliases: [美国, NASDAQ, NYSE, AMEX, United States]
+timezone: America/New_York
+currency: USD
+order: 30
+default_enabled: true
+venues: [NYSE, NASDAQ, AMEX]
+asset_types: [stock, etf]
+symbol: {normalizer: ticker, suffixes: [".US"]}
+calendar: {id: us, sessions: [["09:30", "16:00"]]}
+indices:
+  - {symbol: IXIC, names: {zh-CN: 纳斯达克, en-US: Nasdaq Composite}, vendor_symbols: {tencent: usIXIC}, response_symbol: ".IXIC"}
+  - {symbol: DJI, names: {zh-CN: 道琼斯, en-US: Dow Jones}, vendor_symbols: {tencent: usDJI}, response_symbol: ".DJI"}
+  - {symbol: INX, names: {zh-CN: 标普500, en-US: S&P 500}, vendor_symbols: {tencent: usINX}, response_symbol: ".INX", show_on_home: false}
+benchmark: INX
+paper: {policy: us_cash, default_allocation: 0.20}
+sources:
+  catalog: [{provider: eastmoney, options: {fs: "m:105,m:106,m:107", search_classes: [UsStock], search_labels: [美]}}]
+  quote: [{provider: tencent}, {provider: sina}, {provider: yfinance}]
+  kline: [{provider: tencent}, {provider: stooq}, {provider: yahoo}]
+  capital_flow: [{provider: eastmoney}]
+  fundamentals: [{provider: eastmoney}]
+samples:
+  - {input: "AAPL", symbol: "AAPL", asset_type: stock}
+  - {input: "BRK.B", symbol: "BRK.B", asset_type: stock}
+  - {input: "SPY", symbol: "SPY", asset_type: etf}
+  - {input: "USO", symbol: "USO", asset_type: etf}

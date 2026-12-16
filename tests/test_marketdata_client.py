@@ -40,7 +40,6 @@ def test_db_config_provider_maps_rows(monkeypatch):
     got = cp.sources_for("quote", "CN")
     assert [(s.vendor, s.priority, s.enabled, s.config) for s in got] == [
         ("tencent", 1, True, {"k": "v"}),
-        ("yfinance", 2, True, {}),
     ]
 
 

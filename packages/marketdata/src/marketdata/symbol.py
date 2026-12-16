@@ -12,6 +12,16 @@ class Market(str, Enum):
     HK = "HK"
     US = "US"
 
+    @classmethod
+    def _missing_(cls, value):
+        # Membership is defined by the host and configured provider protocols.
+        if not isinstance(value, str) or value == "ALL" or not re.fullmatch(r"[A-Z][A-Z0-9]{1,11}", value):
+            return None
+        market = str.__new__(cls, value)
+        market._name_ = value
+        market._value_ = value
+        return market
+
 
 _CN_RE = re.compile(r"^[036]\d{5}$")   # 6 位,0/3/6 开头
 _HK_RE = re.compile(r"^\d{5}$")        # 5 位数字
@@ -56,16 +66,22 @@ class Symbol:
             return f"hk{self.code}"
         if self.market == Market.US:
             return f"us{self.code}"
-        return _cn_exchange(self.code) + self.code
+        if self.market == Market.CN:
+            return _cn_exchange(self.code) + self.code
+        raise ValueError("Tencent symbol prefix required for this market")
 
     def to_yfinance(self) -> str:
         if self.market == Market.HK:
             return f"{int(self.code):04d}.HK" if self.code.isdigit() else f"{self.code}.HK"
-        return self.code  # US 直接用;CN 由 vendor.supports_markets 拦截,不会走到这
+        if self.market == Market.US:
+            return self.code
+        raise ValueError("Yahoo symbol encoding unsupported for this market")
 
     def to_eastmoney_secid(self) -> str:
         if self.market == Market.HK:
             return f"116.{self.code}"
         if self.market == Market.US:
             return f"105.{self.code}"
-        return f"{'1' if _cn_exchange(self.code) == 'sh' else '0'}.{self.code}"
+        if self.market == Market.CN:
+            return f"{'1' if _cn_exchange(self.code) == 'sh' else '0'}.{self.code}"
+        raise ValueError("Eastmoney symbol encoding unsupported for this market")
