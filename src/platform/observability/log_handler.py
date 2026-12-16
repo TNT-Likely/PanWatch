@@ -19,6 +19,7 @@ MAX_INFRA_LOG_ENTRIES = 30_000
 MAX_BUFFERED_ENTRIES = 2_000
 BUFFER_SIZE = 80
 FLUSH_INTERVAL = 1.0  # seconds
+CLEANUP_EVERY_FLUSHES = 10
 CLEANUP_MIN_INTERVAL_S = 300.0
 CLEANUP_BATCH_LIMIT = 2_000
 INFRA_LOGGER_PREFIXES = (
@@ -138,8 +139,12 @@ class DBLogHandler(logging.Handler):
                 with self._lock:
                     self._last_flush_at = datetime.now(timezone.utc)
                     self._flush_count += 1
+                    flush_count = self._flush_count
                 now_mono = time.monotonic()
-                if now_mono - self._last_cleanup_monotonic >= CLEANUP_MIN_INTERVAL_S:
+                if flush_count % CLEANUP_EVERY_FLUSHES == 0 and (
+                    self._last_cleanup_monotonic == 0.0
+                    or now_mono - self._last_cleanup_monotonic >= CLEANUP_MIN_INTERVAL_S
+                ):
                     self._last_cleanup_monotonic = now_mono
                     self._cleanup(db)
             finally:
