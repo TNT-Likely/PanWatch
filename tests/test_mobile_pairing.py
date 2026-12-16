@@ -139,6 +139,7 @@ def test_pairing_requires_a_configured_login_and_same_https_origin(instance):
         "disclosures": True, "disclosure_archive": True, "fact_tasks": True, "symbol_alert_history": True,
         "screening": True, "screening_metrics": True, "watchlist_manage": True,
         "portfolio_overview": True, "watchlist_overview": True,
+        "market_catalog": True, "portfolio_base_currency": True,
     }
     assert client.post(f"{MOBILE}/pairings", json={"origin": ORIGIN}).status_code == 403
     owner = _owner(sessions)
@@ -294,7 +295,7 @@ def test_a_separate_instance_cannot_accept_a_pairing_or_device_grant(instance, t
         other.dispose()
 
 
-def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positions(instance, monkeypatch):
+def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positions(instance, monkeypatch, portfolio_fx):
     client, sessions = instance
     owner = _owner(sessions)
     qr = _start(client, owner)
@@ -305,7 +306,6 @@ def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positi
     assert client.get(f"{MOBILE}/portfolio", headers=device).json()["data"] == {
         "total_assets": 0, "currency": "CNY", "valuation": "complete", "holdings": [],
     }
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", lambda: 7)
     monkeypatch.setattr(accounts, "md_quote_rows", lambda symbols, market: [
         {"symbol": symbols[0], "current_price": 10},
     ] if market == "CN" else [])
@@ -1095,7 +1095,7 @@ def test_portfolio_metrics_use_same_device_scope_and_preserve_original_response(
     assert client.get(metrics_path, headers=device).status_code == 401
 
 
-def test_portfolio_contributions_are_scoped_to_real_holdings_and_quote_coverage(instance, monkeypatch):
+def test_portfolio_contributions_are_scoped_to_real_holdings_and_quote_coverage(instance, monkeypatch, portfolio_fx):
     client, sessions = instance
     owner, grant = _renewable_grant(client, sessions)
     assert grant["portfolio_contributions"] is True
@@ -1126,7 +1126,6 @@ def test_portfolio_contributions_are_scoped_to_real_holdings_and_quote_coverage(
         ])
         db.commit()
 
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", lambda: 7)
     monkeypatch.setattr(trading_calendar, "market_status", lambda *_: "trading")
     quote_time = datetime(2026, 11, 20, 12, tzinfo=UTC)
     monkeypatch.setattr(trading_calendar, "_now_in_market_tz", lambda _: quote_time)

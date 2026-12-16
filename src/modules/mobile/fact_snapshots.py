@@ -12,7 +12,9 @@ from sqlalchemy.orm import Session
 from src.modules.mobile.disclosures import Disclosures, load_disclosures
 from src.modules.mobile.portfolio_metrics import Metric, _finite, _metric
 from src.modules.mobile.schemas import WatchlistSymbol
-from src.modules.mobile.symbol_facts import Market, QuoteSnapshot, _CURRENCIES, quote_snapshot
+from src.modules.mobile.symbol_facts import Market, QuoteSnapshot, quote_snapshot
+from src.platform.markets.registry import get_market
+from src.platform.markets.scope import active_scope
 from src.platform.marketdata.marketdata_client import md_quote_rows
 from src.platform.persistence.models import Stock
 
@@ -35,7 +37,7 @@ class PremarketSnapshot(BaseModel):
 
 class SymbolObservation(BaseModel):
     target: WatchlistSymbol
-    currency: Literal["CNY", "HKD", "USD"]
+    currency: str
     quote: QuoteSnapshot | None
 
 
@@ -78,11 +80,11 @@ def _availability(count: int, observed: int) -> FactState:
 
 
 def symbol_in_watchlist(db: Session, target: FactTarget) -> bool:
-    return db.scalar(select(Stock.id).where(Stock.market == target.market, Stock.symbol == target.symbol).limit(1)) is not None
+    return active_scope(db).contains(target.market) and db.scalar(select(Stock.id).where(Stock.market == target.market, Stock.symbol == target.symbol).limit(1)) is not None
 
 
 def _intraday(db: Session, target: FactTarget | None) -> IntradaySnapshot:
-    query = select(Stock).where(Stock.market.in_(_CURRENCIES)).order_by(Stock.sort_order, Stock.id)
+    query = select(Stock).where(Stock.market.in_(active_scope(db).enabled_ids)).order_by(Stock.sort_order, Stock.id)
     if target:
         query = query.where(Stock.market == target.market, Stock.symbol == target.symbol)
     by_market = defaultdict(dict)
@@ -92,7 +94,7 @@ def _intraday(db: Session, target: FactTarget | None) -> IntradaySnapshot:
     for market, universe in by_market.items():
         quotes = {row["symbol"]: row for row in md_quote_rows(list(universe), market) if row["market"] == market}
         observations.extend(SymbolObservation(
-            target=stock, currency=_CURRENCIES[market], quote=quote_snapshot(market, quotes.get(symbol)),
+            target=stock, currency=get_market(market).currency, quote=quote_snapshot(market, quotes.get(symbol)),
         ) for symbol, stock in universe.items())
     return IntradaySnapshot(
         state=_availability(len(observations), sum(item.quote is not None for item in observations)),

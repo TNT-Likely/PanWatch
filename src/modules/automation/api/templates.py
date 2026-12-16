@@ -3,12 +3,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.platform.persistence.database import get_db
 from src.platform.marketdata.instruments import AssetType, infer_asset_type
+from src.platform.marketdata.fx_service import CashCurrency
+from src.platform.markets.scope import read_scope, require_current_scope, require_enabled
 from src.web.errors import api_error
 from src.modules.portfolio.quantity import normalize_quantity, validate_quantity_precision
 from src.platform.persistence.models import (
@@ -125,7 +127,8 @@ class TemplatePosition(BaseModel):
 
 class TemplateAccount(BaseModel):
     name: str
-    available_funds: float = 0
+    available_funds: FiniteFloat = 0
+    cash_currency: CashCurrency = "CNY"
     enabled: bool = True
     positions: list[TemplatePosition] = Field(default_factory=list)
 
@@ -361,6 +364,7 @@ def export_template(
             {
                 "name": account.name,
                 "available_funds": float(account.available_funds or 0),
+                "cash_currency": account.cash_currency,
                 "enabled": bool(account.enabled),
                 "positions": [
                     {
@@ -403,6 +407,22 @@ def import_template(
     if mode not in ("merge", "replace"):
         raise api_error(400, "template_mode_invalid", "mode 仅支持 merge/replace")
     selected = _selected_modules(modules, payload)
+    if {"watchlist", "portfolio"}.intersection(selected):
+        scope = require_current_scope(db, read_scope(db))
+        if "watchlist" in selected:
+            for stock in payload.stocks:
+                stock.market = require_enabled(scope, stock.market)
+        if "portfolio" in selected:
+            for account in payload.accounts:
+                for position in account.positions:
+                    position.market = require_enabled(scope, position.market)
+                existing = db.query(Account).filter(Account.name == account.name).first()
+                if existing and existing.cash_currency != account.cash_currency:
+                    raise api_error(409, "cash_currency_mismatch", "配置包中的账户现金币种与当前账户不一致")
+                if existing and mode == "replace":
+                    for position in existing.positions:
+                        if position.stock:
+                            require_enabled(scope, position.stock.market)
 
     updated_settings = 0
     created_ai_services = 0
@@ -797,7 +817,7 @@ def import_template(
     for account_data in payload.accounts if "portfolio" in selected else []:
         account = db.query(Account).filter(Account.name == account_data.name).first()
         if not account:
-            account = Account(name=account_data.name)
+            account = Account(name=account_data.name, cash_currency=account_data.cash_currency)
             db.add(account)
             db.flush()
             created_accounts += 1

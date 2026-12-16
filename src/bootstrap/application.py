@@ -77,6 +77,7 @@ app.include_router(
         get_app_version=get_app_version,
         get_avatar_data_url=settings.avatar_data_url,
         get_portfolio_summary=lambda db: accounts.get_portfolio_summary(db=db),
+        get_base_portfolio_summary=lambda db: accounts.get_portfolio_summary(db=db, valuation="base"),
         load_positions_without_quotes=lambda db, account_id: accounts.get_portfolio_summary(
             account_id=account_id, include_quotes=False, db=db,
         ),
