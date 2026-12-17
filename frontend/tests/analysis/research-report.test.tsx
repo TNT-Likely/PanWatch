@@ -102,6 +102,27 @@ describe('reader-facing research report', () => {
     expect(screen.getByText(/SiliconFlow\/DeepSeek-V4-Flash \(ReadTimeout\)/)).toBeTruthy()
   })
 
+  it('shows the cause of a degraded run and the recorded gate ruling', () => {
+    render(<ResearchReport content="" report={{
+      ...report,
+      runtime: {
+        ...report.runtime!,
+        completion: 'degraded',
+        reason: '风控要求修订，但没有给出可执行的问题',
+        gates: [{
+          id: 'portfolio/0/risk', label: '风险审查 · 跨股组合', verdict: 'revise',
+          summary: '需要复核策略草案', issues: ['核实前收盘价'],
+        }],
+      },
+    }} />)
+    openTab('运行概览')
+    expect(screen.getByText('风控要求修订，但没有给出可执行的问题')).toBeTruthy()
+    const gates = within(screen.getByTestId('research-gates'))
+    expect(gates.getByText('风险审查 · 跨股组合')).toBeTruthy()
+    expect(gates.getByText(/要求修订/)).toBeTruthy()
+    expect(gates.getByRole('listitem').textContent).toBe('核实前收盘价')
+  })
+
   it('retains legacy Markdown and unstructured artifacts while localizing controls', async () => {
     await i18n.changeLanguage('en-US')
     const { rerender } = render(<ResearchReport content="## Legacy report" />)

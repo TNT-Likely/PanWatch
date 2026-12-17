@@ -398,6 +398,8 @@ def test_bullish_buy_survives_review_and_zero_cash_through_storage_and_readback(
 
 @pytest.mark.parametrize("after_strategy", [False, True])
 def test_incomplete_research_keeps_history_but_never_publishes_fake_watch_predictions(host, monkeypatch, after_strategy):
+    from src.modules.automation.api.agents import get_run_progress
+
     engine, _ = host
     agent = DailyReportAgent()
     configure(engine, agent.name, **({} if after_strategy else {"max_attempts": 1}))
@@ -411,6 +413,8 @@ def test_incomplete_research_keeps_history_but_never_publishes_fake_watch_predic
     assert "已交付降级报告" in result.content and "行情：100.00" in result.content
     if after_strategy:
         assert result.raw_data["drafts"][0]["outlook"] == "bullish"
+        assert any(gate["verdict"] == "reject" and gate["summary"]
+                   for gate in result.raw_data["research_report"]["runtime"]["gates"])
     else:
         assert result.raw_data["drafts"] == []
         assert "尚无有效投研结论" in result.content
@@ -418,7 +422,13 @@ def test_incomplete_research_keeps_history_but_never_publishes_fake_watch_predic
         assert not db.scalars(select(StockSuggestion)).all()
         assert not db.scalars(select(AgentPredictionOutcome)).all()
         assert len(db.scalars(select(AnalysisHistory)).all()) == 1
-        assert db.scalars(select(ResearchRun)).one().payload["completion"] != "complete"
+        run = db.scalars(select(ResearchRun)).one()
+        assert run.payload["completion"] != "complete"
+        if after_strategy:
+            progress = get_run_progress(run.trace_id, db)
+            assert progress["completion"] == "degraded"
+            assert progress["research_reason"]
+            assert any(stage["name"] == "risk" and stage.get("verdict") == "reject" for stage in progress["stages"])
 
 
 @pytest.mark.parametrize("persistent", [False, True])

@@ -76,9 +76,8 @@ def test_scoped_revision_rechecks_the_whole_plan_at_the_exact_attempt_cap(host, 
     (PostmarketModel(outcome="reject"), {}, "risk_rejected", 2, 2),
     (scripts.DirectionalModel(reject=True), {}, "risk_rejected", 1, 1),
     (PostmarketModel(outcome="unchanged"), {}, "validation_failed", 2, 1),
-    (PostmarketModel(outcome="unspecified"), {}, "validation_failed", 1, 1),
+    (PostmarketModel(outcome="unspecified"), {}, "degraded", 1, 2),
     (scripts.Model(risk_feedback="evidence_needed"), {}, "budget_exhausted", 1, 1),
-    (scripts.Model(manager_feedback=True), {}, "budget_exhausted", 0, 0),
 ])
 def test_stable_revision_keeps_each_publication_gate(model, config, completion, strategies, reviews):
     _, policy = validate_config(config, "daily_report")
@@ -87,8 +86,45 @@ def test_stable_revision_keeps_each_publication_gate(model, config, completion, 
     assert model.calls["strategy"] == strategies and model.calls["risk"] == reviews
     assert model.calls["technical"] == model.calls["events"] == model.calls["manager"] == 1
     assert not ({"bull", "bear", "flow"} & set(model.calls))
+    assert len(result.recommendations) == 1
     assert all(r.review_required and r.execution_status == "blocked" for r in result.recommendations)
     assert not any(a.role in {"decision", "execution"} for a in result.artifacts)
+    if completion == "degraded":
+        assert "without a concrete scoped issue" in result.reason
+        assert result.usage["feedback"] == 0
+        assert next(a.report.verdict for a in result.artifacts if a.role == "risk") == "revise"
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_plan_only_manager_reconsiders_an_out_of_scope_evidence_request(persistent):
+    class RequestingManager(scripts.Model):
+        async def complete(self, *, role, **kwargs):
+            reply = await super().complete(role=role, **kwargs)
+            if role == "manager" and (self.calls[role] == 1 or persistent):
+                body = json.loads(reply.content)
+                body.update(verdict="evidence_needed", issues=[
+                    {"stock_key": "CN:600519", "domain": "events", "question": "Which event established the timing?"}
+                ])
+                reply.content = json.dumps(body)
+            return reply
+
+    _, policy = validate_config({}, "daily_report")
+    model = RequestingManager()
+    result = asyncio.run(InvestmentResearch().run(scripts.prepared(), model=model, policy=policy, finalize_plan=True))
+    assert policy.feedback_scope == "plan_only"
+    assert model.calls["manager"] == 2 and result.usage["feedback"] == 0
+    assert model.calls["technical"] == model.calls["events"] == 1
+    rulings = [payload for role, payload in model.payloads if role == "manager"]
+    assert rulings[0] == rulings[1]
+    if persistent:
+        assert result.completion == "degraded" and not result.recommendations
+        assert model.calls["strategy"] == model.calls["risk"] == 0
+        assert not any(a.role in {"decision", "execution"} for a in result.artifacts)
+        assert next(a.report.verdict for a in result.artifacts if a.role == "manager") == "evidence_needed"
+    else:
+        assert result.completion == "complete", result.reason
+        assert model.calls["strategy"] == model.calls["risk"] == 1
+        assert any(a.role == "execution" for a in result.artifacts)
 
 
 def test_revision_cannot_extend_the_shared_deadline():
@@ -136,8 +172,12 @@ def test_slow_debate_releases_its_time_and_a_single_side_never_enters_the_ruling
     assert not any(a["role"] in {"bull", "bear"} for a in ruling["reports"].values())
 
 
-@pytest.mark.parametrize("repaired", [False, True])
-def test_technical_summary_type_uses_one_scoped_contract_repair(repaired):
+@pytest.mark.parametrize(("scenario", "technical_calls", "completion"), [
+    ("structured", 1, "complete"),
+    ("empty_once", 2, "complete"),
+    ("empty_always", 2, "validation_failed"),
+])
+def test_technical_summary_normalizes_prose_and_repairs_empty_content(scenario, technical_calls, completion):
     class MisshapenSummary(scripts.Model):
         async def complete(self, *, role, messages, **kwargs):
             reply = await super().complete(role=role, messages=messages, **kwargs)
@@ -145,14 +185,18 @@ def test_technical_summary_type_uses_one_scoped_contract_repair(repaired):
                 assert "summary as one non-empty JSON string" in messages[0]["content"]
                 if self.calls[role] == 2:
                     assert "summary as one non-empty JSON string" in messages[-1]["content"]
-                if self.calls[role] == 1 or not repaired:
+                if self.calls[role] == 1 or scenario == "empty_always":
                     body = json.loads(reply.content)
-                    body["summary"] = {"malformed": body["summary"]}
+                    body["summary"] = {"Finding": body["summary"]} if scenario == "structured" else {"Empty": [None, " "]}
                     reply.content = json.dumps(body)
             return reply
 
     _, policy = validate_config({}, "daily_report")
     model = MisshapenSummary()
     result = asyncio.run(InvestmentResearch().run(scripts.prepared(), model=model, policy=policy, finalize_plan=True))
-    assert model.calls["technical"] == 2 and model.calls["risk"] == int(repaired)
-    assert result.completion == ("complete" if repaired else "validation_failed")
+    assert model.calls["technical"] == technical_calls
+    assert model.calls["risk"] == int(completion == "complete")
+    assert result.completion == completion, result.reason
+    if scenario == "structured":
+        artifact = next(a for a in result.artifacts if a.role == "technical")
+        assert artifact.report.summary == "Finding: technical: evidence-based finding"

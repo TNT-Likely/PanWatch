@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@/i18n'
 import { fetchAPI, patsApi } from '@panwatch/api'
+import { ToastProvider } from '@panwatch/base-ui/components/ui/toast'
 import { MarketColorProvider } from '@/hooks/use-market-colors'
 import SettingsPage from '@/pages/Settings'
 
@@ -84,6 +85,23 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks() })
 const wrap = (child: React.ReactNode) => <MemoryRouter><MarketColorProvider>{child}</MarketColorProvider></MemoryRouter>
 
 describe('Settings AI thinking and failover controls', () => {
+  it.each([
+    [true, '连接正常 · 14ms · 已关闭思考'],
+    [false, '连接正常 · 14ms · 未确认关闭思考'],
+  ])('reports the model test thinking status when off is effective: %s', async (thinkingEffective, message) => {
+    const fallback = vi.mocked(fetchAPI).getMockImplementation()!
+    vi.mocked(fetchAPI).mockImplementation(async (path, options) => {
+      if (path === '/providers/models/29/test') {
+        return { ok: true, latency_ms: 14, thinking_mode: 'off', thinking_effective: thinkingEffective }
+      }
+      return fallback(path, options)
+    })
+    render(wrap(<ToastProvider><SettingsPage onConnectPhone={vi.fn()} /></ToastProvider>))
+    expect(await screen.findByText('投研容灾链')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: '测试模型', exact: true })[0])
+    expect(await screen.findByText(message)).toBeTruthy()
+  })
+
   it('renders model badges, service direct badge, failover chain preview, and saves explicit thinking mode', async () => {
     render(wrap(<SettingsPage onConnectPhone={vi.fn()} />))
     expect(await screen.findByText('投研容灾链')).toBeTruthy()
