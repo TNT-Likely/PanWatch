@@ -693,7 +693,8 @@ def get_run_progress(trace_id: str, db: Session = Depends(get_db)):
         # A provider/tool reply is not a validated role result. Only explicit
         # completion events advance the graph; preserve failure/review states.
         stages = [{"name": role, "status": "done" if event.get("status") in {"done", "skipped"}
-                   else event["status"] if event.get("status") in {"failed", "review"} else "running"}
+                   else event["status"] if event.get("status") in {"failed", "review"} else "running",
+                   **{key: event[key] for key in ("verdict", "issues", "reason") if key in event}}
                   for role, event in progress.items()]
         active = [s["name"] for s in stages if s["status"] == "running"]
         lifecycle = db.query(AgentRun).filter(AgentRun.trace_id == trace_id).order_by(AgentRun.id.desc()).first()
@@ -703,9 +704,10 @@ def get_run_progress(trace_id: str, db: Session = Depends(get_db)):
         if status == "running" and datetime.now(timezone.utc) - _as_utc(research.created_at) > timedelta(seconds=ACTIVE_RUN_TTL_SEC):
             status = "stale"
         ended = _as_utc(research.finished_at) or datetime.now(timezone.utc)
+        payload = research.payload or {}
         return {"trace_id": trace_id, "engine": research.engine, "status": status,
-                "completion": (research.payload or {}).get("completion"), "research_reason": (research.payload or {}).get("reason"),
-                "result_status": (research.payload or {}).get("status"), "current_stage": active[-1] if active and status == "running" else "completed",
+                "completion": payload.get("completion"), "research_reason": payload.get("reason", payload.get("error")),
+                "result_status": payload.get("status"), "current_stage": active[-1] if active and status == "running" else "completed",
                 "stages": stages, "completed_stages": [s["name"] for s in stages if s["status"] == "done"],
                 "usage": (research.payload or {}).get("usage") or next((e["usage"] for e in reversed(list(progress.values())) if e.get("usage")), {}), "run": {"status": status, "result": lifecycle.result if lifecycle else "", "error": lifecycle.error if lifecycle else ""},
                 "elapsed_sec": max(0, (ended - _as_utc(research.created_at)).total_seconds()), "total_cost_usd": None}

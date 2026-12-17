@@ -1,14 +1,23 @@
 """Provider-agnostic thinking/reasoning option negotiation without model-name hardcoding."""
 from __future__ import annotations
 
+import re
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 PROXY_MODES = ("inherit", "direct", "proxy")
 MODEL_TYPES = ("chat", "vision", "specialized")
 THINKING_MODES = ("default", "off", "low", "on")
 THINKING_PROTOCOLS = ("auto", "enable_thinking", "openai_reasoning", "zhipu_thinking")
+
+_THINKING_FIELD = re.compile(r"\b(?:enable_thinking|reasoning_effort|thinking|reasoning)\b")
+_THINKING_PARAMETER_ERRORS = (
+    "extra_forbidden", "extra fields", "unknown parameter", "unrecognized request argument",
+    "unsupported", "does not support", "not supported", "invalid value", "must be one of",
+    "不支持", "参数非法", "参数有误", "仅支持",
+)
 
 _CACHE_TTL_S = 1800.0
 _CACHE_LOCK = threading.Lock()
@@ -40,6 +49,13 @@ def candidate_protocols(base_url: str, model: str, mode: str, protocol: str = "a
         if mode == "low"
         else ["enable_thinking", "openai_reasoning", "zhipu_thinking"]
     )
+    host = urlsplit(base_url or "").hostname
+    if host == "api.deepseek.com":
+        default_order = ["openai_reasoning", "zhipu_thinking", "enable_thinking"]
+    elif host in {"open.bigmodel.cn", "api.z.ai"}:
+        default_order = ["zhipu_thinking", "openai_reasoning", "enable_thinking"]
+        if mode in {"off", "low"}:
+            default_order = ["openai_reasoning", "zhipu_thinking", "enable_thinking"]
     key = ((base_url or "").rstrip("/"), model or "", mode)
     with _CACHE_LOCK:
         cached = _PROTOCOL_CACHE.get(key)
@@ -113,9 +129,13 @@ def strip_thinking_kwargs(kwargs: dict[str, Any]) -> None:
 
 def is_thinking_param_error(error: BaseException) -> bool:
     """Detect 400 errors caused by unsupported thinking/reasoning request parameters."""
-    msg = str(error).lower()
-    markers = ("reasoning_effort", "enable_thinking", "thinking", "reasoning", "extra_forbidden", "unknown parameter", "unrecognized request argument", "unsupported parameter", "unsupported value", "not supported", "invalid value")
-    return any(m in msg for m in markers)
+    parameter = str(getattr(error, "param", "") or "").lower()
+    if _THINKING_FIELD.search(parameter):
+        return True
+    message = str(error).lower()
+    if "不支持关闭思考" in message or "仅支持开启思考" in message:
+        return True
+    return bool(_THINKING_FIELD.search(message)) and any(marker in message for marker in _THINKING_PARAMETER_ERRORS)
 
 
 def extract_reasoning_info(message: Any = None, usage: Any = None, *, streamed_reasoning_chars: int = 0) -> dict[str, Any]:

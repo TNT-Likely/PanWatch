@@ -1,13 +1,16 @@
 """Worker-owned transactions for research audit, business output and notification claims."""
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import sqlite3
 import time
 import uuid
 from copy import deepcopy
 
 from sqlalchemy import delete, func, or_, update
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import OperationalError
 
 from src.modules.automation.suggestion_pool import save_suggestion, AGENT_EXPIRY_HOURS
 from src.modules.research.analysis_history import save_analysis
@@ -19,11 +22,32 @@ from src.platform.persistence.worker import run_db_operation
 from .models import ResearchRun, ResearchArtifact, ResearchDelivery, ResearchOutbox
 
 
+LOCK_RETRY_DELAYS = (0.1, 0.3)
+
+
 async def transaction(operation):
     def apply(db):
-        with db.begin():
-            return operation(db)
-    return await run_db_operation(engine, apply)
+        try:
+            with db.begin():
+                return operation(db), None
+        except OperationalError as exc:
+            if not isinstance(exc.orig, sqlite3.OperationalError):
+                raise
+            code = (getattr(exc.orig, "sqlite_errorcode", None) or 0) & 0xFF
+            if code not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise
+            # The transaction rolled back. A retry uses a fresh session and rechecks
+            # its lease or delivery claim. Returning the lock lets the worker drain
+            # a cancelled transaction without scheduling a retry.
+            return None, exc
+
+    for delay in (*LOCK_RETRY_DELAYS, None):
+        result, lock = await run_db_operation(engine, apply)
+        if lock is None:
+            return result
+        if delay is None:
+            raise lock
+        await asyncio.sleep(delay)
 
 
 def _owned(run_id, owner):

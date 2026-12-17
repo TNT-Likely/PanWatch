@@ -21,7 +21,7 @@ BUFFER_SIZE = 80
 FLUSH_INTERVAL = 1.0  # seconds
 CLEANUP_EVERY_FLUSHES = 10
 CLEANUP_MIN_INTERVAL_S = 300.0
-CLEANUP_BATCH_LIMIT = 2_000
+CLEANUP_BATCH_LIMIT = 500  # Bound each write transaction and its SQL bind parameters.
 INFRA_LOGGER_PREFIXES = (
     "httpx",
     "httpx2",

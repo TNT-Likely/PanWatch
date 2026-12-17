@@ -30,6 +30,8 @@ export interface ResearchReportData {
     graph?: string; completion: string; as_of: string; stock_count: number; elapsed_seconds: number | null
     prepare_seconds?: number | null; deadline_seconds?: number | null
     failover_events?: { role?: string; from?: string; reason?: string }[]
+    reason?: string
+    gates?: { id: string; label: string; verdict: string; summary: string; issues: string[] }[]
   }
 }
 
@@ -72,6 +74,28 @@ function RunOverview({ report }: { report: ResearchReportData }) {
         {report.runtime.deadline_seconds != null && ` · ${t('p4.history.researchDeadline', { value: format(report.runtime.deadline_seconds) })}`}
       </p>}
       <div className="mt-3 flex flex-wrap gap-2">{report.models.map(model => <span key={model} className="rounded-md bg-accent px-2 py-1 text-xs break-all">{model}</span>)}</div>
+      {!!report.runtime?.reason && (
+        <div className="mt-3 space-y-1 border-t border-border/50 pt-2 text-xs">
+          <p className="font-medium">{t('p4.history.researchReason')}</p>
+          <p className="break-words leading-5 text-muted-foreground">{report.runtime.reason}</p>
+        </div>
+      )}
+      {!!report.runtime?.gates?.length && (
+        <div className="mt-3 space-y-2 border-t border-border/50 pt-2 text-xs" data-testid="research-gates">
+          <p className="font-medium">{t('p4.history.gateRulings')}</p>
+          {report.runtime.gates.map(gate => (
+            <div key={gate.id} className="min-w-0 space-y-1">
+              <p className="text-muted-foreground"><span className="text-foreground">{gate.label}</span> · {t(`p4.history.verdict.${gate.verdict}`, { defaultValue: gate.verdict })}</p>
+              {gate.summary && <p className="break-words leading-5 text-muted-foreground">{gate.summary}</p>}
+              {!!gate.issues.length && (
+                <ul className="list-disc space-y-1 pl-4 leading-5 text-muted-foreground">
+                  {gate.issues.map((issue, idx) => <li key={idx} className="break-words">{issue}</li>)}
+                </ul>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       {!!report.runtime?.failover_events?.length && (
         <div className="mt-3 space-y-1 border-t border-border/50 pt-2 text-xs text-muted-foreground">
           <p className="font-medium text-foreground">{t('p4.history.failoverEvents')}</p>

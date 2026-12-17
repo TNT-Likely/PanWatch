@@ -8,10 +8,11 @@ from openai import BadRequestError, RateLimitError
 
 from src.modules.research.orchestration.context_limits import parse_context_limit
 from src.modules.research.orchestration.gateway import ResearchModelGateway
+from src.platform.ai.reasoning import candidate_protocols, clear_thinking_cache
 
 
-def error(message):
-    return BadRequestError(message, response=httpx.Response(400, request=httpx.Request('POST', 'https://fixture.test')), body=None)
+def error(message, body=None):
+    return BadRequestError(message, response=httpx.Response(400, request=httpx.Request('POST', 'https://fixture.test')), body=body)
 
 
 def context_error(inputs=15490, window=16384):
@@ -139,6 +140,46 @@ def test_auth_or_content_bad_requests_are_not_treated_as_context_fallback():
     with pytest.raises(BadRequestError):
         complete(model)
     assert calls[1].await_count == 0
+
+
+def test_provider_parameter_code_falls_back_without_guessing_token_cap_or_thinking_option():
+    incompatible = error('API 调用参数有误，请检查文档', {'error': {'code': '1210'}})
+    model, calls = gateway([incompatible], [reply()])
+    model.thinking_mode = 'off'
+    _, permits = complete(model, max_output_tokens=16000)
+    assert len(permits) == 2
+    assert calls[0].await_count == calls[1].await_count == 1
+    assert calls[0].call_args.kwargs['max_tokens'] == calls[1].call_args.kwargs['max_tokens'] == 16000
+    assert '1210' in model.failover_events[0]['reason']
+
+
+@pytest.mark.parametrize('incompatible', [
+    error('Invalid value for an unrelated request parameter.'),
+    error('stream_options is unsupported for this content', {'error': {'code': '1301'}}),
+])
+def test_unknown_or_content_400_is_not_retried_as_option_negotiation(incompatible):
+    model, calls = gateway([incompatible], [reply()])
+    model.thinking_mode = 'off'
+    model._raw_candidates()[0][0].stream_research = True
+    with pytest.raises(BadRequestError):
+        complete(model)
+    assert calls[0].await_count == 1
+    assert calls[1].await_count == 0
+
+
+def test_zhipu_always_thinking_negotiates_low_without_marking_it_off(caplog):
+    clear_thinking_cache()
+    unsupported = error("Invalid value 'none' for reasoning_effort")
+    model, calls = gateway([unsupported, reply()])
+    model.thinking_mode = 'off'
+    model._raw_candidates()[0][0].base_url = 'https://open.bigmodel.cn/api/paas/v4'
+    _, permits = complete(model, max_output_tokens=16000)
+    requests = [call.kwargs for call in calls[0].await_args_list]
+    assert len(permits) == 2
+    assert [request['reasoning_effort'] for request in requests] == ['none', 'low']
+    assert all(request['max_tokens'] == 16000 for request in requests)
+    assert 'request_mode=low' in caplog.text
+    assert 'openai_reasoning' not in candidate_protocols(model._raw_candidates()[0][0].base_url, 'fixture-0', 'off')
 
 
 def test_rate_limit_still_uses_next_candidate_and_counts_both_attempts():

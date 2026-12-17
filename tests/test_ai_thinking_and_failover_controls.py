@@ -23,6 +23,7 @@ from src.platform.ai.reasoning import (
     candidate_protocols,
     clear_thinking_cache,
     extract_reasoning_info,
+    is_thinking_param_error,
     remember_protocol,
     resolve_thinking_mode,
 )
@@ -81,6 +82,22 @@ def test_reasoning_protocol_negotiation_and_silent_ignore_detection():
     assert info["reasoning_tokens"] == 420 and info["has_reasoning_content"] is True
 
 
+def test_known_endpoints_try_documented_thinking_controls():
+    assert candidate_protocols("https://api.deepseek.com/v1", "model", "off")[0] == "openai_reasoning"
+    assert candidate_protocols("https://open.bigmodel.cn/api/paas/v4", "model", "low")[0] == "openai_reasoning"
+    assert candidate_protocols("https://open.bigmodel.cn/api/paas/v4", "model", "on")[0] == "zhipu_thinking"
+    assert candidate_protocols("https://api.siliconflow.cn/v1", "model", "off")[0] == "enable_thinking"
+    assert candidate_protocols("https://api.deepseek.com/v1", "model", "off", "enable_thinking") == ["enable_thinking", None]
+
+
+def test_localized_thinking_negotiation_requires_a_thinking_parameter_error():
+    assert is_thinking_param_error(_bad_request("该模型始终思考，不支持关闭思考"))
+    assert is_thinking_param_error(_bad_request("reasoning_effort 参数非法"))
+    assert not is_thinking_param_error(_bad_request("最大输出参数有误"))
+    assert not is_thinking_param_error(_bad_request("Invalid value for max_tokens"))
+    assert not is_thinking_param_error(_bad_request("reasoning_content is required with tool_calls"))
+
+
 def test_ai_client_proxy_mode_direct_bypasses_env_proxy(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://192.168.3.202:7890")
     monkeypatch.setenv("HTTPS_PROXY", "http://192.168.3.202:7890")
@@ -119,6 +136,8 @@ def test_ai_client_chat_negotiates_thinking_on_400_and_silent_reasoning():
     assert sent[1]["reasoning_effort"] == "none"
     assert sent[2]["reasoning_effort"] == "low"
     assert client.last_thinking_protocol == "openai_reasoning"
+    assert client.last_requested_thinking_mode == "low"
+    assert "openai_reasoning" not in candidate_protocols(client.base_url, client.model, "off")
 
 
 def test_failover_filters_vision_specialized_disabled_and_respects_priority():
@@ -203,9 +222,12 @@ def test_providers_api_and_templates_preserve_new_model_and_service_options(monk
     assert body["failover_priority"] == 10
     assert body["request_timeout_seconds"] == 180
 
-    # Test model endpoint returns latency & thinking detection
+    # Test model endpoint distinguishes applying off from low or bare fallbacks.
+    wire_modes = iter(["off", "low", "default"])
+
     async def fake_chat(self, **kwargs):
-        self.last_thinking_protocol = "enable_thinking"
+        self.last_requested_thinking_mode = next(wire_modes)
+        self.last_thinking_protocol = "enable_thinking" if self.last_requested_thinking_mode != "default" else None
         self.last_reasoning_info = {"reasoning_tokens": 0, "reasoning_chars": 0, "has_reasoning_content": False}
         return "OK"
 
@@ -214,6 +236,9 @@ def test_providers_api_and_templates_preserve_new_model_and_service_options(monk
     assert tested.status_code == 200
     tjson = tested.json()
     assert tjson["ok"] is True and tjson["thinking_effective"] is True and tjson["effective_protocol"] == "enable_thinking"
+    for _fallback in range(2):
+        tjson = client.post(f"/api/providers/models/{body['id']}/test").json()
+        assert tjson["ok"] is True and tjson["thinking_effective"] is False
 
     # Failover preview endpoint
     preview = client.get("/api/providers/failover-preview?purpose=research")
