@@ -1,4 +1,16 @@
 export const configuration = {
+  marketIntegration: {
+    open: '接入新市场',
+    title: '接入新市场',
+    description: '开发者通过源码接入市场。若能复用现有数据源和代码规则，只需添加一份 YAML 定义。',
+    define: '新增市场定义',
+    defineHint: '下载模板，填写市场 ID、名称、时区、原币和标的代码规则，并替换示例数据源参数。目录名使用小写市场 ID。',
+    verify: '验证数据与接入能力',
+    verifyHint: '运行市场定义测试，再用真实标的核对搜索、报价和日线。现有数据源不覆盖时，先补齐对应适配器。',
+    enable: '部署后启用',
+    enableHint: '部署包含市场定义的版本并重启服务，然后在本页打开新市场并保存。',
+    download: '下载 YAML 模板',
+  },
   marketPreferences: {
     title: '市场与主货币',
     description: '选择当前实例使用的市场。关闭市场后保留持仓和提醒记录。',

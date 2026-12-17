@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { marketName, publishMarketSettings } from './MarketCatalog'
+import { MarketIntegrationGuide } from './MarketIntegrationGuide'
 
 function sameSelection(left: string[], right: string[]) {
   return left.length === right.length && left.every(id => right.includes(id))
@@ -99,9 +100,12 @@ export function MarketSettingsSection() {
 
   return (
     <section id="sec-markets" className="card space-y-4 p-4 md:p-6 lg:col-span-12" aria-labelledby="market-preferences-title">
-      <div>
-        <h3 id="market-preferences-title" className="text-[13px] font-semibold">{t('marketPreferences.title')}</h3>
-        <p className="mt-1 text-xs text-muted-foreground">{t('marketPreferences.description')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 id="market-preferences-title" className="text-[13px] font-semibold">{t('marketPreferences.title')}</h3>
+          <p className="mt-1 text-xs text-muted-foreground">{t('marketPreferences.description')}</p>
+        </div>
+        <MarketIntegrationGuide />
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!settings && <div aria-live="polite">{error

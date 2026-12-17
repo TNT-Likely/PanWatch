@@ -2,6 +2,18 @@ import type { TranslationShape } from '../../resource-types'
 import { configuration as zhConfiguration } from '../zh-CN/configuration'
 
 export const configuration = {
+  marketIntegration: {
+    open: 'Add a market',
+    title: 'Add a market',
+    description: 'Developers add markets in the source code. Markets covered by existing providers and symbol rules need a single YAML definition.',
+    define: 'Create the market definition',
+    defineHint: 'Download the template, fill in the market ID, names, time zone, currency, and symbol rules, and replace the sample provider settings. Use the lowercase market ID as the directory name.',
+    verify: 'Verify the integration',
+    verifyHint: 'Run the definition tests, then check search, quotes, and daily bars with real symbols. Add a provider adapter if the existing providers do not cover the market.',
+    enable: 'Enable after deployment',
+    enableHint: 'Deploy the version with your market definition and restart the service. Turn on your market here and save the settings.',
+    download: 'Download YAML template',
+  },
   marketPreferences: {
     title: 'Markets and base currency',
     description: 'Choose the markets for this instance. Closing a market preserves its holdings and alerts.',

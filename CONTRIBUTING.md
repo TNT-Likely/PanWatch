@@ -127,6 +127,8 @@ Prefer existing scheduler, persistence, tracing, cost metering, deduplication, a
 
 ## Adding or changing a market-data source
 
+To add a market using existing data sources, follow the [market integration guide](docs/market-plugins.md).
+
 Choose the correct layer first:
 
 - Typed quote, K-line, fundamentals, flow, event, or discovery vendors belong in `packages/marketdata/`.
@@ -214,4 +216,4 @@ Read the [UI guide](frontend/UI_GUIDELINES.md) ([简体中文](frontend/UI_GUIDE
 
 ## Exchange calendar coverage
 
-Published annual closures and half-days live in `src/platform/scheduling/exchange_calendar_data.py` (currently 2026). Runtime warmup materializes only the previous 30 and upcoming 90 days without fetching historical calendars. Unpublished weekdays are unknown and cannot authorize automatic execution. Update the bundled annual data from exchange publications before the next year; preserve market-local dates, daylight-saving offsets, and half-day regression coverage. Configured Agent Cron/interval cycles remain unchanged; execution and preview share calendar gates.
+Published annual closures and half-days live in `src/platform/markets/calendars/<calendar.id>/<year>.yaml` (currently 2026). Runtime warmup materializes only the previous 30 and upcoming 90 days without fetching historical calendars. Unpublished weekdays are unknown and cannot authorize automatic execution. Update the bundled annual data from exchange publications before the next year; preserve market-local dates, daylight-saving offsets, and half-day regression coverage. Configured Agent Cron/interval cycles remain unchanged; execution and preview share calendar gates.

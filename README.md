@@ -403,6 +403,8 @@ Address: `TKBV69B2AoU67p3vDhnJUbMJtZ1DxuUF5C`
 
 Issues and pull requests are welcome. See the [contribution guide](CONTRIBUTING.md) for setup, validation, internationalization, custom agents, and market-data sources.
 
+Follow the [market integration guide](docs/market-plugins.md) to add a market from a YAML template.
+
 Community chat (Telegram): [t.me/panwatch](https://t.me/panwatch)
 
 ## License

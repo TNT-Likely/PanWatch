@@ -27,6 +27,28 @@ const settings: MarketSettings = {
 const labels = { title: '确认', confirm: '确认', cancel: '取消' }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear() })
 
+it('opens the market integration guide and restores focus on dismissal without saving settings', async () => {
+  vi.spyOn(marketsApi, 'settings').mockResolvedValue(settings)
+  const save = vi.spyOn(marketsApi, 'save')
+  const user = userEvent.setup()
+  render(<ConfirmProvider labels={labels}><MarketSettingsSection /></ConfirmProvider>)
+  await screen.findByRole('switch', { name: '港股' })
+  const trigger = screen.getByRole('button', { name: '接入新市场' })
+
+  await user.tab()
+  expect(document.activeElement).toBe(trigger)
+  await user.keyboard('{Enter}')
+  const guide = screen.getByRole('dialog', { name: '接入新市场' })
+  expect(within(guide).getByText('src/platform/markets/definitions/<id>/market.yaml')).toBeTruthy()
+  const download = within(guide).getByRole('link', { name: '下载 YAML 模板' })
+  expect(download.getAttribute('href')).toBe('/guides/market.example.yaml')
+  expect(download.getAttribute('download')).toBe('market.example.yaml')
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await waitFor(() => expect(document.activeElement).toBe(trigger))
+  expect(save).not.toHaveBeenCalled()
+})
+
 it('keeps the last market enabled and saves a replacement market with a new base currency in one request', async () => {
   vi.spyOn(marketsApi, 'settings').mockResolvedValue(settings)
   const save = vi.spyOn(marketsApi, 'save').mockResolvedValue({

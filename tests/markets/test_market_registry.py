@@ -1,7 +1,8 @@
 """Exercise shipped resources and a test market without extending provider registries."""
 
 from datetime import date, datetime, time
-from shutil import copytree
+from pathlib import Path
+from shutil import copyfile, copytree, ignore_patterns
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -19,10 +20,14 @@ from src.platform.persistence import database, models
 from src.platform.scheduling import exchange_calendar_data, trading_calendar
 
 
+EXAMPLE_MARKET = Path(__file__).resolve().parents[2] / "frontend/public/guides/market.example.yaml"
+
+
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     directory = tmp_path / "definitions"
-    copytree(registry._DEFINITIONS_ROOT, directory)
+    # Developers can install a copy of the example while following the guide.
+    copytree(registry._DEFINITIONS_ROOT, directory, ignore=ignore_patterns("zz"))
     monkeypatch.setattr(registry, "_DEFINITIONS_ROOT", directory)
     monkeypatch.setattr(stock_list, "CACHE_FILE", tmp_path / "catalog.json")
     registry.get_registry.cache_clear()
@@ -35,22 +40,14 @@ def workspace(tmp_path, monkeypatch):
 
 
 def _plugin(directory, **update):
-    definition = {
-        "schema": 1, "id": "ZZ", "names": {"zh-CN": "测试市场", "en-US": "Fixture Market"},
-        "timezone": "Asia/Tokyo", "currency": "JPY", "asset_types": ["stock", "etf"],
-        "symbol": {"normalizer": "digits", "width": 5, "prefixes": ["ZZ"], "suffixes": [".ZZ"]},
-        "sources": {
-            "catalog": [{"provider": "eastmoney", "options": {"fs": "m:999", "search_classes": ["ZZStock"]}}],
-            "quote": [{"provider": "tencent", "options": {"prefix": "zz", "layout": "hk_equity"}}],
-            "kline": [{"provider": "tencent", "options": {"prefix": "zz"}}],
-        },
-        "samples": [{"input": "700.ZZ", "symbol": "00700", "asset_type": "stock"},
-                    {"input": "02800", "symbol": "02800", "asset_type": "etf"}],
-    }
-    definition.update(update)
     path = directory / "zz" / "market.yaml"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(yaml.safe_dump(definition, allow_unicode=True))
+    if update:
+        definition = registry.load_yaml(EXAMPLE_MARKET)
+        definition.update(update)
+        path.write_text(yaml.safe_dump(definition, allow_unicode=True), encoding="utf-8")
+    else:
+        copyfile(EXAMPLE_MARKET, path)
     registry.get_registry.cache_clear()
     return path
 
@@ -75,7 +72,7 @@ def test_builtins_declare_samples_and_namespace():
 def test_isolates_duplicate_mappings_conflicting_aliases_and_protocol_errors(workspace):
     initial = {item.id for item in registry.installed_markets()}
     path = _plugin(workspace)
-    path.write_text(path.read_text() + "id: XX\n")
+    path.write_text(path.read_text(encoding="utf-8") + "id: XX\n", encoding="utf-8")
     assert registry.get_market("ZZ") is None
     assert "duplicate key" in registry.get_registry().errors["zz"]
 
