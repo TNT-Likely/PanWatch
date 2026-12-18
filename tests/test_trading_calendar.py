@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -68,6 +68,15 @@ def test_new_year_recognizes_closed_day_and_first_session(market):
     assert not tc.is_trading_day(market, date(2027, 1, 1))
     first_session = datetime(2027, 1, 4, 10, tzinfo=ZoneInfo(MARKETS[market].timezone))
     assert tc.market_eligible(market, first_session, phase="trading")
+
+
+@pytest.mark.parametrize("market", ["CN", "HK", "US"])
+def test_bundled_calendars_reach_the_next_quarter(market):
+    """内置日历须提前一个季度覆盖到位,避免再次出现整年缺失。"""
+    horizon = date.today() + timedelta(days=90)
+    while horizon.weekday() >= 5:  # Weekends are known closed without a calendar.
+        horizon += timedelta(days=1)
+    assert tc.calendar_known(market, horizon), f"{market} 日历未覆盖 {horizon},请补充该年度文件"
 
 
 def test_2027_holidays_and_special_closes_are_market_specific():

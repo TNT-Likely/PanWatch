@@ -20,4 +20,4 @@ early_closes:
 non_settlement_days:
 - '2027-10-11'
 - '2027-11-11'
-settlement_source: https://www.dtcc.com/-/media/Files/Downloads/Institutional-Trade-Processing/TradeSuite-ID/Holiday-Processing-B1P3.pdf
+settlement_source: https://files.dtcc.com/download/assets/Holiday-Processing-B1P3.pdf/1d95076e8f8711f18ff132b7a3250aba
