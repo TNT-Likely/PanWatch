@@ -291,31 +291,19 @@ def test_inflight_report_only_commits_for_unchanged_target_markets(host, monkeyp
             context.notifier.notify_with_result.assert_not_awaited()
 
 
-@pytest.mark.parametrize("when", ["before_claim", "after_claim"])
-def test_pending_research_notification_does_not_send_after_close_and_reopen(host, monkeypatch, when):
+def test_pending_research_notification_is_not_sent_after_close_and_reopen(host, monkeypatch):
     engine, _ = host
     agent = DailyReportAgent()
     configure(engine, agent.name)
     monkeypatch.setattr(agent, "collect", collected)
-    deliver, claim = service.deliver, repository.claim
+    deliver = service.deliver
 
-    def close_and_reopen():
+    async def close_and_reopen_before_delivery(*args):
         _change_markets(engine, ["HK", "US"])
         _change_markets(engine, ["CN", "HK", "US"])
+        await deliver(*args)
 
-    if when == "before_claim":
-        async def before_claim(*args):
-            close_and_reopen()
-            await deliver(*args)
-        monkeypatch.setattr(service, "deliver", before_claim)
-    else:
-        async def after_claim(*args):
-            claimed = await claim(*args)
-            assert claimed
-            close_and_reopen()
-            return claimed
-        monkeypatch.setattr(repository, "claim", after_claim)
-
+    monkeypatch.setattr(service, "deliver", close_and_reopen_before_delivery)
     context = make_context()
     context.suppress_notify = False
     result = asyncio.run(agent.run(context))
@@ -324,6 +312,76 @@ def test_pending_research_notification_does_not_send_after_close_and_reopen(host
     with Session(engine) as db:
         assert db.scalars(select(ResearchDelivery)).one().status == "committed"
         notice = db.scalars(select(ResearchOutbox)).one()
+        assert (notice.status, notice.error) == ("suppressed", "market_scope_changed")
+
+
+def test_run_spanning_a_closed_market_is_skipped_as_a_whole(host, monkeypatch):
+    engine, _ = host
+    agent = DailyReportAgent()
+    configure(engine, agent.name)
+    monkeypatch.setattr(agent, "collect", collected)
+    run_groups = service.run_groups
+
+    async def close_hong_kong_before_commit(*args, **kwargs):
+        result = await run_groups(*args, **kwargs)
+        _change_markets(engine, ["CN", "US"])
+        return result
+
+    monkeypatch.setattr(service, "run_groups", close_hong_kong_before_commit)
+    context = make_context(keys=((MarketCode.CN, "600519"), (MarketCode.HK, "00700")))
+    context.suppress_notify = False
+    result = asyncio.run(agent.run(context))
+    assert result.raw_data["research_reason"] == "market_scope_changed"
+    context.notifier.notify_with_result.assert_not_awaited()
+    with Session(engine) as db:
+        for model in (AnalysisHistory, StockSuggestion, ResearchDelivery, ResearchOutbox):
+            assert db.scalars(select(model)).first() is None
+
+
+def test_interrupted_scheduled_run_resumes_only_in_an_unchanged_scope(host):
+    engine, _ = host
+    with Session(engine) as db, db.begin():
+        # A worker stopped while its lease was held; a later schedule takes the run over.
+        db.add(ResearchRun(id="interrupted", trace_id="sch-daily", agent_name="daily_report", scope_hash="shared",
+                           engine="langgraph", as_of=FIXTURE_AS_OF.isoformat(), status="running", lease_owner="gone",
+                           lease_until=0, payload={"signature": "signature", "groups": {}, "market_revisions": {"CN": ""}}))
+
+    async def start():
+        return await repository.start("fresh", "sch-daily", "daily_report", "shared", "langgraph",
+                                      markets={"CN"}, owner="worker", signature="signature", lease_seconds=60)
+
+    resumed = asyncio.run(start())
+    assert resumed["run_id"] == "interrupted" and resumed["checkpoint"]["groups"] == {}
+    _change_markets(engine, ["HK", "US"])
+    _change_markets(engine, ["CN", "HK", "US"])
+    # The stored checkpoint predates the switch and is neither resumed nor trusted.
+    assert asyncio.run(start()) is None
+    with Session(engine) as db:
+        closed = dict(read_scope(db).closed_revisions)
+        assert db.get(ResearchRun, "fresh").payload["market_revisions"] == {"CN": closed["CN"]}
+
+
+def test_delivery_queued_before_market_revisions_needs_an_untouched_market(host):
+    engine, _ = host
+
+    def queue(run_id):
+        # Rows written before market revisions existed record their targets only in the report.
+        with Session(engine) as db, db.begin():
+            db.add(ResearchRun(id=run_id, trace_id=run_id, agent_name="daily_report", scope_hash=run_id,
+                               engine="langgraph", as_of=FIXTURE_AS_OF.isoformat(), status="completed",
+                               payload={"status": "ready", "completion": "complete"}))
+            db.add(ResearchDelivery(run_id=run_id, payload_hash="digest", status="committed", payload={
+                "title": "Report", "content": "Content", "raw_data": {"scope": ["CN:600519"], "notified": False}}))
+            db.add(ResearchOutbox(run_id=run_id, channel_key="qa", policy_scope=run_id, ttl_minutes=30, status="pending"))
+
+    queue("before-upgrade")
+    assert asyncio.run(repository.claim("before-upgrade", "qa")) is True
+    _change_markets(engine, ["HK", "US"])
+    _change_markets(engine, ["CN", "HK", "US"])
+    queue("after-switch")
+    assert asyncio.run(repository.claim("after-switch", "qa")) is False
+    with Session(engine) as db:
+        notice = db.get(ResearchOutbox, ("after-switch", "qa"))
         assert (notice.status, notice.error) == ("suppressed", "market_scope_changed")
 
 

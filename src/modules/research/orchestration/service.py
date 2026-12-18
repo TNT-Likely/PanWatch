@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from pan_investment_research import ResearchInput, ResearchPolicy, ResearchResult
 from pan_investment_research.budget import Budget
 
-from src.modules.automation.base import AnalysisResult
+from src.modules.automation.base import AnalysisResult, market_scope_skipped
 from src.modules.research.signals.actions import normalize_suggestion
 from src.platform.observability.log_context import get_log_context
 from src.platform.persistence.json_safe import to_jsonable
@@ -45,21 +45,14 @@ def scope_policy(policy, config, targets):
 async def deliver(run_id, result, targets):
     result.raw_data.setdefault("notified", False)
     for key, notifier in targets:
-        if await repository.claim(run_id, key) and await repository.can_send(run_id, key):
+        # The claim checks the market scope in the same transaction that marks the row as sending.
+        if await repository.claim(run_id, key):
             try:
                 outcome = await asyncio.wait_for(notifier.notify_with_result(result.title, result.content), 10)
             except Exception:
                 outcome = {"success": False, "error": "Notification acknowledgement unknown"}
             await repository.sent(run_id, key, outcome)
             result.raw_data["notified"] |= bool(outcome.get("success"))
-
-
-def _market_scope_skipped(agent, context):
-    message = ("Market settings changed. Research was skipped." if context.report_language == "en-US"
-               else "市场设置已变更，已跳过本次研究。")
-    return AnalysisResult(agent.name, agent.display_name, message, raw_data={
-        "skipped": True, "completion": "skipped", "research_reason": "market_scope_changed", "notified": False,
-    })
 
 
 async def execute(agent, context, config):
@@ -87,7 +80,7 @@ async def execute(agent, context, config):
                                    markets={stock.market.value for stock in context.watchlist}, owner=owner,
                                    signature=signature, lease_seconds=lease_seconds) or {}
     if prior.get("market_scope_changed"):
-        return _market_scope_skipped(agent, context)
+        return market_scope_skipped(agent, context.report_language, kind="research")
     run_id = prior.get("run_id", run_id)
     targets = context.notifier.delivery_targets() if hasattr(context.notifier, "delivery_targets") else [("configured", context.notifier)]
     can_notify = not getattr(context, "suppress_notify", False) and not (
@@ -169,7 +162,7 @@ async def execute(agent, context, config):
         status = await repository.commit(run_id, agent, prepared, research, result, snapshots,
                                         [key for key, _ in targets], notify, ttl, owner=owner)
         if status == "market_scope_changed":
-            return _market_scope_skipped(agent, context)
+            return market_scope_skipped(agent, context.report_language, kind="research")
         if status != "stale" and research.completion in {"complete", "skipped"}:
             from .signals import acknowledge
             try:

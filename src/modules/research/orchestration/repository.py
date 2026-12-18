@@ -231,14 +231,6 @@ async def claim(run_id, channel):
     return await transaction(apply)
 
 
-async def can_send(run_id, channel):
-    def apply(db):
-        db.execute(text("BEGIN IMMEDIATE"))
-        row = db.get(ResearchOutbox, (run_id, channel))
-        return bool(row and row.status == "sending" and not _suppress_changed_scope(db, row))
-    return await transaction(apply)
-
-
 async def sent(run_id, channel, outcome):
     def apply(db):
         row = db.get(ResearchOutbox, (run_id, channel))

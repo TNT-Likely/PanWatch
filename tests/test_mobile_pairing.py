@@ -396,7 +396,7 @@ def test_legacy_portfolio_cash_fields_remain_numeric_when_fx_is_missing(instance
         stock = Stock(symbol="600519", market="CN", name="Synthetic")
         db.add_all([local, foreign, stock])
         db.flush()
-        foreign_id = foreign.id
+        local_id, foreign_id = local.id, foreign.id
         db.add(Position(account_id=foreign_id, stock_id=stock.id, quantity=2, cost_price=10))
 
     overview = client.get(f"{MOBILE}/portfolio/overview", headers=device)
@@ -423,6 +423,13 @@ def test_legacy_portfolio_cash_fields_remain_numeric_when_fx_is_missing(instance
     assert foreign_series["fixed_cash"] == 0
     assert foreign_series["cash_coverage"] == "unavailable"
     assert foreign_series["points"] == series["points"]
+
+    # Without the CNY account, no cash can be valued at all; the subtotal stays numeric.
+    with sessions.begin() as db:
+        db.get(Account, local_id).enabled = False
+    uncovered = client.get(f"{MOBILE}/portfolio/overview", headers=device).json()["data"]
+    assert (uncovered["available_funds_cny"], uncovered["cash_coverage"]) == (0, "unavailable")
+    assert (uncovered["total_assets"], uncovered["valuation"]) == (20, "partial")
 
 
 def test_watchlist_cards_scope_alert_counts_and_observations_to_each_market(instance, monkeypatch):

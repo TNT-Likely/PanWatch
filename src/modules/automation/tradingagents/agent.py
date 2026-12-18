@@ -16,7 +16,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.modules.automation.base import AgentContext, AnalysisResult, BaseAgent
+from src.modules.automation.base import AgentContext, AnalysisResult, BaseAgent, market_scope_skipped
 from src.modules.automation.tradingagents.observability import (
     get_today_cache_key,
 )
@@ -38,6 +38,7 @@ from src.modules.automation.tradingagents.toolkit_adapter import (
     patch_route_to_vendor,
 )
 from src.modules.research.analysis_history import get_analysis, save_analysis
+from src.platform.markets.scope import active_scope
 
 logger = logging.getLogger(__name__)
 
@@ -271,6 +272,10 @@ class TradingAgentsAgent(BaseAgent):
         narrow_context.config = narrow_config
         return await self.run(narrow_context)
 
+    async def should_notify(self, result: AnalysisResult) -> bool:
+        # A run discarded because its market was switched off has nothing to deliver.
+        return not result.raw_data.get("skipped")
+
     # ---- 重写 analyze:走 TradingAgents 多 Agent 流 ----
 
     async def analyze(self, context: AgentContext, data: dict) -> AnalysisResult:
@@ -290,6 +295,8 @@ class TradingAgentsAgent(BaseAgent):
                 )
                 cached.raw_data["from_cache"] = True
                 return cached
+
+        market_revisions = active_scope().revisions_for({stock.market.value})
 
         # 2) 构造 TradingAgents config (支持 deep / quick 双模型)
         from src.platform.persistence.database import DB_PATH
@@ -385,6 +392,12 @@ class TradingAgentsAgent(BaseAgent):
             output_language=output_language,
         )
         result.raw_data["asset_type"] = stock.asset_type
+
+        # The analysis takes minutes. Keep it only while the market is in the state it started under.
+        if market_revisions is None or active_scope().revisions_for(market_revisions) != market_revisions:
+            logger.info(f"[TA] 市场设置在分析期间已变更,丢弃本次结果 (symbol={stock.symbol})")
+            return market_scope_skipped(self, context.report_language, kind="analysis")
+        result.raw_data["market_revisions"] = market_revisions
 
         # 存分析时实时价 → 历史决策表"分析价"立即显示(不必等当日 K线收盘回填)
         _quote = data.get("quote") or {}
@@ -509,6 +522,10 @@ class TradingAgentsAgent(BaseAgent):
         if not history or not history.raw_data:
             return None
         if history.raw_data.get("asset_type", "stock") != stock.asset_type:
+            return None
+        market = stock.market.value
+        # A result saved before the market was switched off and on again predates the current scope.
+        if active_scope().revisions_for({market}) != history.raw_data.get("market_revisions", {market: ""}):
             return None
         return AnalysisResult(
             agent_name=self.name,
