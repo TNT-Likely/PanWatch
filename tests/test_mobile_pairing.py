@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from src.bootstrap.application import app
 from src.modules.administration.api import auth, settings
 from src.modules.market import alert_delivery, data_collector, price_alert_engine
-from src.modules.mobile import api as mobile, push, watchlist_overview
+from src.modules.mobile import api as mobile, portfolio_history, push, watchlist_overview
 from src.modules.portfolio.api import accounts
 from src.platform.marketdata import marketdata_client
 from src.platform.persistence.database import Base, get_db
@@ -370,6 +370,59 @@ def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positi
     assert [(row["currency"], row["market_value"], row["market_value_cny"]) for row in combined["holdings"]] == [
         ("CNY", 30, 30), ("USD", 5, 35),
     ]
+
+
+def test_legacy_portfolio_cash_fields_remain_numeric_when_fx_is_missing(instance, monkeypatch, portfolio_fx):
+    from marketdata.types import Bar
+
+    client, sessions = instance
+    owner = _owner(sessions)
+    qr = _start(client, owner)
+    root = f"{MOBILE}/pairings/{qr['pairing_id']}"
+    _approve(client, owner, root, qr)
+    device = _bearer(_exchange(client, root).json()["data"]["access_token"])
+    rates, _ = portfolio_fx
+    rates.pop("fx_shkdcny")
+    monkeypatch.setattr(accounts, "md_quote_rows", lambda symbols, market: [
+        {"symbol": symbol, "current_price": 10} for symbol in symbols
+    ])
+    monkeypatch.setattr(portfolio_history, "get_market_data", lambda: SimpleNamespace(
+        klines_with_vendor=lambda *_args, **_kwargs: ([Bar("2026-12-17", 10, 10, 10, 10)], "test"),
+    ))
+
+    with sessions.begin() as db:
+        local = Account(name="CNY cash", available_funds=125, cash_currency="CNY")
+        foreign = Account(name="HKD cash", available_funds=100, cash_currency="HKD")
+        stock = Stock(symbol="600519", market="CN", name="Synthetic")
+        db.add_all([local, foreign, stock])
+        db.flush()
+        foreign_id = foreign.id
+        db.add(Position(account_id=foreign_id, stock_id=stock.id, quantity=2, cost_price=10))
+
+    overview = client.get(f"{MOBILE}/portfolio/overview", headers=device)
+    assert overview.status_code == 200
+    summary = overview.json()["data"]
+    assert summary["currency"] == "CNY"
+    assert summary["available_funds_cny"] == 125
+    assert summary["cash_coverage"] == "partial"
+    assert summary["total_assets"] == 145
+    assert summary["valuation"] == "partial"
+
+    history_path = f"{MOBILE}/portfolio/metrics/history"
+    history = client.get(history_path, headers=device)
+    assert history.status_code == 200
+    series = history.json()["data"]
+    assert series["fixed_cash"] == 125
+    assert series["cash_coverage"] == "partial"
+    assert series["points"] == [
+        {"date": "2026-12-17", "assets": None, "covered_positions": 1},
+    ]
+    only_foreign = client.get(history_path, headers=device, params={"account_id": foreign_id})
+    assert only_foreign.status_code == 200
+    foreign_series = only_foreign.json()["data"]
+    assert foreign_series["fixed_cash"] == 0
+    assert foreign_series["cash_coverage"] == "unavailable"
+    assert foreign_series["points"] == series["points"]
 
 
 def test_watchlist_cards_scope_alert_counts_and_observations_to_each_market(instance, monkeypatch):

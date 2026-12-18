@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, FiniteFloat
 
+from src.modules.mobile.portfolio_metrics import Coverage
 from src.platform.marketdata.marketdata_client import get_market_data
 
 
@@ -20,16 +21,17 @@ class LookbackPoint(BaseModel):
 class PortfolioLookback(BaseModel):
     basis: Literal["current_holdings_fixed_fx"] = "current_holdings_fixed_fx"
     currency: Literal["CNY"] = "CNY"
-    fixed_cash: FiniteFloat | None
+    fixed_cash: FiniteFloat
+    cash_coverage: Coverage
     position_count: int
     sources: list[str]
     points: list[LookbackPoint]
 
 
 def build_portfolio_lookback(summary: dict) -> PortfolioLookback:
-    cash = summary["total"]["available_funds"]
-    if summary["total"].get("coverage", {}).get("cash", "complete") != "complete":
-        cash = None
+    total = summary["total"]
+    cash = total["available_funds"]
+    cash_coverage = total.get("coverage", {}).get("cash", "complete")
     quantities = defaultdict(float)
     count = defaultdict(int)
     position_count = 0
@@ -45,7 +47,9 @@ def build_portfolio_lookback(summary: dict) -> PortfolioLookback:
                 quantities[key] += position["quantity"] * rate
                 count[key] += 1
     if not quantities:
-        return PortfolioLookback(fixed_cash=cash, position_count=position_count, sources=[], points=[])
+        return PortfolioLookback(
+            fixed_cash=cash, cash_coverage=cash_coverage, position_count=position_count, sources=[], points=[],
+        )
 
     client = get_market_data()
 
@@ -75,11 +79,12 @@ def build_portfolio_lookback(summary: dict) -> PortfolioLookback:
                 seen[day] += count[key]
     points = [
         LookbackPoint(
-            date=day, assets=round(values[day] + cash, 2) if cash is not None and seen[day] == position_count else None,
+            date=day,
+            assets=round(values[day] + cash, 2) if cash_coverage == "complete" and seen[day] == position_count else None,
             covered_positions=seen[day],
         )
         for day in sorted(values)[-35:]
     ]
     return PortfolioLookback(
-        fixed_cash=cash, position_count=position_count, sources=sorted(sources), points=points,
+        fixed_cash=cash, cash_coverage=cash_coverage, position_count=position_count, sources=sorted(sources), points=points,
     )
