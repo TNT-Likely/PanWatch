@@ -1,0 +1,23 @@
+source: https://www.nyse.com/trade/hours-calendars
+holidays:
+- '2027-01-01'
+- '2027-01-18'
+- '2027-02-15'
+- '2027-03-26'
+- '2027-05-31'
+- '2027-06-18'
+- '2027-07-05'
+- '2027-09-06'
+- '2027-11-25'
+- '2027-12-24'
+early_closes:
+  '2027-11-26': '13:00'
+# DTCC's TradeSuite processing rules bar settlement on these bank holidays.
+# Good Friday is already covered as an exchange closure above.
+# DTCC's anticipated 2027 operating schedule lists both dates with possible restrictions.
+# https://files.dtcc.com/download/assets/a9854/78ba7964dc7e11f1aaaf3a4dd749b5ad
+# Observance dates: https://www.frbservices.org/about/holiday-schedules
+non_settlement_days:
+- '2027-10-11'
+- '2027-11-11'
+settlement_source: https://www.dtcc.com/-/media/Files/Downloads/Institutional-Trade-Processing/TradeSuite-ID/Holiday-Processing-B1P3.pdf

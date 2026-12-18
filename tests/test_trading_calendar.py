@@ -57,8 +57,26 @@ def test_日历缺失时使用内置年度日历():
 
 def test_未公布年度不能授权自动执行(loaded_calendar):
     """未覆盖的工作日明确为未知,不会猜测开市。"""
-    assert tc.is_trading_day(MarketCode.CN, date(2027, 3, 1)) is False
-    assert tc.calendar_known("CN", date(2027, 3, 1)) is False  # 2027-03-01 是周一
+    uncovered = date(2030, 3, 1)  # Friday, beyond the bundled calendars.
+    assert tc.is_trading_day(MarketCode.CN, uncovered) is False
+    assert tc.calendar_known("CN", uncovered) is False
+
+
+@pytest.mark.parametrize("market", ["CN", "HK", "US"])
+def test_new_year_recognizes_closed_day_and_first_session(market):
+    assert tc.calendar_known(market, date(2027, 1, 1))
+    assert not tc.is_trading_day(market, date(2027, 1, 1))
+    first_session = datetime(2027, 1, 4, 10, tzinfo=ZoneInfo(MARKETS[market].timezone))
+    assert tc.market_eligible(market, first_session, phase="trading")
+
+
+def test_2027_holidays_and_special_closes_are_market_specific():
+    assert not tc.is_trading_day("CN", date(2027, 2, 5))
+    assert not tc.is_trading_day("CN", date(2027, 5, 8))  # Holiday makeup workday.
+    assert tc.trading_sessions("HK", date(2027, 2, 5))[-1].end.hour == 12
+    assert tc.trading_sessions("US", date(2027, 11, 26))[-1].end.hour == 13
+    assert not tc.is_trading_day("US", date(2027, 12, 24))
+    assert tc.trading_sessions("US", date(2027, 12, 31))[-1].end.hour == 16
 
 
 def test_各市场使用独立休市日历(loaded_calendar):

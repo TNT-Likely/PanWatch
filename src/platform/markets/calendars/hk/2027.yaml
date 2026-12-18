@@ -1,0 +1,22 @@
+source: https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2026/ce_SEHK_CT_077_2026.pdf
+holidays:
+- '2027-01-01'
+- '2027-02-08'
+- '2027-02-09'
+- '2027-03-26'
+- '2027-03-29'
+- '2027-04-05'
+- '2027-05-13'
+- '2027-06-09'
+- '2027-07-01'
+- '2027-09-16'
+- '2027-10-01'
+- '2027-10-08'
+- '2027-12-27'
+early_closes:
+  '2027-02-05': '12:00'
+  '2027-12-24': '12:00'
+  '2027-12-31': '12:00'
+# Regular securities settlement is available on half-days from January 29.
+non_settlement_days: []
+settlement_source: https://www.hkex.com.hk/News/Market-Communications/2026/261127news?sc_lang=en

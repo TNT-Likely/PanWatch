@@ -1,0 +1,37 @@
+# The annual public holiday arrangements are applied to the Monday–Friday
+# trading schedule in the SSE and SZSE Trading Rules (2026 revisions).
+# Apply any additional closures separately when the exchanges publish them.
+# SSE: https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml
+# SZSE: https://docs.static.szse.cn/www/lawrules/rule/trade/current/W020260424690713155663.pdf
+source: https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm
+holidays:
+- '2027-01-01'
+- '2027-01-02'
+- '2027-01-03'
+- '2027-02-05'
+- '2027-02-06'
+- '2027-02-07'
+- '2027-02-08'
+- '2027-02-09'
+- '2027-02-10'
+- '2027-02-11'
+- '2027-02-12'
+- '2027-02-13'
+- '2027-04-03'
+- '2027-04-04'
+- '2027-04-05'
+- '2027-05-01'
+- '2027-05-02'
+- '2027-05-03'
+- '2027-05-04'
+- '2027-05-05'
+- '2027-06-09'
+- '2027-09-15'
+- '2027-10-01'
+- '2027-10-02'
+- '2027-10-03'
+- '2027-10-04'
+- '2027-10-05'
+- '2027-10-06'
+- '2027-10-07'
+early_closes: {}
