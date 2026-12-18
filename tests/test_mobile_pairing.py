@@ -820,6 +820,35 @@ def test_mobile_rule_management_keeps_complex_rules_and_reports_scan_health(inst
     assert len(client.get(f"{MOBILE}/events?rule_id={complex_id}", headers=writer).json()["data"]) == 1
 
 
+def test_alert_price_of_a_switched_off_market_stays_read_only(instance):
+    from src.modules.market.api.markets import SettingsUpdate, put_market_settings
+    from src.platform.markets.scope import read_scope
+
+    client, sessions = instance
+    _, grant = _renewable_grant(client, sessions, manage_alerts=True)
+    writer = _bearer(grant["access_token"])
+    route = f"{MOBILE}/alerts"
+    with sessions.begin() as db:
+        rule = PriceAlertRule(stock=Stock(symbol="RULE", name="Rule fixture", market="US"), name="Once price", condition_group={
+            "op": "and", "items": [{"type": "price", "op": "<", "value": 100}],
+        }, repeat_mode="once", enabled=True)
+        db.add(rule)
+        db.flush()
+        rule_id = rule.id
+    patch = {"price": 95, "previous_price": 100, "comparison": "<"}
+    assert client.put(f"{route}/{rule_id}/price", headers=writer, json=patch).status_code == 200
+
+    with sessions() as db:
+        current = read_scope(db)
+        put_market_settings(SettingsUpdate(revision=current.revision, catalog_version=current.catalog_version,
+                                          enabled_ids=["CN", "HK"], base_currency=current.base_currency), db)
+    closed = client.put(f"{route}/{rule_id}/price", headers=writer,
+                        json={"price": 90, "previous_price": 95, "comparison": "<"})
+    assert (closed.status_code, closed.json()["error_code"]) == (409, "market_disabled")
+    with sessions() as db:
+        assert db.get(PriceAlertRule, rule_id).condition_group["items"][0]["value"] == 95
+
+
 def test_inbox_marks_observed_events_for_one_device_and_preserves_deleted_summary(instance):
     from src.modules.notifications.service import NotificationService
     from src.modules.notifications.sources import price_hit
