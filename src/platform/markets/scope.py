@@ -1,6 +1,7 @@
 """Instance preferences and the effective scope of a market operation."""
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 from uuid import uuid4
@@ -35,14 +36,24 @@ class MarketScope:
     revision: str
     catalog_version: str
     state: str
+    closed_revisions: tuple[tuple[str, str], ...] = ()
 
     def contains(self, market: str) -> bool:
         return market.upper() in self.enabled_ids
 
+    def revisions_for(self, markets: Iterable[str]) -> dict[str, str] | None:
+        """Capture revisions for these markets so a close followed by an open is detectable."""
+        requested = set(markets)
+        if requested.difference(self.enabled_ids):
+            return None
+        revisions = dict(self.closed_revisions)
+        return {market: revisions.get(market, "") for market in sorted(requested)}
 
-def _encode(selected: tuple[str, ...], base_currency: str, revision: str) -> str:
+
+def _encode(selected: tuple[str, ...], base_currency: str, revision: str, closed_revisions=None) -> str:
     return json.dumps(
-        {"schema": 1, "revision": revision, "selected": selected, "base_currency": base_currency},
+        {"schema": 1, "revision": revision, "selected": selected, "base_currency": base_currency,
+         "closed_revisions": closed_revisions or {}},
         separators=(",", ":"),
     )
 
@@ -55,12 +66,13 @@ def _defaults() -> tuple[str, ...]:
     return tuple(market.id for market in installed_markets() if market.default_enabled)
 
 
-def _decode(value: str | None) -> tuple[tuple[str, ...], str, str, bool]:
+def _decode(value: str | None) -> tuple[tuple[str, ...], str, str, dict[str, str], bool]:
     if value is None:
-        return _defaults(), "CNY", "uninitialized", False
+        return _defaults(), "CNY", "uninitialized", {}, False
     try:
         payload = json.loads(value)
         selected, currency, revision = (payload[key] for key in ("selected", "base_currency", "revision"))
+        closed_revisions = payload.get("closed_revisions", {})
         if (
             payload.get("schema") == 1
             and isinstance(selected, list)
@@ -70,21 +82,24 @@ def _decode(value: str | None) -> tuple[tuple[str, ...], str, str, bool]:
             and len(set(selected)) == len(selected)
             and currency in BASE_CURRENCIES
             and isinstance(revision, str) and revision
+            and isinstance(closed_revisions, dict)
+            and all(isinstance(token, str) and token for token in closed_revisions.values())
         ):
-            return tuple(selected), currency, revision, False
+            return tuple(selected), currency, revision, closed_revisions, False
     except (TypeError, ValueError, KeyError):
         pass
-    return (), "CNY", sha256(value.encode()).hexdigest(), True
+    return (), "CNY", sha256(value.encode()).hexdigest(), {}, True
 
 
 def _scope(value: str | None) -> MarketScope:
     installed = tuple(item.id for item in installed_markets())
-    selected, currency, revision, corrupt = _decode(value)
+    selected, currency, revision, closed_revisions, corrupt = _decode(value)
     enabled = tuple(item for item in installed if item in selected)
     return MarketScope(
         installed, enabled, tuple(item for item in installed if item not in selected),
         tuple(item for item in selected if item not in installed),
         currency, revision, get_registry().version, "ready" if enabled and not corrupt else "repair_required",
+        tuple(closed_revisions.items()),
     )
 
 
@@ -162,7 +177,10 @@ def store_preferences(
     if previous.enabled_ids == selected and previous.base_currency == base_currency:
         return previous, ()
     closed = tuple(code for code in previous.enabled_ids if code not in selected)
-    next_value = _encode(selected + previous.unavailable_ids, base_currency, uuid4().hex)
+    next_revision = uuid4().hex
+    closed_revisions = dict(previous.closed_revisions)
+    closed_revisions.update(dict.fromkeys(closed, next_revision))
+    next_value = _encode(selected + previous.unavailable_ids, base_currency, next_revision, closed_revisions)
     if raw is None:
         changed = db.execute(insert(AppSettings).values(
             key=PREFERENCES_KEY, value=next_value, description="Market preferences",
