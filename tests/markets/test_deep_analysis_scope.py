@@ -45,8 +45,10 @@ def instance(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "SessionLocal", factory)
     monkeypatch.setattr(agent_module, "active_scope", scope)
     monkeypatch.setattr(agent_base, "check_and_mark_notify", lambda **kwargs: True)
+    # The upstream library is not needed here. Importing it before a later test first loads
+    # WeasyPrint crashes that load on a host without Pango, so keep it out of the process.
+    monkeypatch.setattr(TradingAgentsAgent, "_check_availability", lambda self: (True, ""))
     agent = TradingAgentsAgent()
-    agent._available = True
 
     async def collect(context):
         return {"stock": context.config.watchlist[0], "quote": {"current_price": 100}}
