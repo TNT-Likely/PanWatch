@@ -131,7 +131,13 @@ def list_accounts(db: Session = Depends(get_db), amounts: Literal["cny", "native
 def _cash_for_api(account, fx):
     raw = decimal_amount(account.available_funds or 0)
     rate = fx.rate(account.cash_currency)
-    converted = 0 if raw == 0 else amount(raw * rate) if raw is not None and rate is not None else None
+    if raw == 0:
+        converted = 0
+    elif account.cash_currency == fx.target:
+        # Released clients read this view and write it back: CNY cash is reported as stored.
+        converted = float(raw)
+    else:
+        converted = amount(raw * rate) if raw is not None and rate is not None else None
     return {"id": account.id, "name": account.name, "enabled": account.enabled, "cash_currency": "CNY",
             "available_funds": converted}
 
@@ -230,7 +236,12 @@ def list_positions(
 ):
     """获取持仓列表，可按账户或股票筛选"""
     scope = read_scope(db)
-    query = position_query(db, account_id).filter(Stock.market.in_(scope.enabled_ids))
+    # This list keeps the positions of disabled accounts, as it always has; the portfolio views
+    # leave those out. Positions of switched-off markets are listed by the archive endpoints.
+    query = db.query(Position, Stock).join(Stock, Position.stock_id == Stock.id).filter(
+        Stock.market.in_(scope.enabled_ids))
+    if account_id is not None:
+        query = query.filter(Position.account_id == account_id)
     if stock_id:
         query = query.filter(Position.stock_id == stock_id)
 

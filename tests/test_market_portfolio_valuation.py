@@ -216,3 +216,53 @@ def test_retained_holdings_require_login_and_return_read_only_dto(portfolio, mon
     assert rejected.status_code == 409 and rejected.json()["error_code"] == "market_disabled"
     active = client.get("/api/portfolio/summary?valuation=base", headers=headers)
     assert active.status_code == 200 and active.json()["data"]["total"]["assets"]["value"] == 733.33
+
+
+def _signed_client(db, monkeypatch):
+    from src.bootstrap.application import app
+    from src.modules.administration.api.auth import hash_password, set_password_hash, set_stored_username
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    client = TestClient(app)
+    set_stored_username(db, "Portfolio-fixture")
+    set_password_hash(db, hash_password("Portfolio-fixture-password-123"))
+    login = client.post("/api/auth/login", json={
+        "username": "Portfolio-fixture", "password": "Portfolio-fixture-password-123",
+    })
+    return client, {"Authorization": f"Bearer {login.json()['data']['token']}"}
+
+
+def test_position_list_keeps_disabled_accounts_and_hides_closed_markets(portfolio, monkeypatch):
+    """The position list keeps the positions of disabled accounts; closed markets move to the archive."""
+    db, _, _, positions, _ = portfolio
+    client, headers = _signed_client(db, monkeypatch)
+    disabled_account = positions[3].account_id
+    listed = client.get("/api/positions", headers=headers).json()["data"]
+    assert [row["id"] for row in listed] == [position.id for position in positions]
+    own = client.get("/api/positions", headers=headers, params={"account_id": disabled_account}).json()["data"]
+    assert [row["id"] for row in own] == [positions[3].id]
+
+    _select(db, ["CN", "US"], "CNY")
+    listed = client.get("/api/positions", headers=headers).json()["data"]
+    assert [row["id"] for row in listed] == [positions[0].id, positions[2].id, positions[3].id]
+    archived = client.get("/api/portfolio/disabled-positions", headers=headers).json()["data"]["items"]
+    assert [row["id"] for row in archived] == [positions[1].id]
+    # A position of a disabled account can still be edited, so the list has to keep showing it.
+    changed = client.put(f"/api/positions/{positions[3].id}", headers=headers, json={"cost_price": 33})
+    assert changed.status_code == 200
+
+
+def test_default_account_view_reports_cny_cash_as_stored(portfolio, monkeypatch):
+    """The default account view is what released clients read and write back: CNY cash is not rounded."""
+    db, a, b, _, _ = portfolio
+    a.available_funds, b.available_funds = 70.125, 100
+    b.cash_currency = "HKD"
+    db.commit()
+    client, headers = _signed_client(db, monkeypatch)
+    rows = {row["id"]: row for row in client.get("/api/accounts", headers=headers).json()["data"]}
+    assert (rows[a.id]["available_funds"], rows[a.id]["cash_currency"]) == (70.125, "CNY")
+    assert rows[b.id]["available_funds"] == 80  # 100 HKD at the fixture rate of 0.8
+    single = client.get(f"/api/accounts/{a.id}", headers=headers).json()["data"]
+    assert single["available_funds"] == 70.125
+    native = client.get("/api/accounts", headers=headers, params={"amounts": "native"}).json()["data"]
+    assert [row["available_funds"] for row in native[:2]] == [70.125, 100]
