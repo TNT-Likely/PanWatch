@@ -11,12 +11,40 @@ import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, or_, select, update
 
 from src.modules.mobile.push import mobile_routes, relay, withdraw_pending
 from src.platform.notifications.notifier import NotifierManager
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.persistence.database import SessionLocal
-from src.platform.persistence.models import MobileDevice, MobilePushRoute, NotifyChannel, PriceAlertDelivery, PriceAlertHit
+from src.platform.persistence.models import MobileDevice, MobilePushRoute, NotifyChannel, PriceAlertDelivery, PriceAlertHit, Stock
+
+
+def _hits_in(markets):
+    return select(PriceAlertHit.id).join(Stock, Stock.id == PriceAlertHit.stock_id).where(Stock.market.in_(markets))
+
+
+def suppress_closed_markets(db, markets):
+    """Invalidate unsent records in the preference transaction, including active leases."""
+    if not markets:
+        return
+    affected = db.query(PriceAlertDelivery).filter(
+        PriceAlertDelivery.hit_id.in_(_hits_in(markets)),
+        PriceAlertDelivery.status.in_(("pending", "retry", "failed", "blocked", "sending")),
+    ).all()
+    for row in affected:
+        row.error_code = "market_disabled"
+        if row.status != "sending":
+            row.status = "suppressed"
+            row.next_attempt_at = None
+    db.flush()
+    for hit_id in {row.hit_id for row in affected}:
+        update_hit_receipt(db, hit_id)
+
+
+def _delivery_market(db, row):
+    return db.scalar(select(Stock.market).join(PriceAlertHit, PriceAlertHit.stock_id == Stock.id)
+                     .where(PriceAlertHit.id == row.hit_id))
 
 
 def now_utc():
@@ -82,6 +110,8 @@ def retry_delivery(db, delivery_id):
         raise LookupError("delivery_not_found")
     if row.status not in {"retry", "failed", "blocked"}:
         raise ValueError("delivery_not_retryable")
+    scope = active_scope(db)
+    require_enabled(require_current_scope(db, scope), _delivery_market(db, row) or "")
     channel = db.get(NotifyChannel, row.channel_id) if row.channel_id is not None else None
     if (channel is None or not channel.enabled) and _mobile_route(db, row) is None:
         raise ValueError("delivery_channel_unavailable")
@@ -109,6 +139,23 @@ class AlertDeliveryWorker:
             and_(PriceAlertDelivery.status == "sending", PriceAlertDelivery.lease_until <= now),
         )
         with self.session_factory() as db:
+            scope = active_scope(db)
+            # Finish expired paused leases even if that market stays disabled.
+            paused = db.query(PriceAlertDelivery).filter(
+                PriceAlertDelivery.status == "sending",
+                PriceAlertDelivery.lease_until <= now,
+                PriceAlertDelivery.error_code == "market_disabled",
+            ).all()
+            for row in paused:
+                row.status = "suppressed"
+                row.lease_token = ""
+                row.lease_until = None
+                row.next_attempt_at = None
+            db.flush()
+            for hit_id in {row.hit_id for row in paused}:
+                update_hit_receipt(db, hit_id)
+            due = and_(due, PriceAlertDelivery.hit_id.in_(_hits_in(scope.enabled_ids)),
+                       PriceAlertDelivery.error_code != "market_disabled")
             # Recover even the final expired attempt without sending forever.
             exhausted = db.query(PriceAlertDelivery).filter(due, PriceAlertDelivery.attempts >= PriceAlertDelivery.max_attempts).all()
             for row in exhausted:
@@ -120,6 +167,7 @@ class AlertDeliveryWorker:
                     db.expire_all()
                     update_hit_receipt(db, row.hit_id)
             db.commit()
+            require_current_scope(db, scope)
             row = db.query(PriceAlertDelivery).filter(due, PriceAlertDelivery.attempts < PriceAlertDelivery.max_attempts).order_by(PriceAlertDelivery.id).first()
             if row is None:
                 return None
@@ -155,6 +203,8 @@ class AlertDeliveryWorker:
                 return
             now = now_utc()
             status = "delivered" if ok else "blocked" if error == "channel_unavailable" else "failed" if row.attempts >= row.max_attempts else "retry"
+            if not ok and (row.error_code == "market_disabled" or error == "market_disabled"):
+                status, error = "suppressed", "market_disabled"
             next_at = now + timedelta(seconds=min(1800, 30 * 2 ** min(row.attempts - 1, 6))) if status == "retry" else None
             changed = db.execute(update(PriceAlertDelivery).where(
                 PriceAlertDelivery.id == row.id, PriceAlertDelivery.status == "sending",
@@ -166,13 +216,24 @@ class AlertDeliveryWorker:
                 update_hit_receipt(db, claim["hit_id"])
             db.commit()
 
+    def can_send(self, claim):
+        with self.session_factory() as db:
+            row = db.get(PriceAlertDelivery, claim["id"])
+            return bool(
+                row and row.status == "sending" and row.lease_token == claim["token"]
+                and row.error_code != "market_disabled"
+                and active_scope(db).contains(_delivery_market(db, row) or "")
+            )
+
     async def drain(self, limit=5):
         processed = 0
         for _ in range(limit):
             claim = await asyncio.to_thread(self.claim)
             if claim is None:
                 break
-            if not claim["available"]:
+            if not await asyncio.to_thread(self.can_send, claim):
+                self.finish(claim, error="market_disabled")
+            elif not claim["available"]:
                 self.finish(claim, error="channel_unavailable")
             elif claim["channel_type"] == "mobile_push":
                 error = await asyncio.to_thread(

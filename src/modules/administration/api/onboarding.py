@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.modules.administration.onboarding import (
     STATE_KEY, channel_fingerprint, model_fingerprint, now_iso, read_value, verified, write_value,
 )
+from src.platform.markets.scope import active_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import AIModel, AIService, AgentRun, NotifyChannel, PriceAlertRule, Stock
 from src.web.errors import api_error
@@ -176,6 +177,7 @@ async def observe_quote(db: Session = Depends(get_db)):
     if not stock:
         raise api_error(400, "onboarding_stock_required", "请先选择一个标的")
     stock_id, symbol, market = stock.id, stock.symbol, stock.market
+    require_enabled(active_scope(db), market)
     try:
         rows = await asyncio.wait_for(asyncio.to_thread(md_quote_rows, [symbol], market), 30)
         quote = next((row for row in rows if row.get("symbol") == symbol), {})
@@ -243,6 +245,7 @@ def start_analysis(db: Session = Depends(get_db)):
         stock = _selected(db, state)
         if not stock or not (state.get("quote") or {}).get("stock_id") == stock.id:
             raise api_error(400, "onboarding_quote_required", "请先选择标的并查看行情")
+        require_enabled(active_scope(db), stock.market)
         existing = db.query(AgentRun).filter(AgentRun.trace_id == state.get("analysis_trace_id", ""),
                                             AgentRun.status == "running").first()
         if existing:

@@ -1,12 +1,10 @@
 """账户和持仓管理 API"""
 import asyncio
 import logging
-import time
-import httpx
-from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, field_validator
-from sqlalchemy import func
+from pydantic import BaseModel, FiniteFloat, field_validator
+from sqlalchemy import func, update
+from typing import Literal
 from sqlalchemy.orm import Session
 
 from datetime import datetime, timedelta, timezone
@@ -16,105 +14,48 @@ from src.platform.persistence.models import Account, PriceAlertRule, Position, S
 from src.modules.portfolio.quantity import validate_position_quantity
 from src.platform.marketdata.marketdata_client import md_quote_rows
 from src.platform.marketdata.collectors.market_http import TTLCache
-from src.platform.marketdata.models import MarketCode
+from src.platform.marketdata.fx_service import CashCurrency, decimal_amount, fx_service
+from src.platform.markets.scope import read_scope, require_enabled, require_current_scope
+from src.modules.portfolio.portfolio_benchmark import benchmark_options
+from src.modules.portfolio.repository import position_query
+from src.modules.portfolio.valuation import (
+    amount, diagnostic_holdings, fetch_quotes, stock_currency, value_portfolio,
+)
+from src.platform.markets.registry import get_market
 from src.platform.marketdata.quote_display import daily_quote_fields
 from src.web.errors import ai_api_error, api_error
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-# 汇率缓存
-_hkd_rate_cache: dict = {"rate": 0.92, "ts": 0}  # 港币默认汇率 0.92
-_usd_rate_cache: dict = {"rate": 7.25, "ts": 0}  # 美元默认汇率 7.25
-EXCHANGE_RATE_TTL = 3600  # 1 小时缓存
-
-
-def get_hkd_cny_rate() -> float:
-    """获取港币兑人民币汇率"""
-    global _hkd_rate_cache
-
-    # 检查缓存
-    if time.time() - _hkd_rate_cache["ts"] < EXCHANGE_RATE_TTL:
-        return _hkd_rate_cache["rate"]
-
-    # 从新浪财经获取汇率
-    try:
-        resp = httpx.get(
-            "https://hq.sinajs.cn/list=fx_shkdcny",
-            timeout=5,
-            headers={
-                "User-Agent": "Mozilla/5.0",
-                "Referer": "https://finance.sina.com.cn/"
-            }
-        )
-        # 格式: var hq_str_fx_shkdcny="时间,汇率,..."
-        text = resp.text
-        if "=" in text and "," in text:
-            data = text.split('"')[1]
-            parts = data.split(",")
-            if len(parts) > 1:
-                rate = float(parts[1])
-                _hkd_rate_cache = {"rate": rate, "ts": time.time()}
-                logger.info(f"更新港币汇率: {rate}")
-                return rate
-    except Exception as e:
-        logger.warning(f"获取港币汇率失败，使用缓存: {e}")
-
-    return _hkd_rate_cache["rate"]
-
-
-def get_usd_cny_rate() -> float:
-    """获取美元兑人民币汇率"""
-    global _usd_rate_cache
-
-    # 检查缓存
-    if time.time() - _usd_rate_cache["ts"] < EXCHANGE_RATE_TTL:
-        return _usd_rate_cache["rate"]
-
-    # 从新浪财经获取汇率
-    try:
-        resp = httpx.get(
-            "https://hq.sinajs.cn/list=fx_susdcny",
-            timeout=5,
-            headers={
-                "User-Agent": "Mozilla/5.0",
-                "Referer": "https://finance.sina.com.cn/"
-            }
-        )
-        # 格式: var hq_str_fx_susdcny="时间,汇率,..."
-        text = resp.text
-        if "=" in text and "," in text:
-            data = text.split('"')[1]
-            parts = data.split(",")
-            if len(parts) > 1:
-                rate = float(parts[1])
-                _usd_rate_cache = {"rate": rate, "ts": time.time()}
-                logger.info(f"更新美元汇率: {rate}")
-                return rate
-    except Exception as e:
-        logger.warning(f"获取美元汇率失败，使用缓存: {e}")
-
-    return _usd_rate_cache["rate"]
-
+private_router = APIRouter()
 
 # ========== Pydantic Models ==========
 
 class AccountCreate(BaseModel):
     name: str
-    available_funds: float = 0
+    available_funds: FiniteFloat = 0
+    cash_currency: CashCurrency = "CNY"
 
 
 class AccountUpdate(BaseModel):
     name: str | None = None
-    available_funds: float | None = None
+    available_funds: FiniteFloat | None = None
     enabled: bool | None = None
+    cash_currency: CashCurrency | None = None
+
+
+class CashCurrencyCorrection(BaseModel):
+    expected_balance: FiniteFloat
+    expected_currency: CashCurrency
+    cash_currency: CashCurrency
 
 
 class AccountResponse(BaseModel):
     id: int
     name: str
-    available_funds: float
+    available_funds: float | None
     enabled: bool
+    cash_currency: CashCurrency
 
     class Config:
         from_attributes = True
@@ -123,9 +64,9 @@ class AccountResponse(BaseModel):
 class PositionCreate(BaseModel):
     account_id: int
     stock_id: int
-    cost_price: float
+    cost_price: FiniteFloat
     quantity: float
-    invested_amount: float | None = None
+    invested_amount: FiniteFloat | None = None
     trading_style: str | None = None  # short: 短线, swing: 波段, long: 长线
 
     @field_validator("quantity")
@@ -135,9 +76,9 @@ class PositionCreate(BaseModel):
 
 
 class PositionUpdate(BaseModel):
-    cost_price: float | None = None
+    cost_price: FiniteFloat | None = None
     quantity: float | None = None
-    invested_amount: float | None = None
+    invested_amount: FiniteFloat | None = None
     trading_style: str | None = None
 
     @field_validator("quantity")
@@ -178,24 +119,45 @@ class PositionReorderRequest(BaseModel):
 # ========== Account Endpoints ==========
 
 @router.get("/accounts", response_model=list[AccountResponse])
-def list_accounts(db: Session = Depends(get_db)):
+def list_accounts(db: Session = Depends(get_db), amounts: Literal["cny", "native"] = "cny"):
     """获取所有账户"""
-    return db.query(Account).order_by(Account.id).all()
+    accounts = db.query(Account).order_by(Account.id).all()
+    if amounts == "native":
+        return accounts
+    fx = fx_service.snapshot({a.cash_currency for a in accounts if a.available_funds}, "CNY")
+    return [_cash_for_api(a, fx) for a in accounts]
+
+
+def _cash_for_api(account, fx):
+    raw = decimal_amount(account.available_funds or 0)
+    rate = fx.rate(account.cash_currency)
+    if raw == 0:
+        converted = 0
+    elif account.cash_currency == fx.target:
+        # Released clients read this view and write it back: CNY cash is reported as stored.
+        converted = float(raw)
+    else:
+        converted = amount(raw * rate) if raw is not None and rate is not None else None
+    return {"id": account.id, "name": account.name, "enabled": account.enabled, "cash_currency": "CNY",
+            "available_funds": converted}
 
 
 @router.get("/accounts/{account_id}", response_model=AccountResponse)
-def get_account(account_id: int, db: Session = Depends(get_db)):
+def get_account(account_id: int, db: Session = Depends(get_db), amounts: Literal["cny", "native"] = "cny"):
     """获取单个账户"""
     account = db.query(Account).filter(Account.id == account_id).first()
     if not account:
         raise api_error(404, "account_not_found", "账户不存在")
-    return account
+    if amounts == "native":
+        return account
+    return _cash_for_api(account, fx_service.snapshot({account.cash_currency}, "CNY",
+                                                       refresh=bool(account.available_funds)))
 
 
 @router.post("/accounts", response_model=AccountResponse)
 def create_account(data: AccountCreate, db: Session = Depends(get_db)):
     """创建账户"""
-    account = Account(name=data.name, available_funds=data.available_funds)
+    account = Account(name=data.name, available_funds=data.available_funds, cash_currency=data.cash_currency)
     db.add(account)
     db.commit()
     db.refresh(account)
@@ -209,26 +171,50 @@ def update_account(account_id: int, data: AccountUpdate, db: Session = Depends(g
     account = db.query(Account).filter(Account.id == account_id).first()
     if not account:
         raise api_error(404, "account_not_found", "账户不存在")
+    if (data.cash_currency is not None and data.cash_currency != account.cash_currency) or (
+        data.available_funds is not None and data.cash_currency is None and account.cash_currency != "CNY"
+    ):
+        raise api_error(409, "cash_currency_mismatch", "账户现金金额必须以当前现金币种提交")
 
-    if data.name is not None:
-        account.name = data.name
-    if data.available_funds is not None:
-        account.available_funds = data.available_funds
-    if data.enabled is not None:
-        account.enabled = data.enabled
+    changes = data.model_dump(exclude_none=True, exclude={"cash_currency"})
+    if changes and db.execute(update(Account).where(
+        Account.id == account_id, Account.cash_currency == account.cash_currency,
+    ).values(**changes)).rowcount != 1:
+        raise api_error(409, "cash_currency_mismatch", "账户现金币种已更改，请重新加载")
 
     db.commit()
     db.refresh(account)
-    logger.info(f"更新账户: {account.name}")
+    logger.info("更新账户: %s", account.name)
+    return account
+
+@private_router.post("/accounts/{account_id}/correct-cash-currency", response_model=AccountResponse)
+def correct_cash_currency(account_id: int, data: CashCurrencyCorrection, db: Session = Depends(get_db)):
+    account = db.get(Account, account_id)
+    if not account:
+        raise api_error(404, "account_not_found", "账户不存在")
+    corrected = db.execute(update(Account).where(
+        Account.id == account_id, Account.cash_currency == data.expected_currency,
+        func.coalesce(Account.available_funds, 0) == data.expected_balance,
+    ).values(cash_currency=data.cash_currency)).rowcount
+    if corrected != 1:
+        raise api_error(409, "cash_currency_mismatch", "账户现金金额或币种已更改，请重新加载")
+    previous = data.expected_currency
+    db.commit()
+    db.refresh(account)
+    _PORTFOLIO_RESULT_CACHE.clear()
+    logger.info("Corrected account %s cash currency from %s to %s", account_id, previous, data.cash_currency)
     return account
 
 
 @router.delete("/accounts/{account_id}")
 def delete_account(account_id: int, db: Session = Depends(get_db)):
     """删除账户（会同时删除该账户的所有持仓）"""
+    scope = require_current_scope(db, read_scope(db))
     account = db.query(Account).filter(Account.id == account_id).first()
     if not account:
         raise api_error(404, "account_not_found", "账户不存在")
+    for market, in db.query(Stock.market).join(Position).filter(Position.account_id == account_id).distinct():
+        require_enabled(scope, market)
 
     # Read relationship-independent values before commit.  SQLAlchemy expires
     # and detaches deleted instances, so accessing ``account.name`` after the
@@ -249,15 +235,19 @@ def list_positions(
     db: Session = Depends(get_db)
 ):
     """获取持仓列表，可按账户或股票筛选"""
-    query = db.query(Position)
-    if account_id:
+    scope = read_scope(db)
+    # This list keeps the positions of disabled accounts, as it always has; the portfolio views
+    # leave those out. Positions of switched-off markets are listed by the archive endpoints.
+    query = db.query(Position, Stock).join(Stock, Position.stock_id == Stock.id).filter(
+        Stock.market.in_(scope.enabled_ids))
+    if account_id is not None:
         query = query.filter(Position.account_id == account_id)
     if stock_id:
         query = query.filter(Position.stock_id == stock_id)
 
     positions = query.order_by(Position.account_id.asc(), Position.sort_order.asc(), Position.id.asc()).all()
     result = []
-    for pos in positions:
+    for pos, stock in positions:
         result.append({
             "id": pos.id,
             "account_id": pos.account_id,
@@ -268,8 +258,8 @@ def list_positions(
             "sort_order": pos.sort_order or 0,
             "trading_style": pos.trading_style,
             "account_name": pos.account.name if pos.account else None,
-            "stock_symbol": pos.stock.symbol if pos.stock else None,
-            "stock_name": pos.stock.name if pos.stock else None,
+            "stock_symbol": stock.symbol,
+            "stock_name": stock.name,
         })
     return result
 
@@ -285,6 +275,7 @@ def create_position(data: PositionCreate, db: Session = Depends(get_db)):
     stock = db.query(Stock).filter(Stock.id == data.stock_id).first()
     if not stock:
         raise api_error(400, "stock_not_found", "股票不存在")
+    require_enabled(require_current_scope(db, read_scope(db)), stock.market)
 
     # 检查是否已存在该账户的该股票持仓
     existing = db.query(Position).filter(
@@ -333,6 +324,7 @@ def update_position(position_id: int, data: PositionUpdate, db: Session = Depend
     position = db.query(Position).filter(Position.id == position_id).first()
     if not position:
         raise api_error(404, "position_not_found", "持仓不存在")
+    require_enabled(require_current_scope(db, read_scope(db)), position.stock.market)
 
     if data.cost_price is not None:
         position.cost_price = data.cost_price
@@ -369,6 +361,7 @@ def delete_position(position_id: int, db: Session = Depends(get_db)):
     position = db.query(Position).filter(Position.id == position_id).first()
     if not position:
         raise api_error(404, "position_not_found", "持仓不存在")
+    require_enabled(require_current_scope(db, read_scope(db)), position.stock.market)
 
     # Capture lazy relationships before the row is deleted/committed.  The
     # deleted Position is no longer session-bound afterwards; logging its
@@ -388,6 +381,9 @@ def reorder_positions(data: PositionReorderRequest, db: Session = Depends(get_db
         return {"updated": 0}
     ids = [int(x.id) for x in data.items]
     rows = db.query(Position).filter(Position.id.in_(ids)).all()
+    scope = require_current_scope(db, read_scope(db))
+    for row in rows:
+        require_enabled(scope, row.stock.market)
     row_map = {r.id: r for r in rows}
     updated = 0
     for item in data.items:
@@ -402,251 +398,116 @@ def reorder_positions(data: PositionReorderRequest, db: Session = Depends(get_db
 
 # ========== Portfolio Summary ==========
 
+def _legacy_summary(summary, fx, quotes):
+    totals_keys = {
+        "total_market_value": "market_value", "total_cost": "cost", "total_pnl": "unrealized_pnl",
+        "total_daily_pnl": "daily_pnl", "available_funds": "cash", "total_assets": "assets",
+    }
+
+    def legacy_total(total):
+        return {
+            **{name: total[key]["value"] if total[key]["coverage"] == "complete" else total[key]["known_value"]
+               for name, key in totals_keys.items()},
+            "total_pnl_pct": total["unrealized_pnl_pct"] or 0,
+            "coverage": {key: total[key]["coverage"] for key in totals_keys.values()},
+        }
+
+    accounts = []
+    for account in summary["accounts"]:
+        positions = [
+            {**row, "market_value_cny": row["market_value_base"], "current_price_cny": row["current_price_base"],
+             "pnl": row["pnl_base"], "daily_pnl": row["daily_pnl_base"],
+             "exchange_rate": None if row["currency"] == "CNY" else row["exchange_rate"]}
+            for row in account["positions"]
+        ]
+        accounts.append({
+            "id": account["id"], "name": account["name"], "cash_currency": account["cash"]["currency"],
+            **legacy_total(account["total"]), "positions": positions,
+        })
+
+    counts = {}
+    for _, symbol in quotes:
+        counts[symbol] = counts.get(symbol, 0) + 1
+    mapped_quotes = {
+        symbol: {"current_price": quote.get("current_price"), **daily_quote_fields(market, quote)}
+        for (market, symbol), quote in quotes.items() if counts[symbol] == 1
+    }
+    return {**summary, "accounts": accounts, "total": legacy_total(summary["total"]), "quotes": mapped_quotes,
+            "exchange_rates": {f"{currency}_CNY": (float(rate) if rate is not None else None)
+                               for currency in ("HKD", "USD") if (rate := fx.rate(currency)) is not None}}
+
+
 @router.get("/portfolio/summary")
 def get_portfolio_summary(
     account_id: int | None = None,
     include_quotes: bool = True,
     refresh_exchange_rates: bool = True,
     db: Session = Depends(get_db),
+    valuation: Literal["legacy", "base"] = "legacy",
 ):
-    """
-    获取持仓汇总信息
+    scope = read_scope(db)
+    target = scope.base_currency if valuation == "base" else "CNY"
+    summary, fx, quotes = value_portfolio(
+        db, scope, target=target, account_id=account_id, include_quotes=include_quotes,
+        refresh_fx=refresh_exchange_rates, quote_loader=_fetch_quotes_for_stocks,
+    )
+    account_rows = {row["id"]: row for row in summary["accounts"]}
+    counts = ("disabled_position_count", "unavailable_position_count")
+    for key in counts:
+        summary[key] = 0
+        for row in account_rows.values():
+            row[key] = 0
+    hidden_counts = (
+        position_query(db, account_id)
+        .with_entities(Position.account_id, Stock.market, func.count(Position.id))
+        .filter(Stock.market.notin_(scope.enabled_ids))
+        .group_by(Position.account_id, Stock.market)
+    )
+    for aid, market, count in hidden_counts:
+        key = "disabled_position_count" if market in scope.disabled_ids else "unavailable_position_count"
+        if aid in account_rows:
+            account_rows[aid][key] += count
+        summary[key] += count
+    summary.update(
+        revision=scope.revision, catalog_version=scope.catalog_version, enabled_ids=list(scope.enabled_ids),
+        base_currency=target, fx_snapshot=fx.as_dict(),
+    )
+    if valuation == "base":
+        return summary
+    return _legacy_summary(summary, fx, quotes)
 
-    Args:
-        account_id: 可选，指定账户ID。不指定则汇总所有账户
 
-    Returns:
-        accounts: 账户列表及各账户持仓明细
-        total: 所有账户汇总
-    """
-    # 获取账户
-    if account_id:
-        accounts = db.query(Account).filter(Account.id == account_id, Account.enabled == True).all()
-    else:
-        accounts = db.query(Account).filter(Account.enabled == True).all()
-
-    if not accounts:
-        return {
-            "accounts": [],
-            "total": {
-                "total_market_value": 0,
-                "total_cost": 0,
-                "total_pnl": 0,
-                "total_pnl_pct": 0,
-                "available_funds": 0,
-                "total_assets": 0,
-            }
+def _archived_positions(db, account_id, market, *, unavailable):
+    scope = read_scope(db)
+    condition = Stock.market.notin_(scope.installed_ids) if unavailable else Stock.market.in_(scope.disabled_ids)
+    query = position_query(db, account_id).filter(condition)
+    if market:
+        query = query.filter(Stock.market == market)
+    items = [
+        {
+            "id": position.id, "stock_id": stock.id, "account_id": position.account_id,
+            "account_name": position.account.name, "market": stock.market, "symbol": stock.symbol,
+            "name": stock.name, "quantity": position.quantity, "cost_price": position.cost_price,
+            "currency": stock_currency(stock),
+            "cost_amount": amount(decimal_amount(position.quantity) * decimal_amount(position.cost_price)),
         }
+        for position, stock in query.order_by(Position.account_id, Position.sort_order, Position.id)
+    ]
+    return {"revision": scope.revision, "catalog_version": scope.catalog_version, "items": items}
 
-    # 获取所有相关股票
-    all_stock_ids = set()
-    for acc in accounts:
-        for pos in acc.positions:
-            all_stock_ids.add(pos.stock_id)
 
-    stocks = db.query(Stock).filter(Stock.id.in_(all_stock_ids)).all() if all_stock_ids else []
-    stock_map = {s.id: s for s in stocks}
+@private_router.get("/portfolio/disabled-positions")
+def get_disabled_positions(account_id: int | None = None, market: str | None = None, db: Session = Depends(get_db)):
+    return _archived_positions(db, account_id, market, unavailable=False)
 
-    # 获取实时行情（可选）
-    quotes = _fetch_quotes_for_stocks(stocks) if include_quotes else {}
 
-    # 保存后的元数据刷新可复用汇率缓存,避免等待外部源。
-    markets = {stock.market for stock in stocks}
-    hkd_rate = get_hkd_cny_rate() if refresh_exchange_rates and "HK" in markets else _hkd_rate_cache["rate"]
-    usd_rate = get_usd_cny_rate() if refresh_exchange_rates and "US" in markets else _usd_rate_cache["rate"]
-
-    # 计算各账户持仓
-    account_summaries = []
-    grand_total_market_value = 0
-    grand_total_cost = 0
-    grand_available_funds = 0
-    grand_daily_pnl = 0
-
-    for acc in accounts:
-        positions_data = []
-        acc_market_value = 0
-        acc_cost = 0
-        acc_daily_pnl = 0
-
-        positions_sorted = sorted(
-            list(acc.positions or []),
-            key=lambda p: (int(getattr(p, "sort_order", 0) or 0), int(p.id)),
-        )
-        for pos in positions_sorted:
-            stock = stock_map.get(pos.stock_id)
-            if not stock:
-                continue
-
-            quote = quotes.get((stock.market, stock.symbol))
-            current_price = quote["current_price"] if quote else None
-            daily_fields = daily_quote_fields(stock.market, quote)
-            change_pct = daily_fields["change_pct"]
-            prev_close = quote.get("prev_close") if quote else None
-
-            # 根据市场确定汇率
-            is_foreign = stock.market in ("HK", "US")
-            if stock.market == "HK":
-                rate = hkd_rate
-            elif stock.market == "US":
-                rate = usd_rate
-            else:
-                rate = 1.0
-
-            market_value = None
-            market_value_cny = None
-            pnl = None
-            pnl_pct = None
-            daily_pnl = None
-            daily_pnl_pct = None
-
-            if daily_fields["daily_move_status"] in ("closed", "pre_market"):
-                daily_pnl = 0.0
-            elif daily_fields["daily_move_status"] == "current" and current_price is not None and prev_close and prev_close > 0:
-                daily_pnl = (current_price - prev_close) * pos.quantity * rate
-                daily_pnl_pct = (current_price - prev_close) / prev_close * 100
-                acc_daily_pnl += daily_pnl
-
-            cost = pos.cost_price * pos.quantity
-            cost_cny = cost * rate  # 假设成本价也是原币种
-            acc_cost += cost_cny
-
-            if current_price is not None:
-                market_value = current_price * pos.quantity  # 原币种市值
-                market_value_cny = market_value * rate  # 人民币市值
-                pnl = market_value_cny - cost_cny
-                pnl_pct = (pnl / cost_cny * 100) if cost_cny > 0 else 0
-
-                acc_market_value += market_value_cny
-
-            positions_data.append({
-                "id": pos.id,
-                "stock_id": pos.stock_id,
-                "symbol": stock.symbol,
-                "name": stock.name,
-                "market": stock.market,
-                "asset_type": stock.asset_type,
-                "cost_price": pos.cost_price,
-                "quantity": pos.quantity,
-                "invested_amount": pos.invested_amount,
-                "sort_order": pos.sort_order or 0,
-                "trading_style": pos.trading_style,
-                "current_price": current_price,
-                "current_price_cny": round(current_price * rate, 2) if current_price else None,
-                "change_pct": change_pct,
-                "market_value": round(market_value, 2) if market_value is not None else None,
-                "market_value_cny": round(market_value_cny, 2) if market_value_cny is not None else None,
-                "pnl": round(pnl, 2) if pnl else None,
-                "pnl_pct": round(pnl_pct, 2) if pnl_pct else None,
-                "daily_pnl": round(daily_pnl, 2) if daily_pnl is not None else None,
-                "daily_pnl_pct": round(daily_pnl_pct, 2) if daily_pnl_pct is not None else None,
-                "exchange_rate": rate if is_foreign else None,
-                "daily_move_status": daily_fields["daily_move_status"],
-                "quote_date": daily_fields["quote_date"],
-            })
-
-        if include_quotes:
-            acc_pnl = acc_market_value - acc_cost
-            acc_pnl_pct = (acc_pnl / acc_cost * 100) if acc_cost > 0 else 0
-            acc_total_assets = acc_market_value + acc.available_funds
-        else:
-            acc_pnl = 0
-            acc_pnl_pct = 0
-            acc_total_assets = acc.available_funds
-
-        account_summaries.append({
-            "id": acc.id,
-            "name": acc.name,
-            "available_funds": acc.available_funds,
-            "total_market_value": round(acc_market_value, 2),
-            "total_cost": round(acc_cost, 2),
-            "total_pnl": round(acc_pnl, 2),
-            "total_pnl_pct": round(acc_pnl_pct, 2),
-            "total_daily_pnl": round(acc_daily_pnl, 2),
-            "total_assets": round(acc_total_assets, 2),
-            "positions": positions_data,
-        })
-
-        grand_total_market_value += acc_market_value
-        grand_total_cost += acc_cost
-        grand_available_funds += acc.available_funds
-        grand_daily_pnl += acc_daily_pnl
-
-    if include_quotes:
-        grand_pnl = grand_total_market_value - grand_total_cost
-        grand_pnl_pct = (grand_pnl / grand_total_cost * 100) if grand_total_cost > 0 else 0
-        grand_total_assets = grand_total_market_value + grand_available_funds
-    else:
-        grand_pnl = 0
-        grand_pnl_pct = 0
-        grand_total_assets = grand_available_funds
-
-    # 构建 quotes 字典（用于前端股票列表显示）
-    quotes_dict = {}
-    if include_quotes:
-        for (market, symbol), quote in quotes.items():
-            quotes_dict[symbol] = {
-                "current_price": quote.get("current_price"),
-                **daily_quote_fields(market, quote),
-            }
-
-    return {
-        "accounts": account_summaries,
-        "total": {
-            "total_market_value": round(grand_total_market_value, 2),
-            "total_cost": round(grand_total_cost, 2),
-            "total_pnl": round(grand_pnl, 2),
-            "total_pnl_pct": round(grand_pnl_pct, 2),
-            "total_daily_pnl": round(grand_daily_pnl, 2),
-            "available_funds": round(grand_available_funds, 2),
-            "total_assets": round(grand_total_assets, 2),
-        },
-        "exchange_rates": {
-            "HKD_CNY": hkd_rate,
-            "USD_CNY": usd_rate,
-        },
-        "quotes": quotes_dict,  # 可选：返回行情数据
-    }
+@private_router.get("/portfolio/unavailable-positions")
+def get_unavailable_positions(account_id: int | None = None, market: str | None = None, db: Session = Depends(get_db)):
+    return _archived_positions(db, account_id, market, unavailable=True)
 
 
 def _fetch_quotes_for_stocks(stocks: list[Stock]) -> dict[tuple[str, str], dict]:
-    """获取股票列表的实时行情"""
-    if not stocks:
-        return {}
-
-    # 按市场分组
-    market_stocks: dict[str, list[Stock]] = {}
-    for s in stocks:
-        market_stocks.setdefault(s.market, []).append(s)
-
-    batches = []
-    for market, stock_list in market_stocks.items():
-        try:
-            market_code = MarketCode(market)
-        except ValueError:
-            continue
-
-        batches.append((market_code.value, [s.symbol for s in stock_list]))
-
-    def fetch_batch(batch):
-        market, symbols = batch
-        try:
-            return md_quote_rows(symbols, market)
-        except Exception as e:
-            logger.error(f"获取 {market} 行情失败: {e}")
-            return []
-
-    # 只把普通行情参数交给线程；数据库 Session/ORM 对象留在调用线程。
-    if len(batches) > 1:
-        with ThreadPoolExecutor(max_workers=len(batches)) as pool:
-            results = list(pool.map(fetch_batch, batches))
-    else:
-        results = [fetch_batch(batch) for batch in batches]
-
-    return {
-        (market, item["symbol"]): item
-        for (market, _), items in zip(batches, results, strict=True)
-        for item in items
-    }
+    return fetch_quotes(stocks, fetch=md_quote_rows)
 
 
 # 组合基准/归因结果缓存:重建全持仓 NAV 很贵(逐只拉 K 线),按持仓指纹缓存结果。
@@ -655,63 +516,28 @@ _PORTFOLIO_RESULT_CACHE = TTLCache(default_ttl_sec=600.0)
 
 
 def _holdings_signature(db: Session) -> str:
-    """启用账户持仓的稳定指纹(stock_id + 合并后数量);仅查 DB,不拉行情/K 线。"""
+    scope = read_scope(db)
     rows = (
-        db.query(Position.stock_id, Position.quantity)
-        .join(Account, Account.id == Position.account_id)
-        .filter(Account.enabled == True)  # noqa: E712
+        position_query(db)
+        .with_entities(Position.stock_id, Position.quantity, Stock.market)
+        .filter(Stock.market.in_(scope.enabled_ids))
         .all()
     )
-    agg: dict[int, float] = {}
-    for sid, qty in rows:
-        agg[sid] = agg.get(sid, 0.0) + (qty or 0)
-    return ";".join(f"{sid}:{agg[sid]:g}" for sid in sorted(agg))
+    if not rows:
+        return ""
+    quantities = {}
+    for stock_id, quantity, _ in rows:
+        quantities[stock_id] = quantities.get(stock_id, 0.0) + quantity
+    currencies = {get_market(market).currency for _, _, market in rows}
+    fx = fx_service.snapshot(currencies, scope.base_currency, refresh=False)
+    signature = ";".join(f"{sid}:{quantities[sid]:g}" for sid in sorted(quantities))
+    return f"{scope.revision}:{scope.catalog_version}:{scope.base_currency}:{fx.as_dict()['id']}:{signature}"
 
 
-def _gather_holdings(db: Session) -> list[dict]:
-    """汇总所有启用账户的真实持仓为统一列表(CNY 市值/浮盈 + fx),多账户同股合并。"""
-    accounts = db.query(Account).filter(Account.enabled == True).all()  # noqa: E712
-    stock_ids = {p.stock_id for acc in accounts for p in acc.positions}
-    stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all() if stock_ids else []
-    stock_map = {s.id: s for s in stocks}
-    quotes = _fetch_quotes_for_stocks(stocks) if stocks else {}
-    markets = {stock.market for stock in stocks}
-    hkd = get_hkd_cny_rate() if "HK" in markets else 1.0
-    usd = get_usd_cny_rate() if "US" in markets else 1.0
-
-    out: list[dict] = []
-    seen: dict[tuple[str, str], dict] = {}
-    for acc in accounts:
-        for pos in acc.positions:
-            stock = stock_map.get(pos.stock_id)
-            if not stock:
-                continue
-            rate = hkd if stock.market == "HK" else usd if stock.market == "US" else 1.0
-            quote = quotes.get((stock.market, stock.symbol))
-            price = quote.get("current_price") if quote else None
-            cost_cny = pos.cost_price * pos.quantity * rate
-            mv_cny = (price * pos.quantity * rate) if price else cost_cny
-            pnl_cny = (mv_cny - cost_cny) if price else 0.0
-            key = (stock.market, stock.symbol)
-            if key in seen:  # 多账户同一标的合并
-                h = seen[key]
-                h["quantity"] += pos.quantity
-                h["market_value"] += mv_cny
-                h["unrealized_pnl"] += pnl_cny
-            else:
-                h = {
-                    "symbol": stock.symbol,
-                    "market": stock.market,
-                    "name": stock.name,
-                    "quantity": pos.quantity,
-                    "fx": rate,
-                    "market_value": mv_cny,
-                    "unrealized_pnl": pnl_cny,
-                    "strategy_code": pos.trading_style or "",
-                }
-                seen[key] = h
-                out.append(h)
-    return out
+def _gather_holdings(db: Session) -> list[dict] | None:
+    scope = read_scope(db)
+    summary, _, _ = value_portfolio(db, scope, target=scope.base_currency, quote_loader=_fetch_quotes_for_stocks)
+    return diagnostic_holdings(summary)
 
 
 @router.get("/portfolio/diagnostics")
@@ -719,21 +545,27 @@ def portfolio_diagnostics(db: Session = Depends(get_db)):
     """真实持仓组合诊断:集中度(HHI)/最大单仓/市场分布/风险提示(只读)。"""
     from src.modules.portfolio.portfolio_diagnostics import diagnose_positions
 
-    return diagnose_positions(_gather_holdings(db))
+    holdings = _gather_holdings(db)
+    scope = read_scope(db)
+    if holdings is None:
+        return {"empty": True, "reason": "valuation_unavailable", "currency": scope.base_currency}
+    return {**diagnose_positions(holdings), "currency": scope.base_currency}
 
 
 @router.get("/portfolio/benchmark")
 def portfolio_benchmark(
-    days: int = 60, benchmark: str = "000300", db: Session = Depends(get_db)
+    days: int = 60, benchmark: str | None = None, db: Session = Depends(get_db)
 ):
     """真实持仓组合 vs 基准:超额收益/信息比率/相对回撤 + 归一化净值曲线。"""
     from src.modules.portfolio.portfolio_benchmark import (
-        DEFAULT_BENCHMARK,
         build_portfolio_benchmark,
     )
 
     days = max(20, min(int(days), 250))
-    bcode = benchmark or DEFAULT_BENCHMARK
+    options = benchmark_options(read_scope(db).enabled_ids)
+    bcode = benchmark or next(iter(options), None)
+    if bcode not in options or bcode is None:
+        return {"empty": True, "reason": "benchmark_unavailable", "benchmarks": options}
     sig = _holdings_signature(db)
     if not sig:
         return {"empty": True, "reason": "no_holdings"}
@@ -743,6 +575,8 @@ def portfolio_benchmark(
         return cached
 
     holdings = _gather_holdings(db)
+    if holdings is None:
+        return {"empty": True, "reason": "valuation_unavailable"}
     if not holdings:
         return {"empty": True, "reason": "no_holdings"}
     res = build_portfolio_benchmark(holdings, days=days, benchmark_code=bcode)
@@ -757,8 +591,9 @@ def portfolio_benchmark(
 def portfolio_todos(db: Session = Depends(get_db)):
     """首页空态待办:持仓但未设提醒 / 提醒即将到期(可行动,盘后也不空)。"""
     todos: list[dict] = []
-    accounts = db.query(Account).filter(Account.enabled == True).all()  # noqa: E712
-    held_ids = {p.stock_id for acc in accounts for p in acc.positions}
+    enabled_ids = read_scope(db).enabled_ids
+    held_ids = {row[0] for row in position_query(db).with_entities(Position.stock_id)
+                .filter(Stock.market.in_(enabled_ids)).distinct()}
     if held_ids:
         ruled = {
             r.stock_id
@@ -783,7 +618,9 @@ def portfolio_todos(db: Session = Depends(get_db)):
     soon = now + timedelta(days=3)
     expiring = (
         db.query(PriceAlertRule)
+        .join(Stock, Stock.id == PriceAlertRule.stock_id)
         .filter(
+            Stock.market.in_(enabled_ids),
             PriceAlertRule.enabled == True,  # noqa: E712
             PriceAlertRule.expire_at.isnot(None),
             PriceAlertRule.expire_at >= now,
@@ -807,12 +644,15 @@ def portfolio_todos(db: Session = Depends(get_db)):
 
 
 @router.get("/portfolio/attribution")
-def portfolio_attribution(days: int = 60, benchmark: str = "000300", db: Session = Depends(get_db)):
+def portfolio_attribution(days: int = 60, benchmark: str | None = None, db: Session = Depends(get_db)):
     """近 days 日各持仓对组合收益的贡献(谁拖累/贡献),降序。"""
-    from src.modules.portfolio.portfolio_benchmark import DEFAULT_BENCHMARK, build_attribution
+    from src.modules.portfolio.portfolio_benchmark import build_attribution
 
     days = max(20, min(int(days), 250))
-    bcode = benchmark or DEFAULT_BENCHMARK
+    options = benchmark_options(read_scope(db).enabled_ids)
+    bcode = benchmark or next(iter(options), None)
+    if bcode not in options or bcode is None:
+        return {"items": [], "reason": "benchmark_unavailable", "benchmarks": options}
     sig = _holdings_signature(db)
     if not sig:
         return {"items": []}
@@ -822,6 +662,8 @@ def portfolio_attribution(days: int = 60, benchmark: str = "000300", db: Session
         return cached
 
     holdings = _gather_holdings(db)
+    if holdings is None:
+        return {"items": [], "reason": "valuation_unavailable"}
     if not holdings:
         return {"items": []}
     items = build_attribution(holdings, days=days, benchmark_code=bcode)
@@ -832,14 +674,12 @@ def portfolio_attribution(days: int = 60, benchmark: str = "000300", db: Session
 
 
 def _gather_account_totals(db: Session, *, market_value: float) -> dict:
-    """Use the same enabled-account scope as holdings; cash is stored in CNY.
-
-    Reuse the already-valued holdings instead of fetching quotes a second time.
-    Non-positive equity has no meaningful exposure ratio (not zero exposure).
-    """
-    cash = float(db.query(func.sum(Account.available_funds)).filter(
-        Account.enabled == True  # noqa: E712
-    ).scalar() or 0.0)
+    """Calculate total equity and exposure from complete enabled-account cash."""
+    scope = read_scope(db)
+    summary, _, _ = value_portfolio(db, scope, target=scope.base_currency, include_quotes=False)
+    cash = summary["total"]["cash"]["value"]
+    if cash is None:
+        return {"available_funds": None, "total_assets": None, "equity_ratio": None}
     total = market_value + cash
     return {
         "available_funds": round(cash, 2),
@@ -857,22 +697,29 @@ def _prepare_portfolio_review(model_id, bind):
         from src.platform.language import resolve_report_language
 
         holdings = _gather_holdings(db)
+        if holdings is None:
+            return {"empty": True, "reason": "valuation_unavailable"}
         if not holdings:
             return {"empty": True, "reason": "no_holdings"}
 
         diag = diagnose_positions(holdings)
         totals = _gather_account_totals(db, market_value=diag["total_market_value"])
-        bench = build_portfolio_benchmark(holdings, days=60) or {}
-        attr = build_attribution(holdings, days=60)
+        if totals["available_funds"] is None:
+            return {"empty": True, "reason": "valuation_unavailable"}
+        scope = read_scope(db)
+        currency = scope.base_currency
+        benchmark = next(iter(benchmark_options(scope.enabled_ids)), None)
+        bench = (build_portfolio_benchmark(holdings, days=60, benchmark_code=benchmark) or {}) if benchmark else {}
+        attr = build_attribution(holdings, days=60, benchmark_code=benchmark) if benchmark else []
         top = attr[:3]
         worst = list(reversed(attr[-3:])) if len(attr) > 3 else []
 
         english = resolve_report_language(db) == "en-US"
         lines = (
             [
-                f"{diag['position_count']} holdings; market value {diag['total_market_value']:.0f} CNY; unrealized P&L {diag['total_unrealized_pnl']:.0f} CNY",
+                f"{diag['position_count']} holdings; market value {diag['total_market_value']:.0f} {currency}; unrealized P&L {diag['total_unrealized_pnl']:.0f} {currency}",
                 f"Concentration within invested capital: HHI {diag['hhi']}; largest position {diag['max_weight'] * 100:.0f}%",
-                f"Total assets across enabled accounts: {totals['total_assets']:.0f} CNY (cash/available funds {totals['available_funds']:.0f} CNY)",
+                f"Total assets across enabled accounts: {totals['total_assets']:.0f} {currency} (cash/available funds {totals['available_funds']:.0f} {currency})",
                 (f"Total-asset exposure: equities are {totals['equity_ratio'] * 100:.1f}% of total assets"
                  if totals['equity_ratio'] is not None else "Total-asset exposure: unavailable because total assets are not positive"),
             ]
@@ -880,7 +727,7 @@ def _prepare_portfolio_review(model_id, bind):
             else [
                 f"持仓 {diag['position_count']} 只,总市值 {diag['total_market_value']:.0f},浮盈 {diag['total_unrealized_pnl']:.0f}",
                 f"持仓内部集中度 HHI {diag['hhi']},最大单仓占已投资金额 {diag['max_weight'] * 100:.0f}%",
-                f"启用账户总资产 {totals['total_assets']:.0f} CNY（现金/可用资金 {totals['available_funds']:.0f} CNY）",
+                f"启用账户总资产 {totals['total_assets']:.0f} {currency}（现金/可用资金 {totals['available_funds']:.0f} {currency}）",
                 (f"总资产敞口：权益类仓位占总资产 {totals['equity_ratio'] * 100:.1f}%"
                  if totals['equity_ratio'] is not None else "总资产敞口：总资产非正，比例不可计算"),
             ]
@@ -897,7 +744,7 @@ def _prepare_portfolio_review(model_id, bind):
                      f"相对回撤 {bench.get('relative_drawdown')}%"
             )
         if diag.get("by_market"):
-            prefix = "Market distribution within holdings (CNY): " if english else "持仓内部市场分布（市值 CNY）:"
+            prefix = f"Market distribution within holdings ({currency}): " if english else f"持仓内部市场分布（市值 {currency}）："
             lines.append(prefix + ", ".join(f"{k} {v:.0f}" for k, v in diag["by_market"].items()))
         if diag.get("alerts"):
             if english:
@@ -933,7 +780,7 @@ def _prepare_portfolio_review(model_id, bind):
         )
         user_content = ("Portfolio overview:\n" if english else "组合概况:\n") + "\n".join(lines)
         return {"client": get_configured_failover_client(db, model_id), "system_prompt": system_prompt,
-                "user_content": user_content, "result": {"top": top, "worst": worst, "diagnostics": diag, "benchmark": bench, "account_totals": totals}}
+                "user_content": user_content, "result": {"top": top, "worst": worst, "diagnostics": {**diag, "currency": currency}, "benchmark": bench, "account_totals": totals}}
 
 
 @router.post("/portfolio/ai-review")

@@ -6,6 +6,7 @@ HTTP 中间件、认证依赖和各模块 router；具体业务规则仍由 ``mo
 """
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.modules.administration.api import (
@@ -31,6 +32,7 @@ from src.modules.market.api import (
     discovery,
     klines,
     market,
+    markets,
     news,
     price_alerts,
     quotes,
@@ -46,6 +48,8 @@ from src.modules.research.api import (
     recommendations,
 )
 from src.modules.strategy.api import factors
+from src.platform.markets.scope import MarketScopeError
+from src.web.errors import api_error
 from src.web.response import ResponseWrapperMiddleware
 
 app = FastAPI(
@@ -74,6 +78,7 @@ app.include_router(
         get_app_version=get_app_version,
         get_avatar_data_url=settings.avatar_data_url,
         get_portfolio_summary=lambda db: accounts.get_portfolio_summary(db=db),
+        get_base_portfolio_summary=lambda db: accounts.get_portfolio_summary(db=db, valuation="base"),
         load_positions_without_quotes=lambda db, account_id: accounts.get_portfolio_summary(
             account_id=account_id, include_quotes=False, db=db,
         ),
@@ -88,6 +93,22 @@ app.include_router(market.router, prefix="/api/market", tags=["market"])
 
 # 需要登录的路由
 protected = [Depends(get_current_user)]
+
+
+def require_management_session(user=Depends(get_current_user)) -> None:
+    if user is None:
+        raise api_error(401, "auth_required", "请先初始化密码并登录")
+
+
+@app.exception_handler(MarketScopeError)
+async def market_scope_error(_request: Request, exc: MarketScopeError):
+    return JSONResponse(
+        status_code=exc.status_code, content={"detail": {"code": exc.code, "message": exc.message}},
+    )
+
+
+app.include_router(markets.router, prefix="/api/markets", tags=["markets"],
+                   dependencies=[Depends(require_management_session)])
 app.include_router(onboarding.router, prefix="/api/onboarding", tags=["onboarding"], dependencies=protected)
 app.include_router(
     stocks.router, prefix="/api/stocks", tags=["stocks"], dependencies=protected
@@ -104,6 +125,8 @@ app.include_router(
 app.include_router(
     accounts.router, prefix="/api", tags=["accounts"], dependencies=protected
 )
+app.include_router(accounts.private_router, prefix="/api", tags=["accounts"],
+                   dependencies=[Depends(require_management_session)])
 app.include_router(
     agents.router, prefix="/api/agents", tags=["agents"], dependencies=protected
 )

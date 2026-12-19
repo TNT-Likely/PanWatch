@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 
 from src.modules.portfolio.quantity import normalize_quantity, validate_position_quantity
 from src.platform.marketdata.instruments import infer_asset_type
+from src.platform.markets.resolver import resolve_symbol
+from src.platform.markets.scope import MarketScopeError, read_scope, require_current_scope, require_enabled
 from src.platform.persistence.models import AIModel, AIService, Account, Position, Stock
 
 CSV_TEMPLATE = (
@@ -25,12 +27,7 @@ CSV_TEMPLATE = (
 
 _MAX_IMAGE_BYTES = 6 * 1024 * 1024
 _DATA_URL_RE = re.compile(r"^data:(image/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
-_MARKET_ALIASES = {
-    "CN": "CN", "A": "CN", "SH": "CN", "SZ": "CN", "BJ": "CN", "A股": "CN", "沪A": "CN", "深A": "CN",
-    "HK": "HK", "港股": "HK", "H股": "HK", "US": "US", "美股": "US", "NASDAQ": "US", "NYSE": "US",
-}
 _STYLE_ALIASES = {"short": "short", "短线": "short", "swing": "swing", "波段": "swing", "long": "long", "长线": "long"}
-_SUFFIX_MARKET = {"SH": "CN", "SS": "CN", "SZ": "CN", "BJ": "CN", "HK": "HK", "US": "US"}
 
 
 class PositionImportError(ValueError):
@@ -47,38 +44,16 @@ def normalize_import_symbol(raw_symbol: Any, raw_market: Any = None) -> tuple[st
     if not text:
         raise PositionImportError("股票代码不能为空")
 
-    inferred: str | None = None
-    if "." in text and text.rsplit(".", 1)[1] in _SUFFIX_MARKET:
-        text, tail = text.rsplit(".", 1)
-        inferred = _SUFFIX_MARKET[tail]
-    elif re.match(r"^(SH|SZ|BJ)\d{6}$", text):
-        text, inferred = text[2:], "CN"
-    elif re.match(r"^HK\d{1,5}$", text):
-        text, inferred = text[2:], "HK"
-
-    explicit = str(raw_market or "").strip()
-    market = _MARKET_ALIASES.get(explicit.upper()) or _MARKET_ALIASES.get(explicit)
-    if explicit and not market:
-        raise PositionImportError(f"不支持的市场: {explicit}（仅支持 CN/HK/US）")
-    if not market:
-        market = inferred or (
-            "CN" if re.match(r"^\d{6}$", text) else
-            "HK" if re.match(r"^\d{1,5}$", text) else
-            "US" if re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", text) else None
-        )
-        if not market:
-            raise PositionImportError(f"无法识别代码市场: {raw_symbol}")
-
-    if market == "CN" and not re.match(r"^\d{6}$", text):
-        raise PositionImportError(f"A 股代码应为 6 位数字: {raw_symbol}")
-    if market == "HK":
-        if not re.match(r"^\d{1,5}$", text):
-            raise PositionImportError(f"港股代码应为 1-5 位数字: {raw_symbol}")
-        text = text.zfill(5)
-    elif market == "US" and not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", text):
-        raise PositionImportError(f"美股代码格式无效: {raw_symbol}")
-    return text, market
-
+    try:
+        matches = resolve_symbol(text, str(raw_market or "").strip() or None)
+    except ValueError as exc:
+        raise PositionImportError(f"代码或市场无效: {raw_symbol} / {raw_market or ''}") from exc
+    if not matches:
+        raise PositionImportError(f"无法识别代码市场: {raw_symbol}")
+    if len(matches) != 1:
+        raise PositionImportError(f"代码匹配多个市场，请指定市场: {raw_symbol}")
+    match = matches[0]
+    return match.symbol, match.market
 
 def _pick(row: dict, *keys: str) -> Any:
     lowered = {str(k).strip().lower(): v for k, v in row.items()}
@@ -219,6 +194,7 @@ def preview_or_apply_positions(
     if len(rows) > 100:
         raise PositionImportError("单次最多导入 100 条持仓")
 
+    scope = read_scope(db)
     all_accounts = db.query(Account).order_by(Account.id.asc()).all()
     acc_by_id, acc_by_name = {a.id: a for a in all_accounts}, {a.name: a for a in all_accounts}
     if default_account_id is not None and default_account_id not in acc_by_id:
@@ -238,6 +214,11 @@ def preview_or_apply_positions(
                 _pick(raw, "symbol", "code", "ticker", "代码", "股票代码", "证券代码"),
                 _pick(raw, "market", "市场"),
             )
+            require_enabled(scope, market)
+            match, = resolve_symbol(symbol, market)
+            raw_currency = _pick(raw, "currency", "币种")
+            if raw_currency and str(raw_currency).strip().upper() != match.currency:
+                raise PositionImportError(f"币种与标的原币 {match.currency} 不一致")
             qty_raw = _pick(raw, "quantity", "shares", "qty", "数量", "持仓", "持仓数量", "股数")
             if isinstance(qty_raw, bool) or qty_raw in (None, ""):
                 raise PositionImportError("quantity 必须是大于 0 的数字")
@@ -292,8 +273,8 @@ def preview_or_apply_positions(
                 "previous_quantity": normalize_quantity(ex.quantity) if ex else None,
                 "previous_cost_price": float(ex.cost_price) if ex else None,
             })
-        except (PositionImportError, ValueError) as exc:
-            errors.append({"row": idx, "error": str(exc)})
+        except (PositionImportError, MarketScopeError, ValueError) as exc:
+            errors.append({"row": idx, "error": str(exc), "error_code": getattr(exc, "code", "position_import_invalid")})
 
     to_create = sum(1 for i in parsed if i["action"] == "create")
     if dry_run:
@@ -311,6 +292,7 @@ def preview_or_apply_positions(
         raise PositionImportError(f"批量导入已中止（未写入任何数据）：存在 {len(errors)} 条错误，首条在第 {errors[0]['row']} 行：{errors[0]['error']}")
 
     created_n = updated_n = 0
+    require_current_scope(db, scope)
     try:
         for item in parsed:
             acc = acc_by_name.get(item["account_name"])

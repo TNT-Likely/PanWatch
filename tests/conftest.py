@@ -35,6 +35,26 @@ def pytest_addoption(parser: pytest.Parser):
     )
 
 
+@pytest.fixture
+def portfolio_fx(monkeypatch):
+    """Serve deterministic portfolio FX quotes at the provider boundary."""
+    from decimal import Decimal
+    from src.platform.marketdata.fx_service import FxQuote, fx_service
+
+    rates = {"fx_shkdcny": Decimal("0.9"), "fx_susdcny": Decimal("7")}
+    calls = []
+
+    def fetch(ticker, now):
+        calls.append(ticker)
+        rate = rates.get(ticker)
+        return FxQuote(rate, now, source="test") if rate is not None else None
+
+    monkeypatch.setattr(fx_service, "_fetch", fetch)
+    monkeypatch.setattr(fx_service, "_quotes", {})
+    monkeypatch.setattr(fx_service, "_last_attempt", {})
+    return rates, calls
+
+
 @pytest.fixture(autouse=True)
 def _suppress_notifications(request, monkeypatch):
     """自动屏蔽通知发送，除非传入 --notify。"""

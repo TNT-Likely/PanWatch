@@ -28,7 +28,7 @@ def db():
 
 
 @pytest.mark.parametrize("markets", [[], ["CN"], ["HK"], ["US"], ["CN", "HK", "US"]])
-def test_holdings_only_request_exchange_rates_for_held_markets(db, monkeypatch, markets):
+def test_holdings_only_request_exchange_rates_for_held_markets(db, monkeypatch, markets, portfolio_fx):
     account = Account(name="Test", enabled=True)
     db.add(account)
     db.flush()
@@ -38,17 +38,15 @@ def test_holdings_only_request_exchange_rates_for_held_markets(db, monkeypatch, 
         db.flush()
         db.add(Position(account_id=account.id, stock_id=stock.id, cost_price=10, quantity=100))
     db.commit()
-    hkd, usd = Mock(return_value=0.9), Mock(return_value=7.0)
-    monkeypatch.setattr(accounts, "get_hkd_cny_rate", hkd)
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", usd)
     monkeypatch.setattr(accounts, "_fetch_quotes_for_stocks", lambda stocks: {
         (stock.market, stock.symbol): {"current_price": 12} for stock in stocks
     })
 
     result = accounts._gather_holdings(db)
 
-    assert hkd.call_count == int("HK" in markets)
-    assert usd.call_count == int("US" in markets)
+    _, calls = portfolio_fx
+    assert calls.count("fx_shkdcny") == int("HK" in markets)
+    assert calls.count("fx_susdcny") == int("US" in markets)
     for item in result:
         fx = {"CN": 1, "HK": 0.9, "US": 7}[item["market"]]
         assert item["market_value"] == pytest.approx(1200 * fx)

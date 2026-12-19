@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from src.platform.markets.scope import active_scope, require_current_scope
 from src.platform.marketdata.outcome_prices import completed_outcome_bar
 
 import asyncio
@@ -132,10 +133,7 @@ def _safe_float(value) -> float | None:
 
 
 def _to_market(value: str | None) -> MarketCode:
-    try:
-        return MarketCode((value or "CN").strip().upper())
-    except Exception:
-        return MarketCode.CN
+    return MarketCode((value or "CN").strip().upper())
 
 
 def _resolve_market_scan_proxy() -> str | None:
@@ -298,6 +296,7 @@ def _load_quote_fallbacks(
             db.query(StockSuggestion)
             .filter(
                 StockSuggestion.stock_symbol.in_(symbols),
+                StockSuggestion.stock_market.in_({key.split(":", 1)[0] for key in keys}),
                 StockSuggestion.agent_name == "intraday_monitor",
                 StockSuggestion.created_at >= cutoff,
             )
@@ -310,7 +309,7 @@ def _load_quote_fallbacks(
 
     fallback: dict[str, dict] = {}
     for row in rows:
-        key = f"{_to_market(row.stock_market).value}:{row.stock_symbol}"
+        key = f"{row.stock_market}:{row.stock_symbol}"
         if key not in keys or key in fallback:
             continue
         quote = _extract_price_from_meta(row.meta or {})
@@ -340,6 +339,7 @@ def _load_kline_fallbacks(
             db.query(EntryCandidate)
             .filter(
                 EntryCandidate.stock_symbol.in_(symbols),
+                EntryCandidate.stock_market.in_({key.split(":", 1)[0] for key in keys}),
                 EntryCandidate.snapshot_date >= cutoff_day,
             )
             .order_by(EntryCandidate.snapshot_date.desc(), EntryCandidate.updated_at.desc())
@@ -347,7 +347,7 @@ def _load_kline_fallbacks(
             .all()
         )
         for row in rows:
-            key = f"{_to_market(row.stock_market).value}:{row.stock_symbol}"
+            key = f"{row.stock_market}:{row.stock_symbol}"
             if key not in keys or key in fallback:
                 continue
             kline = _extract_kline_from_meta(row.meta if isinstance(row.meta, dict) else {})
@@ -361,6 +361,7 @@ def _load_kline_fallbacks(
             db.query(StockSuggestion)
             .filter(
                 StockSuggestion.stock_symbol.in_(symbols),
+                StockSuggestion.stock_market.in_({key.split(":", 1)[0] for key in keys}),
                 StockSuggestion.created_at >= cutoff_time,
                 StockSuggestion.agent_name.in_(("intraday_monitor", "premarket_outlook", "daily_report")),
             )
@@ -369,7 +370,7 @@ def _load_kline_fallbacks(
             .all()
         )
         for row in srows:
-            key = f"{_to_market(row.stock_market).value}:{row.stock_symbol}"
+            key = f"{row.stock_market}:{row.stock_symbol}"
             if key not in keys or key in fallback:
                 continue
             kline = _extract_kline_from_meta(row.meta if isinstance(row.meta, dict) else {})
@@ -983,7 +984,8 @@ def _load_market_scan_inputs(limit_per_market: int = 60, *, markets: list[str] |
     safe_limit = max(20, int(limit_per_market))
     min_required = min(max(12, int(safe_limit * 0.55)), safe_limit)
 
-    for market in (("CN", "HK", "US") if markets is None else markets):
+    selected = active_scope().enabled_ids if markets is None else markets
+    for market in selected:
         try:
             turnover = _run_async(
                 collector.fetch_hot_stocks(
@@ -1104,7 +1106,7 @@ def _load_market_scan_inputs(limit_per_market: int = 60, *, markets: list[str] |
                 )
 
     # Final per-market cap and stable ordering.
-    for market in (("CN", "HK", "US") if markets is None else markets):
+    for market in selected:
         keys = [k for k in result.keys() if k.startswith(f"{market}:")]
         if len(keys) <= safe_limit:
             continue
@@ -1117,14 +1119,15 @@ def _load_market_scan_inputs(limit_per_market: int = 60, *, markets: list[str] |
     return result
 
 
-def _persist_market_scan_snapshot(snapshot: str, market_scan_map: dict[str, dict], *, markets: list[str] | None = None) -> None:
+def _persist_market_scan_snapshot(snapshot: str, market_scan_map: dict[str, dict], *, markets: list[str], scope) -> None:
     if not snapshot:
         return
     db = SessionLocal()
     try:
+        require_current_scope(db, scope)
         db.query(MarketScanSnapshot).filter(
             MarketScanSnapshot.snapshot_date == snapshot,
-            MarketScanSnapshot.stock_market.in_(markets) if markets is not None else True,
+            MarketScanSnapshot.stock_market.in_(markets),
         ).delete(synchronize_session=False)
         rows = sorted(
             market_scan_map.values(),
@@ -1136,7 +1139,7 @@ def _persist_market_scan_snapshot(snapshot: str, market_scan_map: dict[str, dict
         for item in rows:
             symbol = str(item.get("symbol") or "").strip()
             market = str(item.get("market") or "CN").strip().upper() or "CN"
-            if not symbol:
+            if not symbol or market not in markets:
                 continue
             quote = item.get("quote_seed") if isinstance(item.get("quote_seed"), dict) else {}
             meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
@@ -1212,17 +1215,19 @@ def _format_candidate_row(row: EntryCandidate) -> dict:
     }
 
 
-def _load_latest_suggestions(limit: int = 300) -> list[StockSuggestion]:
+def _load_latest_suggestions(limit: int = 300, *, markets=None) -> list[StockSuggestion]:
     db = SessionLocal()
     try:
         now = utc_now()
+        selected = active_scope(db).enabled_ids if markets is None else markets
         subquery = (
             db.query(
                 StockSuggestion.stock_symbol,
                 StockSuggestion.stock_market,
                 func.max(StockSuggestion.id).label("max_id"),
             )
-            .filter(StockSuggestion.agent_name.notin_(RETIRED_AGENT_NAMES))
+            .filter(StockSuggestion.agent_name.notin_(RETIRED_AGENT_NAMES),
+                    StockSuggestion.stock_market.in_(selected))
             .group_by(StockSuggestion.stock_symbol, StockSuggestion.stock_market)
             .subquery()
         )
@@ -1260,17 +1265,17 @@ def refresh_entry_candidates(
     markets: list[str] | None = None,
 ) -> dict:
     snapshot = (snapshot_date or date.today().strftime("%Y-%m-%d")).strip()
-    if markets == []:
+    scope = active_scope()
+    requested = set(markets) if markets is not None else set(scope.enabled_ids)
+    selected = [market for market in scope.enabled_ids if market in requested]
+    if not selected:
         return {"snapshot_date": snapshot, "count": 0, "items": []}
-    suggestions = _load_latest_suggestions(limit=max_inputs)
-    if markets is not None:
-        suggestions = [s for s in suggestions if s.stock_market in markets]
-    scan_kwargs = {"markets": markets} if markets is not None else {}
-    market_scan_map = _load_market_scan_inputs(limit_per_market=max(20, int(market_scan_limit)), **scan_kwargs)
-    _persist_market_scan_snapshot(snapshot, market_scan_map, **scan_kwargs)
+    suggestions = _load_latest_suggestions(limit=max_inputs, markets=selected)
+    market_scan_map = _load_market_scan_inputs(limit_per_market=max(20, int(market_scan_limit)), markets=selected)
+    _persist_market_scan_snapshot(snapshot, market_scan_map, markets=selected, scope=scope)
     holding_keys = _load_holding_keys()
 
-    input_map: dict[str, dict] = dict(market_scan_map)
+    input_map = {key: row for key, row in market_scan_map.items() if row["market"] in selected}
     for s in suggestions:
         market = _to_market(s.stock_market).value
         symbol = (s.stock_symbol or "").strip()
@@ -1384,9 +1389,10 @@ def refresh_entry_candidates(
     db = SessionLocal()
     items: list[dict] = []
     try:
+        require_current_scope(db, scope)
         db.query(EntryCandidate).filter(
             EntryCandidate.snapshot_date == snapshot,
-            EntryCandidate.stock_market.in_(markets) if markets is not None else True,
+            EntryCandidate.stock_market.in_(selected),
         ).delete(synchronize_session=False)
 
         for key, inp in input_map.items():
@@ -1537,6 +1543,7 @@ def refresh_entry_candidates(
             db.add(row)
             items.append(_format_candidate_row(row))
 
+        require_current_scope(db, scope)
         db.commit()
     except Exception as e:
         db.rollback()
@@ -1574,10 +1581,14 @@ def list_entry_candidates(
     def _query_rows():
         db = SessionLocal()
         try:
+            market_filter = (market or "").strip().upper()
+            enabled = tuple(code for code in active_scope(db).enabled_ids
+                            if not market_filter or market_filter == code)
             snapshot = (snapshot_date or "").strip()
             if not snapshot:
                 latest = (
                     db.query(EntryCandidate.snapshot_date)
+                    .filter(EntryCandidate.stock_market.in_(enabled))
                     .order_by(EntryCandidate.snapshot_date.desc())
                     .first()
                 )
@@ -1585,10 +1596,8 @@ def list_entry_candidates(
             if not snapshot:
                 return "", []
 
-            q = db.query(EntryCandidate).filter(EntryCandidate.snapshot_date == snapshot)
-            mkt = (market or "").strip().upper()
-            if mkt:
-                q = q.filter(EntryCandidate.stock_market == mkt)
+            q = db.query(EntryCandidate).filter(EntryCandidate.snapshot_date == snapshot,
+                                                EntryCandidate.stock_market.in_(enabled))
             st = (status or "").strip().lower()
             if st and st != "all":
                 q = q.filter(EntryCandidate.status == st)
@@ -1656,11 +1665,13 @@ def evaluate_entry_candidate_outcomes(
 
     db = SessionLocal()
     try:
+        scope = active_scope(db)
         cutoff = date.today() - timedelta(days=max(7, int(snapshot_days)))
         candidates = (
             db.query(EntryCandidate)
             .filter(
                 EntryCandidate.status == "active",
+                EntryCandidate.stock_market.in_(scope.enabled_ids),
                 EntryCandidate.snapshot_date >= cutoff.strftime("%Y-%m-%d"),
             )
             .order_by(EntryCandidate.snapshot_date.desc(), EntryCandidate.score.desc())
@@ -1782,10 +1793,13 @@ def evaluate_entry_candidate_outcomes(
 
             # 分批提交:累计到阈值即落盘,缩短写事务,避免与 60s 调度器并发写长时间持锁
             if pending >= 50:
+                require_current_scope(db, scope)
                 db.commit()
                 pending = 0
 
-        db.commit()
+        if pending:
+            require_current_scope(db, scope)
+            db.commit()
         return stats
     except Exception as e:
         db.rollback()
@@ -1800,8 +1814,10 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
     since = utc_now() - timedelta(days=days)
     db = SessionLocal()
     try:
+        enabled = active_scope(db).enabled_ids
         latest_snapshot_row = (
             db.query(EntryCandidate.snapshot_date)
+            .filter(EntryCandidate.stock_market.in_(enabled))
             .order_by(EntryCandidate.snapshot_date.desc())
             .first()
         )
@@ -1822,6 +1838,7 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
         if latest_snapshot:
             snapshot_rows = (
                 db.query(EntryCandidate.snapshot_date)
+                .filter(EntryCandidate.stock_market.in_(enabled))
                 .distinct()
                 .order_by(EntryCandidate.snapshot_date.desc())
                 .limit(2)
@@ -1835,6 +1852,7 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
             total_active = (
                 db.query(func.count(EntryCandidate.id))
                 .filter(
+                    EntryCandidate.stock_market.in_(enabled),
                     EntryCandidate.snapshot_date == latest_snapshot,
                     EntryCandidate.status == "active",
                 )
@@ -1842,12 +1860,13 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
             ) or 0
             total_snapshot_candidates = (
                 db.query(func.count(EntryCandidate.id))
-                .filter(EntryCandidate.snapshot_date == latest_snapshot)
+                .filter(EntryCandidate.snapshot_date == latest_snapshot, EntryCandidate.stock_market.in_(enabled))
                 .scalar()
             ) or 0
             market_active = (
                 db.query(func.count(EntryCandidate.id))
                 .filter(
+                    EntryCandidate.stock_market.in_(enabled),
                     EntryCandidate.snapshot_date == latest_snapshot,
                     EntryCandidate.status == "active",
                     EntryCandidate.candidate_source.in_(("market_scan", "mixed")),
@@ -1857,6 +1876,7 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
             held_active = (
                 db.query(func.count(EntryCandidate.id))
                 .filter(
+                    EntryCandidate.stock_market.in_(enabled),
                     EntryCandidate.snapshot_date == latest_snapshot,
                     EntryCandidate.status == "active",
                     EntryCandidate.is_holding_snapshot.is_(True),
@@ -1866,6 +1886,7 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
             unheld_active = (
                 db.query(func.count(EntryCandidate.id))
                 .filter(
+                    EntryCandidate.stock_market.in_(enabled),
                     EntryCandidate.snapshot_date == latest_snapshot,
                     EntryCandidate.status == "active",
                     EntryCandidate.is_holding_snapshot.is_(False),
@@ -1878,6 +1899,7 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
                 latest_keys = set(
                     db.query(EntryCandidate.stock_market, EntryCandidate.stock_symbol)
                     .filter(
+                        EntryCandidate.stock_market.in_(enabled),
                         EntryCandidate.snapshot_date == latest_snapshot,
                         EntryCandidate.status == "active",
                     )
@@ -1886,6 +1908,7 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
                 prev_keys = set(
                     db.query(EntryCandidate.stock_market, EntryCandidate.stock_symbol)
                     .filter(
+                        EntryCandidate.stock_market.in_(enabled),
                         EntryCandidate.snapshot_date == previous_snapshot,
                         EntryCandidate.status == "active",
                     )
@@ -1922,6 +1945,7 @@ def get_entry_candidate_stats(*, days: int = 30) -> dict:
                 func.avg(EntryCandidateOutcome.outcome_return_pct).label("avg_ret"),
             )
             .filter(
+                EntryCandidateOutcome.stock_market.in_(enabled),
                 EntryCandidateOutcome.created_at >= since,
                 EntryCandidateOutcome.outcome_status.in_(("evaluated", "hit_target", "hit_stop")),
             )

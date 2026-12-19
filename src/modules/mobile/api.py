@@ -53,6 +53,7 @@ from src.modules.mobile.schemas import (
 from src.modules.mobile.watchlist_overview import (
     PAGE_SIZE, WatchlistOverview, WatchlistTrend, load_watchlist_overview, load_watchlist_trends,
 )
+from src.platform.markets.scope import active_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import MobileDevice, MobileInstallation, MobilePairing, Stock
 from src.web.errors import api_error
@@ -265,6 +266,7 @@ def _device_grant(db: Session, device: MobileDevice, token: str, refresh_token: 
         access_token=token, expires_at=device.access_expires_at or device.expires_at,
         refresh_token=refresh_token, refresh_expires_at=device.expires_at if refresh_token else None,
         watchlist_read=_WATCHLIST_SCOPE in scopes,
+        market_catalog=_WATCHLIST_SCOPE in scopes,
         watchlist_overview=_WATCHLIST_SCOPE in scopes,
         assistant_chat=_WATCHLIST_SCOPE in scopes and _PORTFOLIO_SCOPE in scopes and assistant_enabled(db),
         alerts_manage=_ALERTS_SCOPE in scopes,
@@ -460,6 +462,7 @@ def create_router(
     load_positions_without_quotes: Callable[[Session, int | None], dict],
     read_agent_health: Callable[[Session], dict],
     aggregate_klines: Callable[[list, str], list],
+    get_base_portfolio_summary: Callable[[Session], dict] | None = None,
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(_no_store)])
     password = APIRouter(route_class=PasswordLoginRoute)
@@ -497,6 +500,27 @@ def create_router(
         _verify_device(credentials, db, _PORTFOLIO_SCOPE)
         return MobileResponse(data=build_portfolio(get_portfolio_summary(db)))
 
+    @router.get("/markets")
+    def market_directory(credentials: Bearer, db: DB) -> MobileResponse[dict]:
+        _verify_device(credentials, db, _WATCHLIST_SCOPE)
+        from src.platform.markets.registry import installed_markets
+
+        scope = active_scope(db)
+        return MobileResponse(data={
+            "revision": scope.revision, "catalog_version": scope.catalog_version,
+            "base_currency": scope.base_currency,
+            "markets": [{"id": market.id, "names": market.names, "currency": market.currency,
+                         "timezone": market.timezone}
+                        for market in installed_markets() if scope.contains(market.id)],
+        })
+
+    @router.get("/portfolio/valuation")
+    def portfolio_valuation(credentials: Bearer, db: DB) -> MobileResponse[dict]:
+        _verify_device(credentials, db, _PORTFOLIO_SCOPE)
+        if get_base_portfolio_summary is None:
+            raise api_error(503, "valuation_unavailable", "主货币估值暂不可用")
+        return MobileResponse(data=get_base_portfolio_summary(db))
+
     @router.get("/portfolio/overview")
     def portfolio_overview(credentials: Bearer, db: DB) -> MobileResponse[PortfolioOverview]:
         _verify_device(credentials, db, _PORTFOLIO_SCOPE)
@@ -504,10 +528,11 @@ def create_router(
 
     @router.get("/portfolio/positions")
     def symbol_positions(
-        credentials: Bearer, db: DB, market: Literal["CN", "HK", "US"],
+        credentials: Bearer, db: DB, market: Annotated[str, Query(pattern=r"^[A-Z][A-Z0-9]*$")],
         symbol: Annotated[str, Query(min_length=1, max_length=80)],
     ) -> MobileResponse[list[SymbolHolding]]:
         _verify_device(credentials, db, _PORTFOLIO_SCOPE)
+        require_enabled(active_scope(db), market)
         summary = get_portfolio_summary(db)
         return MobileResponse(data=[
             SymbolHolding(
@@ -516,7 +541,7 @@ def create_router(
                 market=market,
                 quantity=position["quantity"],
                 market_value=position["market_value"],
-                currency={"CN": "CNY", "HK": "HKD", "US": "USD"}[market],
+                currency=position.get("currency") or {"CN": "CNY", "HK": "HKD", "US": "USD"}[market],
                 market_value_cny=position["market_value_cny"],
                 position_id=position["id"],
                 account_id=account["id"],
@@ -544,6 +569,11 @@ def create_router(
         _verify_device(credentials, db, _PORTFOLIO_SCOPE)
         if (market is None) != (symbol is None):
             raise api_error(400, "mobile_contribution_target_incomplete", "请同时提供市场和标的代码。")
+        if market:
+            scope = active_scope(db)
+            if market not in scope.installed_ids:
+                raise api_error(422, "market_unavailable", "市场不可用")
+            require_enabled(scope, market)
         target = FactTarget(market=market, symbol=symbol) if market is not None and symbol is not None else None
         summary = get_portfolio_summary(db)
         if account_id is not None:
@@ -569,7 +599,7 @@ def create_router(
     @router.get("/symbols/watchlist")
     def watchlist(credentials: Bearer, db: DB) -> MobileResponse[list[WatchlistSymbol]]:
         _verify_device(credentials, db, _WATCHLIST_SCOPE)
-        rows = db.execute(select(Stock.symbol, Stock.name, Stock.market).order_by(Stock.sort_order, Stock.id))
+        rows = db.execute(select(Stock.symbol, Stock.name, Stock.market).where(Stock.market.in_(active_scope(db).enabled_ids)).order_by(Stock.sort_order, Stock.id))
         return MobileResponse(data=[WatchlistSymbol(symbol=symbol, name=name, market=market) for symbol, name, market in rows])
 
     @router.get("/symbols/watchlist/overview")

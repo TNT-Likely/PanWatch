@@ -6,13 +6,14 @@ import time
 import uuid
 from copy import deepcopy
 
-from sqlalchemy import delete, func, or_, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 
 from src.modules.automation.suggestion_pool import save_suggestion, AGENT_EXPIRY_HOURS
 from src.modules.research.analysis_history import save_analysis
 from src.modules.research.context_store import save_agent_context_run, save_agent_prediction_outcome
 from src.modules.research.signals.actions import normalize_suggestion
+from src.platform.markets.scope import read_scope
 from src.platform.notifications.notify_dedupe import build_notify_dedupe_key
 from src.platform.persistence.database import engine
 from src.platform.persistence.worker import run_db_operation
@@ -30,14 +31,22 @@ def _owned(run_id, owner):
     return (ResearchRun.id == run_id, ResearchRun.status == "running", ResearchRun.lease_owner == owner)
 
 
-async def start(run_id, trace, agent, scope, mode, *, owner, signature, lease_seconds):
+def _run_market_revisions(run, markets):
+    return (run.payload or {}).get("market_revisions", dict.fromkeys(markets, ""))
+
+
+async def start(run_id, trace, agent, scope, mode, *, markets, owner, signature, lease_seconds):
     def apply(db):
+        db.execute(text("BEGIN IMMEDIATE"))
+        market_revisions = read_scope(db).revisions_for(markets)
+        if market_revisions is None:
+            return {"market_scope_changed": True}
         now = time.time()
         recent_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=15)
         lease = {"lease_owner": owner, "lease_until": now + lease_seconds}
         inserted = db.execute(insert(ResearchRun).values(id=run_id, trace_id=trace, agent_name=agent,
             scope_hash=scope, engine=mode, as_of=datetime.now(timezone.utc).isoformat(), status="running",
-            payload={"signature": signature, "groups": {}}, **lease)
+            payload={"signature": signature, "groups": {}, "market_revisions": market_revisions}, **lease)
             .on_conflict_do_nothing(index_elements=["id"])).rowcount
         row = db.get(ResearchRun, run_id)
         if inserted and trace.startswith("sch-"):
@@ -53,7 +62,7 @@ async def start(run_id, trace, agent, scope, mode, *, owner, signature, lease_se
                     ResearchRun.created_at >= recent_cutoff, ResearchRun.lease_until <= now,
                     ResearchRun.payload["signature"].as_string() == signature,
                 ).order_by(ResearchRun.created_at.desc()).first()
-            if prior is not None:
+            if prior is not None and _run_market_revisions(prior, markets) == market_revisions:
                 db.execute(delete(ResearchRun).where(ResearchRun.id == run_id))
                 row, inserted = prior, 0
         if inserted:
@@ -65,12 +74,14 @@ async def start(run_id, trace, agent, scope, mode, *, owner, signature, lease_se
             return {"delivery": payload, "run_id": row.id}
         if row.status != "running":
             return {"ended": True}
+        if _run_market_revisions(row, markets) != market_revisions:
+            return {"market_scope_changed": True}
         # Existing installations have no lease on runs started before the migration.
         expired = or_(ResearchRun.lease_until <= now, (
             ResearchRun.lease_until.is_(None) & (ResearchRun.created_at < recent_cutoff)))
-        payload = row.payload or {}
+        payload = {**(row.payload or {}), "market_revisions": market_revisions}
         if payload.get("signature") != signature:
-            payload = {"signature": signature, "groups": {}}
+            payload = {"signature": signature, "groups": {}, "market_revisions": market_revisions}
         taken = db.execute(update(ResearchRun).where(ResearchRun.id == row.id, ResearchRun.status == "running",
             expired).values(payload=payload, trace_id=trace, **lease)).rowcount
         return {"checkpoint": deepcopy(payload), "run_id": row.id} if taken else {"busy": True}
@@ -112,15 +123,24 @@ async def fail(run_id, reason, *, owner):
 
 async def commit(run_id, agent, prepared, research, result, snapshots, targets, notify, ttl_minutes, *, owner):
     def apply(db):
+        # Serialize with market settings through the result and outbox commit.
+        db.execute(text("BEGIN IMMEDIATE"))
         existing = db.get(ResearchDelivery, run_id)
         if existing:
             return existing.status
-        changed = db.execute(update(ResearchRun).where(*_owned(run_id, owner)).values(
-            status="completed", payload=research.model_dump(mode="json"), finished_at=datetime.now(timezone.utc),
-            as_of=prepared.as_of.isoformat(), lease_owner=None, lease_until=None)).rowcount
-        if not changed:
+        run = db.scalar(select(ResearchRun).where(*_owned(run_id, owner)))
+        if run is None:
             return "stale"
-        run = db.get(ResearchRun, run_id)
+        market_revisions = (run.payload or {}).get("market_revisions")
+        run.status = "completed"
+        run.finished_at = datetime.now(timezone.utc)
+        run.as_of = prepared.as_of.isoformat()
+        run.lease_owner = None
+        run.lease_until = None
+        if market_revisions is None or read_scope(db).revisions_for(market_revisions) != market_revisions:
+            run.payload = {"status": "skipped", "completion": "skipped", "reason": "market_scope_changed"}
+            return "market_scope_changed"
+        run.payload = {**research.model_dump(mode="json"), "market_revisions": market_revisions}
         for artifact in research.artifacts:
             db.add(ResearchArtifact(run_id=run_id, artifact_id=artifact.id, payload=artifact.model_dump(mode="json")))
         newer = db.query(ResearchRun).filter(ResearchRun.agent_name == agent.name,
@@ -169,6 +189,28 @@ async def commit(run_id, agent, prepared, research, result, snapshots, targets, 
     return await transaction(apply)
 
 
+def _delivery_scope_current(db, run_id):
+    run = db.get(ResearchRun, run_id)
+    market_revisions = (run.payload or {}).get("market_revisions") if run else None
+    if market_revisions is None:
+        # Pending deliveries created before market revisions can only resume
+        # when their recorded markets have never been closed.
+        delivery = db.get(ResearchDelivery, run_id)
+        keys = delivery.payload.get("raw_data", {}).get("scope", []) if delivery else []
+        if not keys:
+            return False
+        market_revisions = {key.split(":", 1)[0]: "" for key in keys}
+    return read_scope(db).revisions_for(market_revisions) == market_revisions
+
+
+def _suppress_changed_scope(db, delivery):
+    if _delivery_scope_current(db, delivery.run_id):
+        return False
+    delivery.status = "suppressed"
+    delivery.error = "market_scope_changed"
+    return True
+
+
 async def claim(run_id, channel):
     def apply(db):
         changed = db.execute(update(ResearchOutbox).where(ResearchOutbox.run_id == run_id,
@@ -176,6 +218,8 @@ async def claim(run_id, channel):
         if not changed:
             return False
         row = db.get(ResearchOutbox, (run_id, channel))
+        if _suppress_changed_scope(db, row):
+            return False
         # Claim content/scope atomically against other committed delivery attempts.
         prior = db.query(ResearchOutbox).filter(ResearchOutbox.policy_scope == row.policy_scope,
             ResearchOutbox.run_id != run_id, ResearchOutbox.status.in_(["sent", "sending", "unknown"]),

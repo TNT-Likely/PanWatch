@@ -168,6 +168,15 @@ class AnalysisResult:
     timestamp: datetime = field(default_factory=datetime.now)
 
 
+def market_scope_skipped(agent: "BaseAgent", report_language: str, *, kind: str) -> AnalysisResult:
+    """Result of a run whose target market was switched off, or off and on again, while it was running."""
+    message = (f"Market settings changed. The {kind} was skipped." if report_language == "en-US"
+               else f"市场设置已变更，已跳过本次{'研究' if kind == 'research' else '分析'}。")
+    return AnalysisResult(agent.name, agent.display_name, message, raw_data={
+        "skipped": True, "completion": "skipped", "research_reason": "market_scope_changed", "notified": False,
+    })
+
+
 class BaseAgent(ABC):
     """Agent 抽象基类"""
 

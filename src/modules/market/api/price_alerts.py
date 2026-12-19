@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from src.platform.runtime.config import Settings
 from src.modules.market import price_alert_service
 from src.modules.market.price_alert_engine import ENGINE
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import PriceAlertDelivery, PriceAlertHit, PriceAlertRule, Stock
 from src.modules.market.monitoring_health import monitoring_health
@@ -112,7 +113,9 @@ def _to_response(rule: PriceAlertRule) -> dict:
 def list_alert_rules(db: Session = Depends(get_db)):
     rows = price_alert_service.list_alert_rules(db, limit=None)
     # Preserve the existing list contract; health has a bounded separate view.
-    return [_to_response(r) for r in rows]
+    scope = active_scope(db)
+    return [{**_to_response(r), "market_paused": not scope.contains(r.stock.market)}
+            for r in rows if r.stock is not None]
 
 
 @router.get("/health")
@@ -172,6 +175,7 @@ def toggle_alert_rule(rule_id: int, body: ToggleBody, db: Session = Depends(get_
     row = db.query(PriceAlertRule).filter(PriceAlertRule.id == rule_id).first()
     if not row:
         raise api_error(404, "price_alert_not_found", "规则不存在")
+    require_enabled(require_current_scope(db, active_scope(db)), row.stock.market)
     row.enabled = bool(body.enabled)
     db.commit()
     db.refresh(row)

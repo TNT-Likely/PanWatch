@@ -186,14 +186,18 @@ class MarketData:
         腾讯兜底修两类缺口:①东财 push2his 被代理/风控掐时 CN/HK 指数仍有数;
         ②美股指数(IXIC/DJI/INX)东财无 secid,腾讯可出(仅最近几根,短但可用)。返回 list[Bar]。
         """
-        c = str(code).strip()
-        secid = INDEX_SECID.get(c) or INDEX_SECID.get(c.upper())
+        c = str(code).strip().upper()
+        lookup = getattr(self.config, "index_symbols_for", None)
+        symbols = lookup(market, c) if lookup else {
+            "eastmoney": INDEX_SECID.get(c), "tencent": INDEX_TENCENT.get(c),
+        }
+        secid = symbols.get("eastmoney")
         if secid:
             from marketdata.vendors.kline import fetch_eastmoney_kline
             bars = fetch_eastmoney_kline(secid, days)
             if bars:
                 return bars
-        tsym = INDEX_TENCENT.get(c) or INDEX_TENCENT.get(c.upper())
+        tsym = symbols.get("tencent")
         if tsym:
             from marketdata.vendors.kline import fetch_tencent_kline_raw
             return fetch_tencent_kline_raw(tsym, days)

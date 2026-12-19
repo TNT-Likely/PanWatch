@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from pan_investment_research import ResearchInput, ResearchPolicy, ResearchResult
 from pan_investment_research.budget import Budget
 
-from src.modules.automation.base import AnalysisResult
+from src.modules.automation.base import AnalysisResult, market_scope_skipped
 from src.modules.research.signals.actions import normalize_suggestion
 from src.platform.observability.log_context import get_log_context
 from src.platform.persistence.json_safe import to_jsonable
@@ -45,6 +45,7 @@ def scope_policy(policy, config, targets):
 async def deliver(run_id, result, targets):
     result.raw_data.setdefault("notified", False)
     for key, notifier in targets:
+        # The claim checks the market scope in the same transaction that marks the row as sending.
         if await repository.claim(run_id, key):
             try:
                 outcome = await asyncio.wait_for(notifier.notify_with_result(result.title, result.content), 10)
@@ -75,8 +76,11 @@ async def execute(agent, context, config):
         "models": [label for _, label in getattr(context.ai_client, "candidates", [])],
         **({"premarket_openings": {market: opening.isoformat() for market, opening in openings.items()}} if openings else {}),
     }, sort_keys=True).encode()).hexdigest()
-    prior = await repository.start(run_id, trace, agent.name, scope, mode, owner=owner,
+    prior = await repository.start(run_id, trace, agent.name, scope, mode,
+                                   markets={stock.market.value for stock in context.watchlist}, owner=owner,
                                    signature=signature, lease_seconds=lease_seconds) or {}
+    if prior.get("market_scope_changed"):
+        return market_scope_skipped(agent, context.report_language, kind="research")
     run_id = prior.get("run_id", run_id)
     targets = context.notifier.delivery_targets() if hasattr(context.notifier, "delivery_targets") else [("configured", context.notifier)]
     can_notify = not getattr(context, "suppress_notify", False) and not (
@@ -157,6 +161,8 @@ async def execute(agent, context, config):
         ttl = (0 if getattr(agent, "bypass_throttle", False) else agent.throttle_minutes) if agent.name == "intraday_monitor" else agent._notify_dedupe_ttl_minutes(context)
         status = await repository.commit(run_id, agent, prepared, research, result, snapshots,
                                         [key for key, _ in targets], notify, ttl, owner=owner)
+        if status == "market_scope_changed":
+            return market_scope_skipped(agent, context.report_language, kind="research")
         if status != "stale" and research.completion in {"complete", "skipped"}:
             from .signals import acknowledge
             try:

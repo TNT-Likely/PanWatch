@@ -15,6 +15,7 @@ class SourceConfig:
     enabled: bool = True
     config: dict = field(default_factory=dict)   # 凭证/参数:token / cookies / proxy ...
     supports_batch: bool = False
+    protocol: dict = field(default_factory=dict)
 
 
 @runtime_checkable

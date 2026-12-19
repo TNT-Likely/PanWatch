@@ -190,7 +190,9 @@ class ContextMaintenanceScheduler:
         """定时刷新机会池（候选 + 策略信号）。全市场休市日跳过。"""
         from src.platform.scheduling.trading_calendar import eligible_markets
 
-        markets = eligible_markets()
+        from src.platform.markets.scope import active_scope
+
+        markets = eligible_markets(active_scope().enabled_ids)
         if not markets:
             logger.debug("[上下文维护] 非交易日，跳过机会刷新")
             return

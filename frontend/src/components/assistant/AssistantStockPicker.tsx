@@ -2,6 +2,7 @@ import { ArrowLeft, Loader2, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { fetchAPI } from '@panwatch/api'
 import { useTranslation } from 'react-i18next'
+import { useMarketOptions } from '@/components/MarketCatalog'
 
 export interface AssistantStockSearchResult {
   symbol: string
@@ -18,8 +19,9 @@ interface AssistantStockPickerProps {
 export function AssistantStockPicker({ onSelect, onCancel, disabled = false }: AssistantStockPickerProps) {
   const { t } = useTranslation('configuration')
   const assistantT = t as unknown as (key: string, options?: Record<string, unknown>) => string
-  const markets = ['CN', 'HK', 'US'].map(value => ({ value, label: assistantT(`assistantPage.stockPicker.markets.${value}`) }))
-  const [market, setMarket] = useState('CN')
+  const markets = useMarketOptions()
+  const [selectedMarket, setMarket] = useState('')
+  const market = markets.find(item => item.id === selectedMarket)?.id ?? markets[0]?.id ?? ''
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<AssistantStockSearchResult[]>([])
   const [loading, setLoading] = useState(false)
@@ -27,7 +29,7 @@ export function AssistantStockPicker({ onSelect, onCancel, disabled = false }: A
 
   useEffect(() => {
     const trimmedQuery = query.trim()
-    if (!trimmedQuery) {
+    if (!trimmedQuery || !market) {
       setResults([])
       setLoading(false)
       setError('')
@@ -79,7 +81,7 @@ export function AssistantStockPicker({ onSelect, onCancel, disabled = false }: A
         </div>
       </div>
 
-      <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-accent/40 p-1" role="group" aria-label={assistantT('assistantPage.stockPicker.market')}>
+      <div className="mt-3 flex flex-wrap gap-1 rounded-xl bg-accent/40 p-1" role="group" aria-label={assistantT('assistantPage.stockPicker.market')}>
         {markets.map((item) => (
           <button
             key={item.value}
@@ -87,7 +89,7 @@ export function AssistantStockPicker({ onSelect, onCancel, disabled = false }: A
             onClick={() => setMarket(item.value)}
             disabled={disabled}
             aria-pressed={market === item.value}
-            className={`rounded-lg px-2 py-2 text-[12px] font-medium transition-colors ${
+            className={`flex-1 rounded-lg px-2 py-2 text-[12px] font-medium transition-colors ${
               market === item.value
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground'

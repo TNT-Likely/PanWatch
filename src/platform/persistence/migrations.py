@@ -2524,6 +2524,13 @@ def _m153_research_history_lookup_indexes(conn: Connection) -> None:
         )
 
 
+def _m154_account_cash_currency(conn: Connection) -> None:
+    _add_column_if_missing(
+        conn, "accounts", "cash_currency",
+        "ALTER TABLE accounts ADD COLUMN cash_currency VARCHAR(3) NOT NULL DEFAULT 'CNY'",
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2578,6 +2585,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(151, "fractional_position_quantity", _m151_fractional_position_quantity),
     Migration(152, "ai_model_runtime_options", _m152_ai_model_runtime_options),
     Migration(153, "research_history_lookup_indexes", _m153_research_history_lookup_indexes),
+    Migration(154, "account_cash_currency", _m154_account_cash_currency),
 )
 
 

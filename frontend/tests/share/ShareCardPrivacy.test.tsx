@@ -27,6 +27,11 @@ describe('Share card privacy mode', () => {
     expect(out).toContain('8.5/10')
   })
 
+  it('redacts signed base-currency amounts in ISO suffix notation', () => {
+    expect(redactShareText('−1,250.00 HKD, -26.67 USD, +500 CNY, 3.2%'))
+      .toBe('−***, ***, ***, 3.2%')
+  })
+
   it('masks exact position count in DiagnosticsShareCard by default and reveals when toggled off', async () => {
     const user = userEvent.setup()
     render(

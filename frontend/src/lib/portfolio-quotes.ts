@@ -1,3 +1,5 @@
+import type { ValuationTotals } from './portfolio-valuation'
+
 export interface DisplayQuote {
   current_price: number | null
   change_pct: number | null
@@ -32,6 +34,8 @@ export interface Position {
   daily_pnl: number | null
   daily_pnl_pct: number | null
   exchange_rate: number | null  // 汇率（仅港股）
+  currency?: string
+  market_value_base?: number | null
   daily_move_status?: string
   quote_date?: string | null
 }
@@ -47,9 +51,18 @@ export interface AccountSummary {
   total_daily_pnl: number
   total_assets: number
   positions: Position[]
+  cash?: { currency: string; amount: number; amount_base: number | null }
+  disabled_position_count?: number
+  unavailable_position_count?: number
+  valuation?: ValuationTotals
 }
 
 export interface PortfolioSummary {
+  revision?: string
+  catalog_version?: string
+  base_currency?: string
+  disabled_position_count?: number
+  unavailable_position_count?: number
   accounts: AccountSummary[]
   total: {
     total_market_value: number
@@ -59,6 +72,7 @@ export interface PortfolioSummary {
     total_daily_pnl: number
     available_funds: number
     total_assets: number
+    valuation?: ValuationTotals
   }
   exchange_rates?: {
     HKD_CNY: number
@@ -87,6 +101,7 @@ export const mergePortfolioQuotes = (
   quotes: Record<string, DisplayQuote>
 ): PortfolioSummary | null => {
   if (!portfolio) return null
+  if (portfolio.total.valuation) return portfolio
 
   const hkdRate = portfolio.exchange_rates?.HKD_CNY ?? 0.92
   const usdRate = portfolio.exchange_rates?.USD_CNY ?? 7.25

@@ -32,6 +32,7 @@ export interface Account {
   id: number
   name: string
   available_funds: number
+  cash_currency?: string
   enabled: boolean
 }
 
@@ -74,6 +75,7 @@ export interface StockForm {
 export interface AccountForm {
   name: string
   available_funds: string
+  cash_currency?: string
 }
 
 export interface PositionForm {

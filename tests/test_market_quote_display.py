@@ -78,7 +78,7 @@ def test_us_daily_change_uses_new_york_date(monkeypatch):
     assert fields["change_pct"] == 2
 
 
-def test_portfolio_only_sums_today_for_open_markets(monkeypatch):
+def test_portfolio_only_sums_today_for_open_markets(monkeypatch, portfolio_fx):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
     from src.platform.persistence.database import Base
@@ -100,7 +100,6 @@ def test_portfolio_only_sums_today_for_open_markets(monkeypatch):
                 Position(account_id=account.id, stock_id=us.id, cost_price=30, quantity=2),
             ])
             db.commit()
-            monkeypatch.setattr(api, "get_usd_cny_rate", lambda: 7)
             monkeypatch.setattr(api, "_fetch_quotes_for_stocks", lambda _: {
                 ("CN", "600519"): {"market": "CN", "current_price": 11, "prev_close": 10, "change_pct": 10},
                 ("US", "AAPL"): {"market": "US", "current_price": 50, "prev_close": 40, "change_pct": 25},
@@ -118,8 +117,7 @@ def test_portfolio_only_sums_today_for_open_markets(monkeypatch):
             def forbidden():
                 raise AssertionError("Metadata-only refresh must not call external FX sources")
 
-            monkeypatch.setattr(api, "get_hkd_cny_rate", forbidden)
-            monkeypatch.setattr(api, "get_usd_cny_rate", forbidden)
+            monkeypatch.setattr(api.fx_service, "_fetch", forbidden)
             monkeypatch.setattr(api, "_fetch_quotes_for_stocks", lambda _: forbidden())
             metadata = api.get_portfolio_summary(include_quotes=False, refresh_exchange_rates=False, db=db)
             assert metadata["accounts"][0]["positions"][1]["quantity"] == 2

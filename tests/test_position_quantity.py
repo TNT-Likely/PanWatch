@@ -69,7 +69,7 @@ def test_position_column_is_declared_as_float():
 
 
 @pytest.fixture
-def api(monkeypatch):
+def api(monkeypatch, portfolio_fx):
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
@@ -79,8 +79,6 @@ def api(monkeypatch):
     app.include_router(stocks.router, prefix="/stocks")
     app.include_router(accounts.router)
     app.dependency_overrides[get_db] = lambda: session
-    monkeypatch.setattr(accounts, "get_hkd_cny_rate", lambda: 0.9)
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", lambda: 7.0)
     yield TestClient(app), session
     session.close()
     engine.dispose()

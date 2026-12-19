@@ -189,6 +189,8 @@ def set_avatar(update: SettingUpdate, db: Session = Depends(get_db)):
 
 @router.put("/{key}", response_model=SettingResponse)
 def update_setting(key: str, update: SettingUpdate, db: Session = Depends(get_db)):
+    if key.startswith("markets."):
+        raise api_error(400, "market_settings_readonly", "请从市场设置修改")
     if key.startswith("onboarding."):
         raise api_error(400, "onboarding_progress_readonly", "引导进度由实际操作记录")
     if key == "ui_language" and update.value not in {"zh-CN", "en-US"}:

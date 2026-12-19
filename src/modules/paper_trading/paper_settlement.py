@@ -11,15 +11,14 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from src.platform.markets.registry import get_market, installed_markets
 from src.platform.persistence.models import PaperTradingSettlement, PaperTradingTrade
 from src.platform.scheduling import trading_calendar as calendar
-from src.platform.scheduling.exchange_calendar_data import EARLY_CLOSES
+from src.platform.scheduling.exchange_calendar_data import annual_calendar
 
-SETTLEMENT_DAYS = {"CN": 1, "HK": 2, "US": 1}
-MARKET_TIMEZONES = {"CN": "Asia/Shanghai", "HK": "Asia/Hong_Kong", "US": "America/New_York"}
-# DTC 23034-25: banking holidays with no settlement, despite stock-market trading.
-# https://www.dtcc.com/-/media/Files/pdf/2025/10/15/23034-25.pdf
-US_NON_SETTLEMENT_DAYS = {2026: frozenset((date(2026, 10, 12), date(2026, 11, 11)))}
+SETTLEMENT_CYCLES = {"cn_equity": 1, "hk_cash": 2, "us_cash": 1}
+SETTLEMENT_DAYS = {market.id: SETTLEMENT_CYCLES[market.paper.policy] for market in installed_markets() if market.paper}
+MARKET_TIMEZONES = {market.id: market.timezone for market in installed_markets()}
 
 
 def utc_now() -> datetime:
@@ -34,22 +33,20 @@ def market_date(market: str, stamp: datetime) -> date:
 
 def settlement_date(market: str, traded_at: datetime | None) -> date | None:
     """Count confirmed settlement days, never assuming unpublished weekdays."""
-    if traded_at is None or market not in SETTLEMENT_DAYS:
+    definition = get_market(market)
+    if traded_at is None or not definition or not definition.paper:
         return None
     day = market_date(market, traded_at)
-    remaining = SETTLEMENT_DAYS[market]
+    policy = definition.paper.policy
+    remaining = SETTLEMENT_CYCLES[policy]
     for _ in range(370):
         day += timedelta(days=1)
-        if not calendar.calendar_known(market, day):
-            return None
-        if market == "US" and day.year not in US_NON_SETTLEMENT_DAYS:
+        annual = annual_calendar(market, day.year)
+        if not annual or (policy in {"hk_cash", "us_cash"} and not annual.has_settlement_calendar):
             return None
         if not calendar.is_trading_day(market, day):
             continue
-        # HKEX CT/075/25: the three half-day sessions are non-settlement days.
-        if market == "HK" and (market, day) in EARLY_CLOSES:
-            continue
-        if market == "US" and day in US_NON_SETTLEMENT_DAYS[day.year]:
+        if day in annual.non_settlement_days:
             continue
         remaining -= 1
         if remaining == 0:
@@ -62,7 +59,7 @@ def row_due_date(row: PaperTradingSettlement) -> date | None:
 
 
 def settlement_status(market: str, due: date | None, *, now: datetime | None = None) -> str:
-    if due is None:
+    if due is None or get_market(market) is None or not calendar.calendar_known(market, due):
         return "unknown"
     return "settled" if market_date(market, now or utc_now()) >= due else "pending"
 

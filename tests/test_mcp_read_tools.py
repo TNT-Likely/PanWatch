@@ -71,7 +71,7 @@ def test_read_domain_tools_and_secret_redaction(client_and_session, monkeypatch)
     assert "[redacted]" in full["report"]["content"] and "sk-secret99999" not in full["report"]["content"]
 
 
-def test_market_overview_opportunities_diagnostics_and_alert_hits(client_and_session, monkeypatch):
+def test_market_overview_opportunities_diagnostics_and_alert_hits(client_and_session, monkeypatch, portfolio_fx):
     client, TestSession = client_and_session
     token = _create_pat(client, name="analyst")
 
@@ -110,7 +110,9 @@ def test_market_overview_opportunities_diagnostics_and_alert_hits(client_and_ses
     opps = _ok(_call(client, token, "list_opportunities", {"market": "CN", "min_score": 70}))
     assert opps["candidate_count"] == 1 and opps["signal_count"] == 1 and opps["candidates"][0]["symbol"] == "510300"
 
-    monkeypatch.setattr("src.modules.administration.mcp_read_tools.fetch_position_quotes", lambda stocks: {("CN", "600519"): 1600.0, ("US", "AAPL"): 210.0})
+    monkeypatch.setattr("src.modules.administration.mcp_read_tools.fetch_quotes", lambda stocks: {
+        ("CN", "600519"): {"current_price": 1600.0}, ("US", "AAPL"): {"current_price": 210.0},
+    })
     diag_live = _ok(_call(client, token, "get_portfolio_diagnostics", {"scope": "live"}))
     assert diag_live["diagnostics"]["position_count"] == 2 and diag_live["cash_cny"] == 20000.0 and diag_live["exposure_pct"] > 0
     diag_paper = _ok(_call(client, token, "get_portfolio_diagnostics", {"scope": "paper"}))

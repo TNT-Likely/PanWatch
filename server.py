@@ -23,6 +23,7 @@ from src.platform.observability.log_handler import DBLogHandler
 from src.platform.runtime.config import Settings, AppConfig, StockConfig
 from src.platform.runtime.paths import get_data_dir
 from src.platform.marketdata.models import MarketCode
+from src.platform.markets.scope import active_scope, initialize_preferences, require_enabled
 from src.platform.marketdata.javascript_runtime import warmup_javascript_runtime
 from src.platform.ai.ai_client import AIClient
 from src.platform.ai.ai_failover import build_failover_client
@@ -295,10 +296,12 @@ def seed_sample_stocks():
             {"symbol": "00700", "name": "腾讯控股", "market": "HK"},
             {"symbol": "AAPL", "name": "苹果", "market": "US"},
         ]
-        for s in samples:
+        scope = active_scope(db)
+        enabled_samples = [s for s in samples if scope.contains(s["market"])]
+        for s in enabled_samples:
             db.add(Stock(**s))
         db.commit()
-        logger.info("已添加 5 只示例股票（首次启动）")
+        logger.info("已添加 %d 只示例股票（首次启动）", len(enabled_samples))
     finally:
         db.close()
 
@@ -763,13 +766,15 @@ def load_watchlist_for_agent(agent_name: str) -> list[StockConfig]:
             return []
 
         # 绑定优先：只要绑定了 Agent，就纳入执行范围
-        stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all()
+        stocks = db.query(Stock).filter(
+            Stock.id.in_(stock_ids), Stock.market.in_(active_scope(db).enabled_ids),
+        ).all()
         result = []
         for s in stocks:
             try:
                 market = MarketCode(s.market)
             except ValueError:
-                market = MarketCode.CN
+                continue
             result.append(
                 StockConfig(
                     symbol=s.symbol,
@@ -797,6 +802,7 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
         if not stock_ids:
             return PortfolioInfo()
 
+        scope = active_scope(db)
         # 获取所有启用的账户
         accounts = db.query(Account).filter(Account.enabled == True).all()
 
@@ -815,12 +821,12 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
             position_infos = []
             for pos in positions:
                 stock = pos.stock
-                if not stock:
+                if not stock or not scope.contains(stock.market):
                     continue
                 try:
                     market = MarketCode(stock.market)
                 except ValueError:
-                    market = MarketCode.CN
+                    continue
 
                 position_infos.append(
                     PositionInfo(
@@ -858,13 +864,13 @@ def load_portfolio_for_stock(stock_id: int) -> PortfolioInfo:
     db = SessionLocal()
     try:
         stock = db.query(Stock).filter(Stock.id == stock_id).first()
-        if not stock:
+        if not stock or not active_scope(db).contains(stock.market):
             return PortfolioInfo()
 
         try:
             market = MarketCode(stock.market)
         except ValueError:
-            market = MarketCode.CN
+            return PortfolioInfo()
 
         accounts = db.query(Account).filter(Account.enabled == True).all()
 
@@ -1354,6 +1360,7 @@ async def trigger_agent_for_stock(
     force_refresh: bool = False,
 ) -> dict:
     """手动触发 Agent 执行（单只股票）"""
+    require_enabled(active_scope(), stock.market)
     start = time.monotonic()
     trace_id = trace_id or f"man-{agent_name}-{stock.symbol}-{int(time.time() * 1000)}"
     agent_cls = AGENT_REGISTRY.get(agent_name)
@@ -1374,10 +1381,7 @@ async def trigger_agent_for_stock(
     settings = Settings()
     proxy = _get_proxy() or settings.http_proxy
 
-    try:
-        market = MarketCode(stock.market)
-    except ValueError:
-        market = MarketCode.CN
+    market = MarketCode(stock.market)
 
     stock_config = StockConfig(
         symbol=stock.symbol,
@@ -1490,6 +1494,9 @@ async def lifespan(app):
     init_db()
     from src.modules.administration.onboarding import recover_interrupted_analysis
     with SessionLocal() as setup_db:
+        scope = initialize_preferences(setup_db)
+        if scope.state != "ready":
+            logger.error("市场配置需要修复，市场任务暂停")
         recover_interrupted_analysis(setup_db)
     setup_logging()
     # OTel 导出(可选,默认关闭):仅当配置了 OTEL_EXPORTER_OTLP_ENDPOINT 且装了
@@ -1548,10 +1555,9 @@ async def lifespan(app):
     from src.platform.marketdata.stock_list import get_stock_list, refresh_stock_list
 
     def refresh_stock_cache():
-        stocks = get_stock_list()
-        if not stocks or len([s for s in stocks if s["market"] == "CN"]) == 0:
-            logger.info("股票列表缓存为空或缺少 A 股，后台刷新中...")
-            refresh_stock_list()
+        enabled_ids = active_scope().enabled_ids
+        if enabled_ids:
+            get_stock_list(enabled_ids=enabled_ids)
 
     threading.Thread(target=refresh_stock_cache, daemon=True).start()
 

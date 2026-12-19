@@ -17,6 +17,7 @@ from src.modules.market import price_alert_service
 from src.modules.market.monitoring_health import monitoring_health
 from src.modules.mobile.push import push_delivery_states, push_event
 from src.modules.mobile.schemas import MobileResponse, WatchlistSymbol
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import MobileDevice, PriceAlertHit, PriceAlertRule, Stock
 from src.web.errors import api_error
@@ -242,6 +243,8 @@ def create_alert_router(require_device: Callable[..., MobileDevice]) -> APIRoute
         row = db.get(PriceAlertRule, rule_id)
         if row is None:
             raise api_error(404, "price_alert_not_found", "规则不存在。")
+        # A rule of a switched-off market stays read-only, as it does for the other alert routes.
+        require_enabled(require_current_scope(db, active_scope(db)), row.stock.market)
         condition = _simple_threshold(_rule(row).condition_group)
         if condition is None:
             raise api_error(409, "mobile_alert_edit_requires_web", "请在网页编辑此规则。")

@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from src.bootstrap.application import app
 from src.modules.administration.api import auth, settings
 from src.modules.market import alert_delivery, data_collector, price_alert_engine
-from src.modules.mobile import api as mobile, push, watchlist_overview
+from src.modules.mobile import api as mobile, portfolio_history, push, watchlist_overview
 from src.modules.portfolio.api import accounts
 from src.platform.marketdata import marketdata_client
 from src.platform.persistence.database import Base, get_db
@@ -139,6 +139,7 @@ def test_pairing_requires_a_configured_login_and_same_https_origin(instance):
         "disclosures": True, "disclosure_archive": True, "fact_tasks": True, "symbol_alert_history": True,
         "screening": True, "screening_metrics": True, "watchlist_manage": True,
         "portfolio_overview": True, "watchlist_overview": True,
+        "market_catalog": True, "portfolio_base_currency": True,
     }
     assert client.post(f"{MOBILE}/pairings", json={"origin": ORIGIN}).status_code == 403
     owner = _owner(sessions)
@@ -294,7 +295,7 @@ def test_a_separate_instance_cannot_accept_a_pairing_or_device_grant(instance, t
         other.dispose()
 
 
-def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positions(instance, monkeypatch):
+def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positions(instance, monkeypatch, portfolio_fx):
     client, sessions = instance
     owner = _owner(sessions)
     qr = _start(client, owner)
@@ -305,7 +306,6 @@ def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positi
     assert client.get(f"{MOBILE}/portfolio", headers=device).json()["data"] == {
         "total_assets": 0, "currency": "CNY", "valuation": "complete", "holdings": [],
     }
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", lambda: 7)
     monkeypatch.setattr(accounts, "md_quote_rows", lambda symbols, market: [
         {"symbol": symbols[0], "current_price": 10},
     ] if market == "CN" else [])
@@ -331,7 +331,10 @@ def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positi
         ],
     }
     with monkeypatch.context() as context:
-        context.setattr(accounts, "daily_quote_fields", lambda *_: {
+        # Positions are valued in the valuation module, so the helper is replaced where it is looked up.
+        from src.modules.portfolio import valuation
+
+        context.setattr(valuation, "daily_quote_fields", lambda *_: {
             "change_pct": None, "daily_move_status": "unavailable", "quote_date": None,
         })
         combined = client.get(f"{MOBILE}/portfolio/overview", headers=device).json()["data"]
@@ -370,6 +373,66 @@ def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positi
     assert [(row["currency"], row["market_value"], row["market_value_cny"]) for row in combined["holdings"]] == [
         ("CNY", 30, 30), ("USD", 5, 35),
     ]
+
+
+def test_legacy_portfolio_cash_fields_remain_numeric_when_fx_is_missing(instance, monkeypatch, portfolio_fx):
+    from marketdata.types import Bar
+
+    client, sessions = instance
+    owner = _owner(sessions)
+    qr = _start(client, owner)
+    root = f"{MOBILE}/pairings/{qr['pairing_id']}"
+    _approve(client, owner, root, qr)
+    device = _bearer(_exchange(client, root).json()["data"]["access_token"])
+    rates, _ = portfolio_fx
+    rates.pop("fx_shkdcny")
+    monkeypatch.setattr(accounts, "md_quote_rows", lambda symbols, market: [
+        {"symbol": symbol, "current_price": 10} for symbol in symbols
+    ])
+    monkeypatch.setattr(portfolio_history, "get_market_data", lambda: SimpleNamespace(
+        klines_with_vendor=lambda *_args, **_kwargs: ([Bar("2026-12-17", 10, 10, 10, 10)], "test"),
+    ))
+
+    with sessions.begin() as db:
+        local = Account(name="CNY cash", available_funds=125, cash_currency="CNY")
+        foreign = Account(name="HKD cash", available_funds=100, cash_currency="HKD")
+        stock = Stock(symbol="600519", market="CN", name="Synthetic")
+        db.add_all([local, foreign, stock])
+        db.flush()
+        local_id, foreign_id = local.id, foreign.id
+        db.add(Position(account_id=foreign_id, stock_id=stock.id, quantity=2, cost_price=10))
+
+    overview = client.get(f"{MOBILE}/portfolio/overview", headers=device)
+    assert overview.status_code == 200
+    summary = overview.json()["data"]
+    assert summary["currency"] == "CNY"
+    assert summary["available_funds_cny"] == 125
+    assert summary["cash_coverage"] == "partial"
+    assert summary["total_assets"] == 145
+    assert summary["valuation"] == "partial"
+
+    history_path = f"{MOBILE}/portfolio/metrics/history"
+    history = client.get(history_path, headers=device)
+    assert history.status_code == 200
+    series = history.json()["data"]
+    assert series["fixed_cash"] == 125
+    assert series["cash_coverage"] == "partial"
+    assert series["points"] == [
+        {"date": "2026-12-17", "assets": None, "covered_positions": 1},
+    ]
+    only_foreign = client.get(history_path, headers=device, params={"account_id": foreign_id})
+    assert only_foreign.status_code == 200
+    foreign_series = only_foreign.json()["data"]
+    assert foreign_series["fixed_cash"] == 0
+    assert foreign_series["cash_coverage"] == "unavailable"
+    assert foreign_series["points"] == series["points"]
+
+    # Without the CNY account, no cash can be valued at all; the subtotal stays numeric.
+    with sessions.begin() as db:
+        db.get(Account, local_id).enabled = False
+    uncovered = client.get(f"{MOBILE}/portfolio/overview", headers=device).json()["data"]
+    assert (uncovered["available_funds_cny"], uncovered["cash_coverage"]) == (0, "unavailable")
+    assert (uncovered["total_assets"], uncovered["valuation"]) == (20, "partial")
 
 
 def test_watchlist_cards_scope_alert_counts_and_observations_to_each_market(instance, monkeypatch):
@@ -760,6 +823,35 @@ def test_mobile_rule_management_keeps_complex_rules_and_reports_scan_health(inst
     assert len(client.get(f"{MOBILE}/events?rule_id={complex_id}", headers=writer).json()["data"]) == 1
 
 
+def test_alert_price_of_a_switched_off_market_stays_read_only(instance):
+    from src.modules.market.api.markets import SettingsUpdate, put_market_settings
+    from src.platform.markets.scope import read_scope
+
+    client, sessions = instance
+    _, grant = _renewable_grant(client, sessions, manage_alerts=True)
+    writer = _bearer(grant["access_token"])
+    route = f"{MOBILE}/alerts"
+    with sessions.begin() as db:
+        rule = PriceAlertRule(stock=Stock(symbol="RULE", name="Rule fixture", market="US"), name="Once price", condition_group={
+            "op": "and", "items": [{"type": "price", "op": "<", "value": 100}],
+        }, repeat_mode="once", enabled=True)
+        db.add(rule)
+        db.flush()
+        rule_id = rule.id
+    patch = {"price": 95, "previous_price": 100, "comparison": "<"}
+    assert client.put(f"{route}/{rule_id}/price", headers=writer, json=patch).status_code == 200
+
+    with sessions() as db:
+        current = read_scope(db)
+        put_market_settings(SettingsUpdate(revision=current.revision, catalog_version=current.catalog_version,
+                                          enabled_ids=["CN", "HK"], base_currency=current.base_currency), db)
+    closed = client.put(f"{route}/{rule_id}/price", headers=writer,
+                        json={"price": 90, "previous_price": 95, "comparison": "<"})
+    assert (closed.status_code, closed.json()["error_code"]) == (409, "market_disabled")
+    with sessions() as db:
+        assert db.get(PriceAlertRule, rule_id).condition_group["items"][0]["value"] == 95
+
+
 def test_inbox_marks_observed_events_for_one_device_and_preserves_deleted_summary(instance):
     from src.modules.notifications.service import NotificationService
     from src.modules.notifications.sources import price_hit
@@ -1095,7 +1187,7 @@ def test_portfolio_metrics_use_same_device_scope_and_preserve_original_response(
     assert client.get(metrics_path, headers=device).status_code == 401
 
 
-def test_portfolio_contributions_are_scoped_to_real_holdings_and_quote_coverage(instance, monkeypatch):
+def test_portfolio_contributions_are_scoped_to_real_holdings_and_quote_coverage(instance, monkeypatch, portfolio_fx):
     client, sessions = instance
     owner, grant = _renewable_grant(client, sessions)
     assert grant["portfolio_contributions"] is True
@@ -1126,7 +1218,6 @@ def test_portfolio_contributions_are_scoped_to_real_holdings_and_quote_coverage(
         ])
         db.commit()
 
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", lambda: 7)
     monkeypatch.setattr(trading_calendar, "market_status", lambda *_: "trading")
     quote_time = datetime(2026, 11, 20, 12, tzinfo=UTC)
     monkeypatch.setattr(trading_calendar, "_now_in_market_tz", lambda _: quote_time)

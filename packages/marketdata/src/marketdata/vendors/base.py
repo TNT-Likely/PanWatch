@@ -13,6 +13,9 @@ class Vendor(ABC):
     #: 支持的市场集合(空集=全部);Engine 会按市场过滤
     supports_markets: set[str] = set()
 
+    def supports(self, market: str, protocol: dict) -> bool:
+        return not self.supports_markets or market in self.supports_markets
+
     @abstractmethod
     def fetch(self, symbols: list[Symbol], config: dict) -> list:
         """抓取并解析。失败应抛异常(Engine 捕获后转移),空结果返回 []。"""

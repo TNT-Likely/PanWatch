@@ -7,6 +7,10 @@ from dataclasses import asdict, is_dataclass
 
 from sqlalchemy.orm import Session
 
+from src.platform.markets.registry import get_registry
+from src.platform.markets.scope import MarketScopeError, active_scope, require_enabled
+
+
 _SYMBOL_RE = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,31}")
 
 _MARKET_ALIASES = {
@@ -89,7 +93,8 @@ def _resolve_market(value: str | None) -> str | None:
         return None
     # NFKC 把全角“Ａ”“（沪）”折成半角，券商导出里两种写法都常见。
     text = unicodedata.normalize("NFKC", str(value)).strip().replace(" ", "")
-    found = _MARKET_ALIASES.get(text.upper()) or _MARKET_ALIASES.get(text)
+    definition = get_registry().resolve_alias(text)
+    found = _MARKET_ALIASES.get(text.upper()) or _MARKET_ALIASES.get(text) or (definition.id if definition else None)
     if not found:
         raise McpToolError(f"不支持的市场: {value}")
     return found
@@ -126,8 +131,17 @@ def normalize_instrument(
     return code, resolved
 
 
-def _instrument_from_args(args: dict, *, default_market: str | None = None) -> tuple[str, str]:
-    return normalize_instrument(args.get("symbol"), args.get("market"), default_market=default_market)
+def require_tool_market(db: Session, market: str) -> None:
+    try:
+        require_enabled(active_scope(db), market)
+    except MarketScopeError as exc:
+        raise McpToolError(str(exc)) from exc
+
+
+def _instrument_from_args(db: Session, args: dict, *, default_market: str | None = None) -> tuple[str, str]:
+    symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market=default_market)
+    require_tool_market(db, market)
+    return symbol, market
 
 
 def fetch_capital_flow(symbol: str, market: str):
@@ -183,7 +197,7 @@ def _flow_payload(item) -> dict:
 
 
 async def get_capital_flow(_db: Session, args: dict) -> dict:
-    symbol, market = _instrument_from_args(args, default_market="CN")
+    symbol, market = _instrument_from_args(_db, args, default_market="CN")
     if market != "CN":
         raise McpToolError("资金流向数据源目前只覆盖 CN，未请求其他市场。")
     try:
@@ -201,7 +215,7 @@ async def get_capital_flow(_db: Session, args: dict) -> dict:
 
 
 async def get_stock_news(_db: Session, args: dict) -> dict:
-    symbol, market = _instrument_from_args(args, default_market="CN")
+    symbol, market = _instrument_from_args(_db, args, default_market="CN")
     limit = _bounded_int(args.get("limit"), "limit", 8, 1, 20)
     since_hours = _bounded_int(args.get("since_hours"), "since_hours", 168, 1, 720)
     try:
@@ -232,7 +246,7 @@ async def get_stock_news(_db: Session, args: dict) -> dict:
 
 
 async def get_stock_announcements(_db: Session, args: dict) -> dict:
-    symbol, market = _instrument_from_args(args, default_market="CN")
+    symbol, market = _instrument_from_args(_db, args, default_market="CN")
     if market != "CN":
         raise McpToolError("公告事件源目前只覆盖 CN。HK/US 可查新闻，不能当作监管公告。")
     since_days = _bounded_int(args.get("since_days"), "since_days", 30, 1, 365)
@@ -266,6 +280,7 @@ async def get_stock_announcements(_db: Session, args: dict) -> dict:
 
 
 async def get_northbound_flow(_db: Session, _args: dict) -> dict:
+    require_tool_market(_db, "CN")
     try:
         rows = await asyncio.to_thread(fetch_northbound)
     except Exception as exc:
