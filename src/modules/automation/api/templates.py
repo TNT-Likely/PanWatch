@@ -3,14 +3,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field, FiniteFloat, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.platform.persistence.database import get_db
 from src.platform.marketdata.instruments import AssetType, infer_asset_type
 from src.platform.marketdata.fx_service import CashCurrency
-from src.platform.markets.scope import read_scope, require_current_scope, require_enabled
+from src.platform.markets.resolver import normalize_symbol
+from src.platform.markets.schema import Code, MarketId
+from src.platform.markets.scope import MarketScope, read_scope, require_current_scope
 from src.web.errors import api_error
 from src.modules.portfolio.quantity import normalize_quantity, validate_quantity_precision
 from src.platform.persistence.models import (
@@ -163,6 +165,7 @@ _MODULE_ORDER = (
 )
 _MODULES = set(_MODULE_ORDER)
 _LEGACY_MODULES = {"settings", "agents", "watchlist"}
+_ARCHIVED_INSTRUMENT = TypeAdapter(tuple[MarketId, Code])
 
 
 def _portable_agent_config(config: dict | None) -> dict:
@@ -205,6 +208,24 @@ def _channel_ref(channel: NotifyChannel | None) -> dict[str, str] | None:
     if not channel:
         return None
     return {"name": channel.name, "type": channel.type}
+
+
+def _restore_instrument(db: Session, scope: MarketScope, item: TemplateStock | TemplatePosition) -> None:
+    """Restore inactive data without changing which markets the destination runs."""
+    market = item.market.strip().upper()
+    symbol = item.symbol.strip()
+    try:
+        if market in scope.installed_ids:
+            canonical = normalize_symbol(symbol, market)
+        else:
+            if market == "ALL":
+                raise ValueError("reserved market")
+            _, canonical = _ARCHIVED_INSTRUMENT.validate_python((market, symbol.upper()))
+    except ValueError as exc:
+        if not symbol or not db.query(Stock.id).filter_by(market=market, symbol=symbol).first():
+            raise api_error(422, "template_instrument_invalid", f"配置包中的证券代码无效：{market}:{symbol}") from exc
+        canonical = symbol
+    item.market, item.symbol = market, canonical
 
 
 @router.get("/export")
@@ -407,22 +428,19 @@ def import_template(
     if mode not in ("merge", "replace"):
         raise api_error(400, "template_mode_invalid", "mode 仅支持 merge/replace")
     selected = _selected_modules(modules, payload)
+    scope = None
     if {"watchlist", "portfolio"}.intersection(selected):
         scope = require_current_scope(db, read_scope(db))
         if "watchlist" in selected:
             for stock in payload.stocks:
-                stock.market = require_enabled(scope, stock.market)
+                _restore_instrument(db, scope, stock)
         if "portfolio" in selected:
             for account in payload.accounts:
                 for position in account.positions:
-                    position.market = require_enabled(scope, position.market)
+                    _restore_instrument(db, scope, position)
                 existing = db.query(Account).filter(Account.name == account.name).first()
                 if existing and existing.cash_currency != account.cash_currency:
                     raise api_error(409, "cash_currency_mismatch", "配置包中的账户现金币种与当前账户不一致")
-                if existing and mode == "replace":
-                    for position in existing.positions:
-                        if position.stock:
-                            require_enabled(scope, position.stock.market)
 
     updated_settings = 0
     created_ai_services = 0
@@ -837,9 +855,9 @@ def import_template(
             (position.market, position.symbol)
             for position in account_data.positions or []
         }
-        if mode == "replace":
+        if mode == "replace" and scope:
             for stock_key, position in existing_positions.items():
-                if stock_key not in desired_keys:
+                if stock_key not in desired_keys and scope.contains(stock_key[0]):
                     db.delete(position)
 
         for position_data in account_data.positions or []:
