@@ -331,7 +331,10 @@ def test_read_only_portfolio_reports_partial_valuation_and_refreshes_real_positi
         ],
     }
     with monkeypatch.context() as context:
-        context.setattr(accounts, "daily_quote_fields", lambda *_: {
+        # Positions are valued in the valuation module, so the helper is replaced where it is looked up.
+        from src.modules.portfolio import valuation
+
+        context.setattr(valuation, "daily_quote_fields", lambda *_: {
             "change_pct": None, "daily_move_status": "unavailable", "quote_date": None,
         })
         combined = client.get(f"{MOBILE}/portfolio/overview", headers=device).json()["data"]
