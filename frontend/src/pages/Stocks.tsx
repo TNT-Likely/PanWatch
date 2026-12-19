@@ -204,9 +204,10 @@ export default function StocksPage() {
     stockId: number
     symbol: string
     name: string
+    market: string
   } | null>(null)
-  const openDeepAnalysis = useCallback((stockId: number, symbol: string, name: string) => {
-    setDeepAnalysisTarget({ stockId, symbol, name })
+  const openDeepAnalysis = useCallback((stockId: number, symbol: string, name: string, market: string) => {
+    setDeepAnalysisTarget({ stockId, symbol, name, market })
   }, [])
   const [triggeringAgent, setTriggeringAgent] = useState<string | null>(null)
   const [schedulePreviewCache, setSchedulePreviewCache] = useState<Record<string, SchedulePreview | { error: string }>>({})
@@ -2021,7 +2022,7 @@ export default function StocksPage() {
                                         onChanged={loadPriceAlertSummaries}
                                       />
                                       <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openNewsDialog(pos.name)} title={stockT('stocksPage.messages.relatedNews')}><Newspaper className="w-3 h-3" /></Button>
-                                      <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name)}><Brain className="w-3 h-3" /></Button>
+                                      <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name, pos.market)}><Brain className="w-3 h-3" /></Button>
                                       <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={stockT('stocksPage.messages.editPosition')} onClick={() => openPositionDialog(account.id, pos)}><Pencil className="w-3 h-3" /></Button>
                                       <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-destructive" onClick={() => handleDeletePosition(pos.id)}><Trash2 className="w-3 h-3" /></Button>
                                     </div>
@@ -2184,7 +2185,7 @@ export default function StocksPage() {
                                     onChanged={loadPriceAlertSummaries}
                                   />
                                   <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openNewsDialog(pos.name)}><Newspaper className="w-3 h-3" /></Button>
-                                  <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name)}><Brain className="w-3 h-3" /></Button>
+                                  <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name, pos.market)}><Brain className="w-3 h-3" /></Button>
                                   <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={stockT('stocksPage.messages.editPosition')} onClick={() => openPositionDialog(account.id, pos)}><Pencil className="w-3 h-3" /></Button>
                                   <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-destructive" onClick={() => handleDeletePosition(pos.id)}><Trash2 className="w-3 h-3" /></Button>
                                 </div>
@@ -2400,7 +2401,7 @@ export default function StocksPage() {
                           size="icon"
                           className="h-7 w-7 hover:text-primary"
                           title={stockT('stocksPage.messages.deepAnalysis')}
-                          onClick={() => openDeepAnalysis(stock.id, stock.symbol, stock.name)}
+                          onClick={() => openDeepAnalysis(stock.id, stock.symbol, stock.name, stock.market)}
                         >
                           <Brain className="w-3.5 h-3.5" />
                         </Button>
@@ -2460,6 +2461,7 @@ export default function StocksPage() {
           stockId={deepAnalysisTarget.stockId}
           stockSymbol={deepAnalysisTarget.symbol}
           stockName={deepAnalysisTarget.name}
+          stockMarket={deepAnalysisTarget.market}
         />
       )}
 

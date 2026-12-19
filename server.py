@@ -23,7 +23,7 @@ from src.platform.observability.log_handler import DBLogHandler
 from src.platform.runtime.config import Settings, AppConfig, StockConfig
 from src.platform.runtime.paths import get_data_dir
 from src.platform.marketdata.models import MarketCode
-from src.platform.markets.scope import active_scope, initialize_preferences, require_enabled
+from src.platform.markets.scope import active_scope, initialize_preferences
 from src.platform.marketdata.javascript_runtime import warmup_javascript_runtime
 from src.platform.ai.ai_client import AIClient
 from src.platform.ai.ai_failover import build_failover_client
@@ -32,7 +32,7 @@ from src.modules.automation.agent_scheduler import AgentScheduler
 from src.modules.market.price_alert_scheduler import PriceAlertScheduler
 from src.modules.paper_trading.paper_trading_scheduler import PaperTradingScheduler
 from src.modules.research.context_scheduler import ContextMaintenanceScheduler
-from src.modules.automation.agent_runs import record_agent_run
+from src.modules.automation.agent_runs import new_tradingagents_trace, record_agent_run
 from src.platform.observability.log_context import install_log_record_factory, log_context
 from src.modules.automation.agent_catalog import (
     AGENT_SEED_SPECS,
@@ -849,6 +849,7 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
                     name=acc.name,
                     available_funds=acc.available_funds,
                     positions=position_infos,
+                    cash_currency=acc.cash_currency,
                 )
             )
 
@@ -908,6 +909,7 @@ def load_portfolio_for_stock(stock_id: int) -> PortfolioInfo:
                     name=acc.name,
                     available_funds=acc.available_funds,
                     positions=position_infos,
+                    cash_currency=acc.cash_currency,
                 )
             )
 
@@ -1300,13 +1302,13 @@ async def trigger_agent(agent_name: str) -> str:
                 # 单只模式：逐只股票分析
                 results = []
                 for stock in watchlist:
-                    result = await agent.run_single(context, stock.symbol)
-                    if result:
+                    result = await agent.run_single(context, stock.symbol, market=stock.market)
+                    if result and not result.raw_data.get("skipped"):
                         results.append(f"{stock.name}: {result.content[:100]}...")
                 msg = "\n\n".join(results) if results else "无异动"
                 record_agent_run(
                     agent_name=agent_name,
-                    status="success",
+                    status="success" if results else "skipped",
                     result=msg,
                     duration_ms=int((time.monotonic() - start) * 1000),
                     trace_id=trace_id,
@@ -1358,11 +1360,19 @@ async def trigger_agent_for_stock(
     suppress_notify: bool = False,
     trace_id: str | None = None,
     force_refresh: bool = False,
+    market_revisions: dict[str, str] | None = None,
 ) -> dict:
     """手动触发 Agent 执行（单只股票）"""
-    require_enabled(active_scope(), stock.market)
     start = time.monotonic()
-    trace_id = trace_id or f"man-{agent_name}-{stock.symbol}-{int(time.time() * 1000)}"
+    trace_id = trace_id or (new_tradingagents_trace(stock.symbol, stock.market) if agent_name == "tradingagents"
+                            else f"man-{agent_name}-{stock.symbol}-{int(time.time() * 1000)}")
+    current_revisions = active_scope().revisions_for({stock.market})
+    if current_revisions is None or (market_revisions is not None and market_revisions != current_revisions):
+        message = "市场设置已变更，已跳过本次分析。"
+        record_agent_run(agent_name=agent_name, status="skipped", result=message,
+                         trace_id=trace_id, trigger_source="manual")
+        return {"code": 1001001, "success": False, "message": message, "title": "", "content": message,
+                "should_alert": False, "notified": False, "skipped": True}
     agent_cls = AGENT_REGISTRY.get(agent_name)
     if not agent_cls:
         raise ValueError(f"Agent {agent_name} 未注册实际实现")
@@ -1415,6 +1425,7 @@ async def trigger_agent_for_stock(
     # AgentContext 不强制声明此字段,通过 setattr 注入,其他 agent 不受影响。
     setattr(context, "_trace_id", trace_id)
     setattr(context, "_force_refresh", force_refresh)
+    setattr(context, "_requested_market_revisions", current_revisions)
 
     # 创建 agent，支持手动触发参数。TradingAgents 等新 agent 从 AgentConfig 读 config。
     if agent_name == "intraday_monitor":
@@ -1444,7 +1455,7 @@ async def trigger_agent_for_stock(
             raw = result.raw_data or {}
             record_agent_run(
                 agent_name=agent_name,
-                status="success",
+                status="skipped" if raw.get("skipped") else "success",
                 result=result.content,
                 duration_ms=int((time.monotonic() - start) * 1000),
                 trace_id=trace_id,

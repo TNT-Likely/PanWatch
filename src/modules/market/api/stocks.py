@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
+from src.platform.markets.resolver import normalize_symbol
 from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import (
@@ -431,6 +432,10 @@ async def trigger_stock_agent(
             raise api_error(400, "stock_agent_unbound_not_allowed", "当 stock_id<=0 时，需设置 allow_unbound=true")
 
         market = require_enabled(active_scope(db), market or "CN")
+        try:
+            symbol = normalize_symbol(symbol, market)
+        except ValueError as exc:
+            raise api_error(422, "stock_symbol_invalid", "股票代码与所选市场不匹配") from exc
         name = (name or "").strip() or symbol
         db_stock = db.query(Stock).filter(
             Stock.symbol == symbol, Stock.market == market
@@ -457,14 +462,18 @@ async def trigger_stock_agent(
     )
 
     from server import trigger_agent_for_stock
+    from src.modules.automation.agent_runs import new_tradingagents_trace
     import time as _time
 
+    trigger_scope = active_scope(db)
+    require_enabled(trigger_scope, trigger_stock.market)
+    market_revisions = trigger_scope.revisions_for({trigger_stock.market})
     # 幂等性兜底:TradingAgents 单次 3-5 分钟,前端误操作/双击可能并发触发同一标的。
     # 后端先查"该 symbol 是否有真正在跑的 TA 任务",有则返回现有 trace_id(不启新任务)。
     # force_refresh=true 时跳过去重,允许用户主动强制重跑(老任务自然终止,新 trace_id)。
     if agent_name == "tradingagents" and not force_refresh:
         from src.modules.automation import find_active_tradingagents_trace
-        existing_trace = find_active_tradingagents_trace(db, trigger_stock.symbol)
+        existing_trace = find_active_tradingagents_trace(db, trigger_stock.symbol, trigger_stock.market)
         if existing_trace:
             logger.info(
                 f"[trigger 幂等] {trigger_stock.symbol} 已有在跑任务 trace={existing_trace},"
@@ -478,7 +487,8 @@ async def trigger_stock_agent(
             }
 
     # 预生成 trace_id,返回给前端用于轮询进度
-    trace_id = f"man-{agent_name}-{trigger_stock.symbol}-{int(_time.time() * 1000)}"
+    trace_id = (new_tradingagents_trace(trigger_stock.symbol, trigger_stock.market) if agent_name == "tradingagents"
+                else f"man-{agent_name}-{trigger_stock.symbol}-{int(_time.time() * 1000)}")
 
     # 生命周期先落库，确保后台线程尚未写出第一条进度日志时，刷新页面仍能恢复任务。
     if agent_name == "tradingagents":
@@ -526,6 +536,7 @@ async def trigger_stock_agent(
                     suppress_notify=suppress_notify,
                     trace_id=trace_id,
                     force_refresh=force_refresh,
+                    market_revisions=market_revisions,
                 ))
                 logger.info(f"Agent {agent_name} 后台执行完成 - {trigger_stock.symbol}")
             except Exception:
@@ -550,6 +561,7 @@ async def trigger_stock_agent(
             suppress_notify=suppress_notify,
             trace_id=trace_id,
             force_refresh=force_refresh,
+            market_revisions=market_revisions,
         )
         logger.info(f"Agent {agent_name} 执行完成 - {trigger_stock.symbol}")
         return {

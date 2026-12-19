@@ -98,13 +98,12 @@ def register_context_tools(registry, bind, tool_spec) -> None:
             snapshots = db.query(StockContextSnapshot).filter(StockContextSnapshot.symbol == symbol, StockContextSnapshot.market == market).order_by(StockContextSnapshot.snapshot_date.desc(), StockContextSnapshot.id.desc()).limit(limit).all()
             for s in snapshots:
                 items.append({"id": s.id, "kind": "context_snapshot", "symbol": symbol, "market": market, "snapshot_date": s.snapshot_date, "title": s.context_type, "payload": s.payload, "quality": s.quality, "created_at": _time(s.created_at)})
-            # Legacy reports lack a market column. Include only explicitly scoped
-            # records; the same numeric symbol can exist in multiple markets.
+            # Read the stored market first. Older reports may carry only a market in their payload.
             reports = db.query(AnalysisHistory).filter(AnalysisHistory.stock_symbol == symbol).order_by(AnalysisHistory.analysis_date.desc(), AnalysisHistory.id.desc()).limit(100).all()
             unscoped = 0
             for s in reports:
                 raw = s.raw_data if isinstance(s.raw_data, dict) else {}
-                record_market = raw.get("market") or raw.get("stock_market")
+                record_market = s.stock_market or raw.get("stock_market") or raw.get("market")
                 if not record_market:
                     unscoped += 1
                 elif record_market == market:

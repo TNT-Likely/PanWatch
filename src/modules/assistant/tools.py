@@ -121,8 +121,8 @@ def _json_safe(value: object) -> object:
     return value
 
 
-def _market_argument(arguments: dict[str, Any]) -> MarketCode | None:
-    raw = str(arguments.get("market") or "CN").strip().upper()
+def _market_argument(arguments: dict[str, Any], default: str = "CN") -> MarketCode | None:
+    raw = str(arguments.get("market") or default).strip().upper()
     try:
         return MarketCode(raw)
     except ValueError:
@@ -557,11 +557,19 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
         )
 
     async def get_hot_stocks(_request: RunRequest, arguments: dict) -> ToolResult:
-        market = _market_argument(arguments)
+        scope = current_scope()
+        default = next((code for code in scope.enabled_ids if code in {"CN", "HK", "US"}), "")
+        if not default and not arguments.get("market"):
+            return market_closed()
+        market = _market_argument(arguments, default)
         if market is None:
             return ToolResult.failure(
                 summary="不支持的市场代码。", error_code="market_invalid"
             )
+        if not scope.contains(market):
+            return market_closed()
+        if market not in {MarketCode.CN, MarketCode.HK, MarketCode.US}:
+            return ToolResult.failure(summary="该市场暂不支持热门股票。", error_code="market_unsupported")
         mode = str(arguments.get("mode") or "turnover").strip().lower()
         if mode not in {"turnover", "gainers"}:
             return ToolResult.failure(
@@ -596,6 +604,10 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
             return ToolResult.failure(
                 summary="不支持的市场代码。", error_code="market_invalid"
             )
+        if market_is_closed(market):
+            return market_closed()
+        if market != MarketCode.CN:
+            return ToolResult.failure(summary="热门板块暂只支持 A 股。", error_code="market_unsupported")
         mode = str(arguments.get("mode") or "gainers").strip().lower()
         if mode not in {"gainers", "turnover", "hot"}:
             return ToolResult.failure(
@@ -625,6 +637,8 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
         )
 
     async def get_board_stocks(_request: RunRequest, arguments: dict) -> ToolResult:
+        if market_is_closed(MarketCode.CN):
+            return market_closed()
         board_code = str(arguments.get("board_code") or "").strip()
         if not board_code:
             return ToolResult.failure(
@@ -745,6 +759,10 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
             return ToolResult.failure(
                 summary="不支持的市场代码。", error_code="market_invalid"
             )
+        if market_is_closed(market):
+            return market_closed()
+        if market != MarketCode.CN:
+            return ToolResult.failure(summary="龙虎榜暂只支持 A 股。", error_code="market_unsupported")
         try:
             items = await asyncio.to_thread(
                 lambda: get_market_data().dragon_tiger(
@@ -1171,8 +1189,7 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
                 "properties": {
                     "market": {
                         "type": "string",
-                        "enum": list(current_scope().enabled_ids),
-                        "default": "CN",
+                        "description": "省略时查询已启用且支持榜单的第一个市场。",
                     },
                     "mode": {
                         "type": "string",
@@ -1201,7 +1218,7 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
                 "properties": {
                     "market": {
                         "type": "string",
-                        "enum": list(current_scope().enabled_ids),
+                        "enum": ["CN"],
                         "default": "CN",
                     },
                     "mode": {

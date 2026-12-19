@@ -380,7 +380,7 @@ class SignalPackBuilder:
         for sym, market, name in symbols:
             pos_list = []
             try:
-                pos_list = portfolio.get_positions_for_stock(sym)
+                pos_list = portfolio.get_positions_for_stock(sym, market)
             except Exception:
                 pos_list = []
 
@@ -400,7 +400,7 @@ class SignalPackBuilder:
 
             aggregated = None
             try:
-                aggregated = portfolio.get_aggregated_position(sym)
+                aggregated = portfolio.get_aggregated_position(sym, market)
             except Exception:
                 aggregated = None
 

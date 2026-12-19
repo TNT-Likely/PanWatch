@@ -54,7 +54,7 @@ def test_ta_verdict_recent_row_injected(monkeypatch):
     monkeypatch.setattr(
         analysis_history,
         "get_latest_ta_verdict_row",
-        lambda symbol, within_days=14, today=None: row,
+        lambda symbol, within_days=14, today=None, market=None: row,
     )
 
     verdict = analysis_history.get_latest_ta_verdict("600519", within_days=14)
@@ -73,7 +73,7 @@ def test_ta_verdict_includes_today(monkeypatch):
     today = date.today()
     captured = {}
 
-    def fake_query(agent_name, stock_symbol, before_date=None):
+    def fake_query(agent_name, stock_symbol, before_date=None, *, stock_market=None):
         captured["before_date"] = before_date
         return _make_history_row(
             analysis_date=today.strftime("%Y-%m-%d"),
@@ -99,7 +99,7 @@ def test_ta_verdict_too_old_returns_none(monkeypatch):
     monkeypatch.setattr(
         analysis_history,
         "get_latest_ta_verdict_row",
-        lambda symbol, within_days=14, today=None: row,
+        lambda symbol, within_days=14, today=None, market=None: row,
     )
     verdict = analysis_history.get_latest_ta_verdict("600519", within_days=14)
     assert verdict is None
@@ -110,7 +110,7 @@ def test_ta_verdict_no_row_returns_none(monkeypatch):
     monkeypatch.setattr(
         analysis_history,
         "get_latest_ta_verdict_row",
-        lambda symbol, within_days=14, today=None: None,
+        lambda symbol, within_days=14, today=None, market=None: None,
     )
     assert analysis_history.get_latest_ta_verdict("600519") is None
 
@@ -125,7 +125,7 @@ def test_ta_verdict_parse_error_failsoft(monkeypatch):
     monkeypatch.setattr(
         analysis_history,
         "get_latest_ta_verdict_row",
-        lambda symbol, within_days=14, today=None: bad,
+        lambda symbol, within_days=14, today=None, market=None: bad,
     )
     assert analysis_history.get_latest_ta_verdict("600519") is None
 
@@ -339,7 +339,7 @@ def test_news_retain_no_content_failsoft():
 
 
 class _FakePortfolio:
-    def get_aggregated_position(self, symbol):
+    def get_aggregated_position(self, symbol, market=None):
         return None
 
     accounts: list = []
@@ -398,7 +398,7 @@ def test_build_symbol_contexts_injects_new_keys(monkeypatch):
     monkeypatch.setattr(
         context_builder,
         "get_latest_ta_verdict",
-        lambda symbol, within_days=14: {
+        lambda symbol, within_days=14, market=None: {
             "rating": "buy",
             "action_label": "买入",
             "one_liner": "基本面强劲,维持买入",
@@ -456,7 +456,7 @@ def test_build_symbol_contexts_failsoft_when_index_missing(monkeypatch):
     monkeypatch.setattr(
         ContextBuilder, "_fetch_index_context", lambda self, symbol, market: {"available": False}
     )
-    monkeypatch.setattr(context_builder, "get_latest_ta_verdict", lambda symbol, within_days=14: None)
+    monkeypatch.setattr(context_builder, "get_latest_ta_verdict", lambda symbol, within_days=14, market=None: None)
     monkeypatch.setattr(ContextBuilder, "_load_history_news", staticmethod(lambda *a, **k: []))
 
     cb = ContextBuilder()
@@ -471,3 +471,23 @@ def test_build_symbol_contexts_failsoft_when_index_missing(monkeypatch):
     payload = result["symbols"]["00700"]
     assert payload["relative_strength"] is None
     assert payload["ta_verdict"] is None
+
+
+def test_build_portfolio_constraints_scopes_same_symbol_by_market():
+    from src.modules.automation.base import AccountInfo, PortfolioInfo, PositionInfo
+
+    portfolio = PortfolioInfo(accounts=[
+        AccountInfo(
+            id=1, name="Multi", available_funds=1000.0,
+            positions=[
+                PositionInfo(account_id=1, account_name="Multi", stock_id=1, symbol="00700", name="HK Tencent",
+                             market=MarketCode.HK, cost_price=400.0, quantity=100),
+                PositionInfo(account_id=1, account_name="Multi", stock_id=2, symbol="00700", name="CN Sample",
+                             market=MarketCode.CN, cost_price=10.0, quantity=500),
+            ],
+        )
+    ])
+    hk = ContextBuilder._build_portfolio_constraints(portfolio, "00700", market=MarketCode.HK)
+    cn = ContextBuilder._build_portfolio_constraints(portfolio, "00700", market=MarketCode.CN)
+    assert hk["position"]["market"] == "HK" and hk["position"]["avg_cost"] == pytest.approx(400.0)
+    assert cn["position"]["market"] == "CN" and cn["position"]["avg_cost"] == pytest.approx(10.0)

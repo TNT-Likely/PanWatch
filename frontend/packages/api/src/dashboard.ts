@@ -142,7 +142,8 @@ export interface DashboardMonitorStock {
 
 export interface DashboardIntradaySnapshotResponse {
   stocks: DashboardMonitorStock[]
-  available_funds: number
+  available_funds: number | null
+  available_funds_currency?: string
 }
 
 export interface DashboardInsightItem {

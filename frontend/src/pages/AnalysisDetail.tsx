@@ -1,6 +1,6 @@
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { useEffect, useState, type ReactNode } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -55,13 +55,6 @@ const SECTION_ICON: Record<string, LucideIcon> = {
 /** 二级目录显示开关的 localStorage 键(记住用户选择) */
 const TOC_SUB_KEY = 'panwatch_toc_show_sub'
 
-/** 从代码粗略推断市场:6 位数字=A股, 5 位数字=港股, 其余=美股 */
-function inferMarket(symbol: string): string {
-  if (/^\d{6}$/.test(symbol)) return 'CN'
-  if (/^\d{5}$/.test(symbol)) return 'HK'
-  return 'US'
-}
-
 function pctClass(v: number | null | undefined): string {
   return marketSignTextClass(v)
 }
@@ -112,6 +105,8 @@ export default function AnalysisDetailPage() {
   const { toast } = useToast()
   const analysisT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const { symbol = '', date = '' } = useParams()
+  const [params] = useSearchParams()
+  const market = params.get('market') || undefined
   const navigate = useNavigate()
   const [result, setResult] = useState<DeepAnalysisResult | null>(null)
   const [history, setHistory] = useState<HistoryComparisonResponse | null>(null)
@@ -133,7 +128,7 @@ export default function AnalysisDetailPage() {
     if (pdfBusy) return
     setPdfBusy(true)
     try {
-      await tradingAgentsApi.downloadAnalysisPdf(symbol, date)
+      await tradingAgentsApi.downloadAnalysisPdf(symbol, date, market || result?.stock_market)
     } catch (e) {
       toast(e instanceof Error ? e.message : analysisT('assistantPage.analysis.exportFailed'), 'error')
     } finally {
@@ -142,17 +137,26 @@ export default function AnalysisDetailPage() {
   }
 
   useEffect(() => {
+    let cancelled = false
     setLoading(true)
+    setResult(null)
+    setHistory(null)
     tradingAgentsApi
-      .getAnalysisByDate(symbol, date)
-      .then(setResult)
-      .catch(() => setResult(null))
-      .finally(() => setLoading(false))
-    tradingAgentsApi
-      .getHistoryComparison(symbol, inferMarket(symbol), 90)
-      .then(setHistory)
-      .catch(() => setHistory(null))
-  }, [symbol, date])
+      .getAnalysisByDate(symbol, date, market)
+      .then(report => {
+        if (cancelled) return
+        setResult(report)
+        const reportMarket = report?.stock_market || market
+        if (report && reportMarket) {
+          void tradingAgentsApi.getHistoryComparison(symbol, reportMarket, 90)
+            .then(comparison => { if (!cancelled) setHistory(comparison) })
+            .catch(() => {})
+        }
+      })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [symbol, date, market])
 
   // 记住二级目录开关
   useEffect(() => {

@@ -50,6 +50,29 @@ def test_broker_hk_alias_matches_position_in_canonical_instrument():
     assert position.average_price == 450
 
 
+def test_deep_analysis_cash_is_labeled_in_instrument_currency_and_requires_fx(portfolio_fx):
+    from src.modules.automation.base import AccountInfo, PortfolioInfo
+
+    rates, _ = portfolio_fx
+    portfolio = PortfolioInfo(accounts=[
+        AccountInfo(id=1, name="CNY QA", available_funds=700, cash_currency="CNY"),
+        AccountInfo(id=2, name="USD QA", available_funds=100, cash_currency="USD"),
+    ])
+
+    result = to_tradingagents_portfolio(portfolio, market="US")
+    assert result.cash == 200
+    assert "Cash available: 200.00 USD" in result.render("AAPL")
+    assert to_tradingagents_portfolio(portfolio, market="CN").cash == 1400
+
+    from src.platform.marketdata.fx_service import fx_service
+    rates.clear()
+    fx_service._quotes.clear()
+    fx_service._last_attempt.clear()
+    unavailable = to_tradingagents_portfolio(portfolio, market="US")
+    assert unavailable.cash is None
+    assert "Cash available:" not in unavailable.render("AAPL")
+
+
 def _data(symbol, market_code, close):
     return {
         "stock": SimpleNamespace(symbol=symbol, name=f"QA {symbol}", market=SimpleNamespace(value=market_code)),

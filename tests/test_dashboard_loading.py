@@ -91,7 +91,7 @@ def snapshot_setup(db, monkeypatch):
         prev_close=11.5, volume=100, turnover=1200,
     )
     portfolio = SimpleNamespace(
-        get_positions_for_stock=lambda _: [SimpleNamespace(cost_price=10, trading_style="long")],
+        get_positions_for_stock=lambda _symbol, _market: [SimpleNamespace(cost_price=10, trading_style="long")],
         total_available_funds=100,
     )
     monkeypatch.setattr(server, "load_watchlist_for_agent", lambda _: [stock])

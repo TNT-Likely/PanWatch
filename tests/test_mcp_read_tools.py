@@ -127,3 +127,12 @@ def test_market_overview_opportunities_diagnostics_and_alert_hits(client_and_ses
     assert caps["read_tool_count"] == 23 and caps["write_tool_count"] == 10 and caps["prompt_count"] == 4
     selftest = client.post("/api/pats/mcp-self-test").json()
     assert selftest["ok"] is True and selftest["read_tool_count"] == 23 and selftest["sample_tool"] == "get_market_status"
+
+
+def test_mcp_report_market_prefers_stock_market_column():
+    from types import SimpleNamespace
+    from src.modules.administration.mcp_read_tools import _report_market
+
+    assert _report_market(SimpleNamespace(stock_market="HK", raw_data={})) == "HK"
+    assert _report_market(SimpleNamespace(stock_market="", raw_data={"stock_market": "us"})) == "US"
+    assert _report_market(SimpleNamespace(stock_market="", raw_data={})) is None

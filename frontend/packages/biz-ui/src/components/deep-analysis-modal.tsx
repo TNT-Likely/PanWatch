@@ -19,6 +19,7 @@ import { AnalysisReader } from './analysis-reader'
 import { ToolkitDiagnostics } from './toolkit-diagnostics'
 export { ToolkitDiagnostics } from './toolkit-diagnostics'
 import {
+  analysisDetailPath,
   subscribeSSE,
   tradingAgentsApi,
   type DeepAnalysisResult,
@@ -48,14 +49,14 @@ const STORAGE_KEY_PREFIX = 'panwatch:tradingagents:running:'
 /** trace_id 持续多久后认为可能已不再运行(避免显示过期 trace 的 idle) */
 const TRACE_MAX_AGE_MS = 60 * 60 * 1000  // 与后端 running 生命周期窗口保持一致并留出恢复余量
 
-function loadRunningTrace(stockSymbol: string): string | null {
+function loadRunningTrace(instrumentKey: string): string | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_PREFIX + stockSymbol)
+    const raw = localStorage.getItem(STORAGE_KEY_PREFIX + instrumentKey)
     if (!raw) return null
     const parsed = JSON.parse(raw) as { traceId: string; startedAt: number }
     if (!parsed.traceId || !parsed.startedAt) return null
     if (Date.now() - parsed.startedAt > TRACE_MAX_AGE_MS) {
-      localStorage.removeItem(STORAGE_KEY_PREFIX + stockSymbol)
+      localStorage.removeItem(STORAGE_KEY_PREFIX + instrumentKey)
       return null
     }
     return parsed.traceId
@@ -64,10 +65,10 @@ function loadRunningTrace(stockSymbol: string): string | null {
   }
 }
 
-function saveRunningTrace(stockSymbol: string, traceId: string): void {
+function saveRunningTrace(instrumentKey: string, traceId: string): void {
   try {
     localStorage.setItem(
-      STORAGE_KEY_PREFIX + stockSymbol,
+      STORAGE_KEY_PREFIX + instrumentKey,
       JSON.stringify({ traceId, startedAt: Date.now() }),
     )
   } catch {
@@ -75,9 +76,9 @@ function saveRunningTrace(stockSymbol: string, traceId: string): void {
   }
 }
 
-function clearRunningTrace(stockSymbol: string): void {
+function clearRunningTrace(instrumentKey: string): void {
   try {
-    localStorage.removeItem(STORAGE_KEY_PREFIX + stockSymbol)
+    localStorage.removeItem(STORAGE_KEY_PREFIX + instrumentKey)
   } catch {
     /* ignore */
   }
@@ -89,6 +90,7 @@ export interface DeepAnalysisModalProps {
   stockId: number
   stockName: string
   stockSymbol: string
+  stockMarket: string
   /** 历史分析(若有,直接展示) */
   initialResult?: DeepAnalysisResult | null
 }
@@ -99,9 +101,11 @@ export function DeepAnalysisModal({
   stockId,
   stockName,
   stockSymbol,
+  stockMarket,
   initialResult = null,
 }: DeepAnalysisModalProps) {
   const { toast } = useToast()
+  const instrumentKey = `${stockMarket}:${stockSymbol}`
   const { t } = useTranslation('bizUi')
   const tr = (key: string, options?: Record<string, unknown>) =>
     (t as unknown as (key: string, options?: Record<string, unknown>) => string)(`deepAnalysis.${key}`, options)
@@ -154,8 +158,8 @@ export function DeepAnalysisModal({
     //   - getLatestForStock:有没有已保存的最近一次报告
     // 优先级:running > failed > done(已有结果)> idle
     Promise.all([
-      tradingAgentsApi.findRunning(stockSymbol).catch(() => ({ trace_id: null, status: 'none' as const })),
-      tradingAgentsApi.getLatestForStock(stockSymbol).catch(() => null),
+      tradingAgentsApi.findRunning(stockSymbol, stockMarket).catch(() => ({ trace_id: null, status: 'none' as const })),
+      tradingAgentsApi.getLatestForStock(stockSymbol, stockMarket).catch(() => null),
     ]).then(async ([runningInfo, latestResult]) => {
       if (cancelled) return
       // 优先级:running > failed(保留最新错误) > done(已保存的报告) > idle
@@ -181,19 +185,19 @@ export function DeepAnalysisModal({
           setProgress(failedProgress)
           setError(failedProgress.run?.error || tr('errors.analysisFailed'))
           setStage('error')
-          clearRunningTrace(stockSymbol)
+          clearRunningTrace(instrumentKey)
           return
         }
       }
 
       // 2) 后端 stale/failed → 清掉本地运行痕迹,继续走缓存判断
-      if (runningInfo.status === 'stale' || runningInfo.status === 'failed') {
-        clearRunningTrace(stockSymbol)
+      if (runningInfo.status === 'stale' || runningInfo.status === 'failed' || runningInfo.status === 'skipped') {
+        clearRunningTrace(instrumentKey)
       }
 
       // 3) localStorage 兜底(刚触发后端还没写 log)— 仅在后端 'none' 时尝试
       if (runningInfo.status === 'none') {
-        const localTrace = loadRunningTrace(stockSymbol)
+        const localTrace = loadRunningTrace(instrumentKey)
         if (localTrace) {
           setTraceId(localTrace)
           setStage('running')
@@ -208,16 +212,16 @@ export function DeepAnalysisModal({
         latestResult.raw_data.from_cache = true
         setResult(latestResult)
         setStage('done')
-        clearRunningTrace(stockSymbol)
+        clearRunningTrace(instrumentKey)
         return
       }
 
       // 5) 都没有 → idle(开始分析按钮可用,后端幂等保护)
-      clearRunningTrace(stockSymbol)
+      clearRunningTrace(instrumentKey)
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialResult, stockSymbol])
+  }, [open, initialResult, stockSymbol, stockMarket, instrumentKey])
 
   /** 处理一次进度快照(SSE 推送与轮询共用同一套状态机) */
   const handleProgressResponse = useCallback(
@@ -226,8 +230,8 @@ export function DeepAnalysisModal({
       if (resp.status === 'success') {
         // 完成,拉历史结果
         stopWatching()
-        clearRunningTrace(stockSymbol)
-        const latest = await tradingAgentsApi.getLatestForStock(stockSymbol)
+        clearRunningTrace(instrumentKey)
+        const latest = await tradingAgentsApi.getLatestForStock(stockSymbol, stockMarket)
         if (latest) {
           setResult(latest)
           setStage('done')
@@ -237,14 +241,15 @@ export function DeepAnalysisModal({
         }
       } else if (resp.status === 'failed') {
         stopWatching()
-        clearRunningTrace(stockSymbol)
+        clearRunningTrace(instrumentKey)
         setError(resp.run?.error || tr('errors.analysisFailed'))
         setStage('error')
-      } else if (resp.status === 'stale') {
+      } else if (resp.status === 'stale' || resp.status === 'skipped') {
+        if (resp.status === 'skipped' && resp.run?.result) toast(resp.run.result, 'info')
         // 后端检测到僵尸 running（超过整个任务生命周期窗口）
         // → 自动重置到 idle,用户可以重新触发
         stopWatching()
-        clearRunningTrace(stockSymbol)
+        clearRunningTrace(instrumentKey)
         setTraceId('')
         setProgress(null)
         setStage('idle')
@@ -254,7 +259,7 @@ export function DeepAnalysisModal({
         return
       }
     },
-    [stockSymbol, stopWatching],
+    [stockSymbol, stockMarket, instrumentKey, stopWatching, toast],
   )
 
   const pollProgress = useCallback(
@@ -326,7 +331,7 @@ export function DeepAnalysisModal({
         return
       }
       // 持久化 trace_id 让关闭重开能恢复进度
-      saveRunningTrace(stockSymbol, tid)
+      saveRunningTrace(instrumentKey, tid)
       // 启动进度监听(SSE 优先,失败降级轮询)
       startWatching(tid)
       // 立即拉一次,尽快渲染初始进度
@@ -335,7 +340,7 @@ export function DeepAnalysisModal({
       setStage('error')
       setError(e instanceof Error ? e.message : tr('errors.triggerFailed'))
     }
-  }, [stockId, stockSymbol, startWatching, pollProgress, toast])
+  }, [stockId, instrumentKey, startWatching, pollProgress, toast])
 
   const handleClose = useCallback(() => {
     stopWatching()
@@ -369,6 +374,7 @@ export function DeepAnalysisModal({
         {stage === 'done' && result && <DoneView
           result={result}
           stockSymbol={stockSymbol}
+          stockMarket={stockMarket}
           onRerun={() => handleStart(true)}
         />}
 
@@ -550,10 +556,12 @@ function StageRow({ stage }: { stage: ProgressStage }) {
 function DoneView({
   result,
   stockSymbol,
+  stockMarket,
   onRerun,
 }: {
   result: DeepAnalysisResult
   stockSymbol: string
+  stockMarket: string
   onRerun: () => void
 }) {
   const { t, i18n } = useTranslation('bizUi')
@@ -605,7 +613,7 @@ function DoneView({
           size="sm"
           className="h-7 text-[11px] ml-auto"
           disabled={!analysisDate}
-          onClick={() => window.open(`/analysis/${stockSymbol}/${analysisDate}`, '_blank')}
+          onClick={() => { if (analysisDate) window.open(analysisDetailPath(stockSymbol, analysisDate, stockMarket), '_blank') }}
         >
           {tr('done.details')}
         </Button>

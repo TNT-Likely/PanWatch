@@ -177,7 +177,8 @@ async def prepare(agent, context, run_id, *, deadline, group_size, concurrency):
         # Keep an all-late poll auditable as skipped for its original session.
         securities = [Security(key=key) for key in missed]
     snapshot = to_jsonable(context.portfolio)
-    portfolio = {"accounts": [{"available_funds": account.get("available_funds")} for account in snapshot.get("accounts", [])],
+    portfolio = {"accounts": [{"available_funds": account.get("available_funds"), "cash_currency": account.get("cash_currency")}
+                              for account in snapshot.get("accounts", [])],
                  "buying_power_verified": snapshot.get("buying_power_verified")}
     portfolio["research_rules"] = {"stop_loss_warning": getattr(agent, "stop_loss_warning", -5), "take_profit_warning": getattr(agent, "take_profit_warning", 10)}
     portfolio["validation_scope"] = "Provided account snapshot only; currency and settlement buying power unverified"

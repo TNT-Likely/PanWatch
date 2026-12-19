@@ -112,7 +112,7 @@ def fetch_opportunities_data(*, market: str, min_score: float, limit: int, inclu
 
 def _report_market(row: AnalysisHistory) -> str | None:
     raw = row.raw_data if isinstance(row.raw_data, dict) else {}
-    market = raw.get("market") or raw.get("stock_market")
+    market = getattr(row, "stock_market", None) or raw.get("stock_market") or raw.get("market")
     return str(market).upper() if market else None
 
 

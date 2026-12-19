@@ -11,7 +11,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, case, or_, select, update
 
 from src.modules.mobile.push import mobile_routes, relay, withdraw_pending
 from src.platform.notifications.notifier import NotifierManager
@@ -203,9 +203,15 @@ class AlertDeliveryWorker:
                 return
             now = now_utc()
             status = "delivered" if ok else "blocked" if error == "channel_unavailable" else "failed" if row.attempts >= row.max_attempts else "retry"
-            if not ok and (row.error_code == "market_disabled" or error == "market_disabled"):
+            if not ok and error == "market_disabled":
                 status, error = "suppressed", "market_disabled"
             next_at = now + timedelta(seconds=min(1800, 30 * 2 ** min(row.attempts - 1, 6))) if status == "retry" else None
+            if not ok:
+                # A close can mark this lease after its row was read. Use the marker in the UPDATE.
+                closed = PriceAlertDelivery.error_code == "market_disabled"
+                status = case((closed, "suppressed"), else_=status)
+                error = case((closed, "market_disabled"), else_=error)
+                next_at = case((closed, None), else_=next_at)
             changed = db.execute(update(PriceAlertDelivery).where(
                 PriceAlertDelivery.id == row.id, PriceAlertDelivery.status == "sending",
                 PriceAlertDelivery.lease_token == claim["token"],

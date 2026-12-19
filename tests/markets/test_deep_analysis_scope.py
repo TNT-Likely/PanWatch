@@ -1,11 +1,13 @@
 """Deep analysis keeps its result only while the target market stays in its starting state."""
 
 import asyncio
+from pathlib import Path
+from shutil import copyfile, copytree
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import sessionmaker
 
 from src.modules.automation import base as agent_base
@@ -43,6 +45,7 @@ def instance(tmp_path, monkeypatch):
 
     for module in (analysis_history, suggestion_pool):
         monkeypatch.setattr(module, "SessionLocal", factory)
+    monkeypatch.setattr(agent_module, "SessionLocal", factory)
     monkeypatch.setattr(agent_module, "active_scope", scope)
     monkeypatch.setattr(agent_base, "check_and_mark_notify", lambda **kwargs: True)
     # The upstream library is not needed here. Importing it before a later test first loads
@@ -121,3 +124,109 @@ def test_same_day_cache_expires_when_its_market_is_switched(instance):
     with factory() as db:
         history = db.scalars(select(AnalysisHistory)).one()
         assert history.raw_data["market_revisions"] == {"CN": dict(read_scope(db).closed_revisions)["CN"]}
+
+
+def test_market_switch_during_diagnostics_prevents_all_business_writes(instance, monkeypatch):
+    agent, factory, change, _ = instance
+    monkeypatch.setattr(agent, "_collect_toolkit_diagnostic", lambda _trace: change(["HK", "US"]))
+
+    result, context = analyse(instance)
+    assert result.raw_data["research_reason"] == "market_scope_changed"
+    context.notifier.notify_with_result.assert_not_awaited()
+    with factory() as db:
+        assert db.query(AnalysisHistory).count() == db.query(StockSuggestion).count() == 0
+
+
+def test_market_switch_after_commit_suppresses_notification_before_dispatch(instance, monkeypatch):
+    _, factory, change, _ = instance
+
+    def check_notify(**kwargs):
+        change(["HK", "US"])
+        change(["CN", "HK", "US"])
+        return True
+
+    monkeypatch.setattr(agent_base, "check_and_mark_notify", check_notify)
+    result, context = analyse(instance)
+    assert result.raw_data["notify_skipped"] == "market_scope_changed"
+    context.notifier.notify_with_result.assert_not_awaited()
+    with factory() as db:
+        assert db.query(AnalysisHistory).count() == db.query(StockSuggestion).count() == 1
+
+
+def test_same_ticker_keeps_separate_dispatch_history_cache_and_active_trace(instance, tmp_path, monkeypatch):
+    from src.modules.automation.agent_runs import find_active_tradingagents_trace, new_tradingagents_trace
+    from src.modules.automation.api.agents import get_tradingagents_latest
+    from src.platform.markets import registry
+    from src.platform.persistence.models import AgentRun
+
+    agent, factory, change, _ = instance
+    definitions = tmp_path / "definitions"
+    copytree(registry._DEFINITIONS_ROOT, definitions)
+    sample = definitions / "zz" / "market.yaml"
+    sample.parent.mkdir()
+    copyfile(Path(__file__).resolve().parents[2] / "frontend/public/guides/market.example.yaml", sample)
+    monkeypatch.setattr(registry, "_DEFINITIONS_ROOT", definitions)
+    registry.get_registry.cache_clear()
+    try:
+        change(["HK", "ZZ"])
+        calls = []
+        stocks = [StockConfig(symbol="00700", market=MarketCode(market), name=market) for market in ("HK", "ZZ")]
+
+        def graph(**kwargs):
+            calls.append(kwargs["market"])
+            return STATE
+
+        monkeypatch.setattr(agent, "_run_tradingagents_sync", graph)
+        context = AgentContext(
+            MagicMock(base_url="https://api.example.com", model="script", api_key="qa-key"),
+            SimpleNamespace(notify_with_result=AsyncMock(return_value={"success": True})),
+            AppConfig(Settings(_env_file=None), stocks),
+        )
+        asyncio.run(agent.run_single(context, "00700", market="HK"))
+        asyncio.run(agent.run_single(context, "00700", market="ZZ"))
+        cached = asyncio.run(agent.run_single(context, "00700", market="HK"))
+        assert calls == ["HK", "ZZ"]
+        assert cached.raw_data["from_cache"] is True and cached.raw_data["stock_market"] == "HK"
+
+        traces = {market: new_tradingagents_trace("00700", market) for market in ("HK", "ZZ")}
+        with factory.begin() as db:
+            assert {row.stock_market for row in db.scalars(select(AnalysisHistory))} == {"HK", "ZZ"}
+            assert {row.stock_market for row in db.scalars(select(StockSuggestion))} == {"HK", "ZZ"}
+            for market, trace in traces.items():
+                db.add(AgentRun(agent_name="tradingagents", status="running", trace_id=trace))
+                db.flush()
+                assert find_active_tradingagents_trace(db, "00700", market) == trace
+                assert get_tradingagents_latest("00700", db=db, market=market)["stock_market"] == market
+    finally:
+        registry.get_registry.cache_clear()
+
+
+def test_history_migration_preserves_old_rows_and_can_store_same_symbol_in_two_markets():
+    from src.platform.persistence.migrations import _m155_analysis_history_market
+
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE stocks (symbol VARCHAR, market VARCHAR)"))
+            conn.execute(text("""
+                CREATE TABLE analysis_history (id INTEGER PRIMARY KEY, agent_name VARCHAR NOT NULL,
+                    stock_symbol VARCHAR NOT NULL, analysis_date VARCHAR NOT NULL, raw_data JSON, content VARCHAR,
+                    CONSTRAINT uq_agent_stock_date UNIQUE (agent_name, stock_symbol, analysis_date))
+            """))
+            conn.execute(text("CREATE INDEX history_date ON analysis_history (analysis_date)"))
+            conn.execute(text("""
+                INSERT INTO analysis_history (id, agent_name, stock_symbol, analysis_date, raw_data, content)
+                VALUES (7, 'tradingagents', '00700', '2026-12-18', :scope, 'Hong Kong analysis'),
+                       (8, 'daily_report', '*', '2026-12-18', '{}', 'Daily report')
+            """), {"scope": '{"market_revisions": {"HK": ""}}'})
+            _m155_analysis_history_market(conn)
+            _m155_analysis_history_market(conn)
+            conn.execute(text("""
+                INSERT INTO analysis_history (agent_name, stock_symbol, stock_market, analysis_date, content)
+                VALUES ('tradingagents', '00700', 'ZZ', '2026-12-18', 'Example market analysis')
+            """))
+            rows = conn.execute(text("SELECT id, stock_market, content FROM analysis_history ORDER BY id"))
+            assert rows.all() == [(7, "HK", "Hong Kong analysis"), (8, "", "Daily report"), (9, "ZZ", "Example market analysis")]
+            assert "history_date" in {row[1] for row in conn.execute(text("PRAGMA index_list(analysis_history)"))}
+    finally:
+        engine.dispose()

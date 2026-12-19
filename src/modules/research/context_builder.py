@@ -149,15 +149,15 @@ class ContextBuilder:
             db.close()
 
     @staticmethod
-    def _build_portfolio_constraints(portfolio, symbol: str) -> dict:
+    def _build_portfolio_constraints(portfolio, symbol: str, market: MarketCode | str | None = None) -> dict:
         agg = None
         try:
-            agg = portfolio.get_aggregated_position(symbol)
+            agg = portfolio.get_aggregated_position(symbol, market)
         except Exception:
             agg = None
 
         accounts = getattr(portfolio, "accounts", []) or []
-        total_funds = float(getattr(portfolio, "total_available_funds", 0) or 0)
+        total_funds = getattr(portfolio, "total_available_funds", None)
         total_cost = float(getattr(portfolio, "total_cost", 0) or 0)
 
         single_position_ratio = 0.0
@@ -198,6 +198,7 @@ class ContextBuilder:
             "has_position": bool(agg),
             "position": safe_position,
             "total_available_funds": total_funds,
+            "available_funds_currency": "CNY",
             "total_cost": total_cost,
             "account_count": len(accounts),
             "single_position_ratio": round(single_position_ratio, 4),
@@ -476,7 +477,7 @@ class ContextBuilder:
 
             hist_topic = summarize_news_topics(hist_ranked)
             kline_history = self._get_kline_history(symbol, market, kline_days)
-            constraints = self._build_portfolio_constraints(context.portfolio, symbol)
+            constraints = self._build_portfolio_constraints(context.portfolio, symbol, market=market)
             snapshot_memory = self._build_snapshot_memory(
                 symbol=symbol,
                 market=market,
@@ -522,7 +523,7 @@ class ContextBuilder:
 
             # ④ 最近一次 TradingAgents 深度结论(高权重先验,仅紧凑版本)
             try:
-                ta_verdict = get_latest_ta_verdict(symbol, within_days=14)
+                ta_verdict = get_latest_ta_verdict(symbol, within_days=14, market=getattr(market, "value", market))
             except Exception as e:
                 logger.debug(f"注入 TA 深度结论失败 {symbol}: {e}")
                 ta_verdict = None

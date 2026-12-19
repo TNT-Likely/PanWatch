@@ -53,6 +53,7 @@ class HistoryResponse(BaseModel):
     agent_name: str
     agent_kind: str = AGENT_KIND_WORKFLOW
     stock_symbol: str
+    stock_market: str = ""
     analysis_date: str
     title: str
     content: str
@@ -107,6 +108,7 @@ def list_history(
     kind: str = Query(default=AGENT_KIND_WORKFLOW),
     limit: int = Query(default=30, le=100),
     db: Session = Depends(get_db),
+    stock_market: str | None = None,
 ) -> list[HistoryResponse]:
     """获取分析历史列表"""
     query = db.query(AnalysisHistory)
@@ -115,6 +117,8 @@ def list_history(
         query = query.filter(AnalysisHistory.agent_name == agent_name)
     if stock_symbol:
         query = query.filter(AnalysisHistory.stock_symbol == stock_symbol)
+    if stock_market:
+        query = query.filter(AnalysisHistory.stock_market == stock_market.strip().upper())
     kind_norm = (kind or "").strip().lower()
     if kind_norm == AGENT_KIND_CAPABILITY:
         query = query.filter(
@@ -160,6 +164,7 @@ def list_history(
             agent_name=r.agent_name,
             agent_kind=(r.agent_kind_snapshot or infer_agent_kind(r.agent_name)),
             stock_symbol=r.stock_symbol,
+            stock_market=r.stock_market,
             analysis_date=r.analysis_date,
             title=r.title or "",
             content=reports.get(r.id, {}).get("content", r.content),
@@ -194,6 +199,7 @@ def get_history_detail(
         agent_name=record.agent_name,
         agent_kind=(record.agent_kind_snapshot or infer_agent_kind(record.agent_name)),
         stock_symbol=record.stock_symbol,
+        stock_market=record.stock_market,
         analysis_date=record.analysis_date,
         title=record.title or "",
         content=report["content"] if report else record.content,

@@ -1,4 +1,4 @@
-export const TERMINAL_PROGRESS_STATUSES = ['success', 'failed', 'stale'] as const
+export const TERMINAL_PROGRESS_STATUSES = ['success', 'failed', 'skipped', 'stale'] as const
 
 export type TerminalProgressStatus = typeof TERMINAL_PROGRESS_STATUSES[number]
 

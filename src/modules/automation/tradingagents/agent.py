@@ -16,7 +16,11 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import text
+
+from src.modules.automation.agent_runs import new_tradingagents_trace
 from src.modules.automation.base import AgentContext, AnalysisResult, BaseAgent, market_scope_skipped
+from src.modules.automation.scheduling_policy import scoped_context
 from src.modules.automation.tradingagents.observability import (
     get_today_cache_key,
 )
@@ -32,13 +36,15 @@ from src.modules.automation.tradingagents.data_context import (
     to_tradingagents_portfolio,
 )
 from src.modules.automation.tradingagents.observability import PanWatchProgressHandler
-from src.modules.automation.tradingagents.decision import map_state_to_result
+from src.modules.automation.tradingagents.decision import map_state_to_result, maybe_emit_paper_trading_signal
+from src.modules.automation.suggestion_pool import save_suggestion
 from src.modules.automation.tradingagents.toolkit_adapter import (
     panwatch_data_context,
     patch_route_to_vendor,
 )
 from src.modules.research.analysis_history import get_analysis, save_analysis
-from src.platform.markets.scope import active_scope
+from src.platform.markets.scope import active_scope, read_scope
+from src.platform.persistence.database import SessionLocal
 
 logger = logging.getLogger(__name__)
 
@@ -136,12 +142,16 @@ class TradingAgentsAgent(BaseAgent):
             raise ValueError("TradingAgents 需要至少 1 只股票")
         # 单只标的为粒度;若 watchlist 多只,取第一只
         stock = context.watchlist[0]
+        market_revisions = active_scope().revisions_for({stock.market.value})
+        requested = getattr(context, "_requested_market_revisions", None)
+        if market_revisions is None or (isinstance(requested, dict) and requested != market_revisions):
+            return {"stock": stock, "market_revisions": None}
 
         from src.platform.marketdata.marketdata_client import _quote_to_row
 
         trace_id = getattr(context, "_trace_id", "")
         if not isinstance(trace_id, str) or not trace_id:
-            trace_id = self._make_trace_id(stock.symbol)
+            trace_id = new_tradingagents_trace(stock.symbol, stock.market.value)
         progress_handler = PanWatchProgressHandler(trace_id, self.name)
         setattr(context, "_progress_handler", progress_handler)
         progress_handler.emit("data_collection", "stage_start", symbol=stock.symbol)
@@ -234,6 +244,7 @@ class TradingAgentsAgent(BaseAgent):
 
         return {
             "stock": stock,
+            "market_revisions": market_revisions,
             "quote": quote_dict,
             "klines": klines_list,
             "capital_flow": capital_list,
@@ -247,34 +258,21 @@ class TradingAgentsAgent(BaseAgent):
         # BaseAgent 抽象要求,但本 agent 不走单次 prompt
         return "", ""
 
-    async def run_single(self, context: AgentContext, symbol: str) -> AnalysisResult:
-        """单只股票模式入口 — 供 AgentScheduler 调度时按股票迭代调用。
-
-        典型场景:盘前自动跑用户绑定到 tradingagents 的核心仓位股票。
-        实现:过滤 watchlist 到指定 symbol,然后走标准 run() 流程。
-        """
-        # 找到目标 stock
-        targets = [s for s in context.watchlist if s.symbol == symbol]
+    async def run_single(self, context: AgentContext, symbol: str, *, market: str) -> AnalysisResult:
+        targets = [s for s in context.watchlist if s.symbol == symbol and s.market == market]
         if not targets:
-            raise ValueError(
-                f"run_single: symbol={symbol} 不在 watchlist 中,跳过"
-            )
-
-        # 浅克隆 context.config 让 watchlist 只剩目标股票,其他字段不变
-        from copy import copy
-        from src.platform.runtime.config import AppConfig
-
-        narrow_config = AppConfig(
-            settings=context.config.settings,
-            watchlist=targets,
-        )
-        narrow_context = copy(context)
-        narrow_context.config = narrow_config
-        return await self.run(narrow_context)
+            raise ValueError(f"run_single: {market}:{symbol} 不在 watchlist 中")
+        return await self.run(scoped_context(context, targets))
 
     async def should_notify(self, result: AnalysisResult) -> bool:
-        # A run discarded because its market was switched off has nothing to deliver.
         return not result.raw_data.get("skipped")
+
+    def notification_scope_current(self, result: AnalysisResult) -> bool:
+        revisions = result.raw_data.get("market_revisions")
+        return revisions is not None and active_scope().revisions_for(revisions) == revisions
+
+    def notification_dedupe_scope(self, result: AnalysisResult) -> str:
+        return f"{self.name}:{result.raw_data.get('stock_market', '')}"
 
     # ---- 重写 analyze:走 TradingAgents 多 Agent 流 ----
 
@@ -283,20 +281,22 @@ class TradingAgentsAgent(BaseAgent):
             raise TradingAgentsUnavailable(self._import_error)
 
         stock = data["stock"]
-        trace_id = getattr(context, "_trace_id", "") or self._make_trace_id(stock.symbol)
+        trace_id = getattr(context, "_trace_id", "") or new_tradingagents_trace(stock.symbol, stock.market.value)
         force_refresh = bool(getattr(context, "_force_refresh", False))
+        current_revisions = active_scope().revisions_for({stock.market.value})
+        market_revisions = data.get("market_revisions", current_revisions)
+        if market_revisions is None or market_revisions != current_revisions:
+            return market_scope_skipped(self, context.report_language, kind="analysis")
 
         # 0) 同日缓存命中(force_refresh=True 时跳过)
         if not force_refresh:
-            cached = self._try_cache_hit(stock, context.report_language)
+            cached = self._try_cache_hit(stock, market_revisions, context.report_language)
             if cached is not None:
                 logger.info(
                     f"[TA] 命中同日缓存 (agent=tradingagents symbol={stock.symbol})"
                 )
                 cached.raw_data["from_cache"] = True
                 return cached
-
-        market_revisions = active_scope().revisions_for({stock.market.value})
 
         # 2) 构造 TradingAgents config (支持 deep / quick 双模型)
         from src.platform.persistence.database import DB_PATH
@@ -393,12 +393,6 @@ class TradingAgentsAgent(BaseAgent):
         )
         result.raw_data["asset_type"] = stock.asset_type
 
-        # The analysis takes minutes. Keep it only while the market is in the state it started under.
-        if market_revisions is None or active_scope().revisions_for(market_revisions) != market_revisions:
-            logger.info(f"[TA] 市场设置在分析期间已变更,丢弃本次结果 (symbol={stock.symbol})")
-            return market_scope_skipped(self, context.report_language, kind="analysis")
-        result.raw_data["market_revisions"] = market_revisions
-
         # 存分析时实时价 → 历史决策表"分析价"立即显示(不必等当日 K线收盘回填)
         _quote = data.get("quote") or {}
         _cp = _quote.get("current_price")
@@ -414,77 +408,64 @@ class TradingAgentsAgent(BaseAgent):
         except Exception as e:
             logger.warning(f"[TA] 收集 toolkit 诊断失败,忽略: {e}")
 
-        # 6) 落库到 AnalysisHistory:供 UI 查最近一次结果 (DeepAnalysisModal 弹窗) +
-        # 同标的同日复跑会覆盖 (analysis_history.save_analysis 语义)。
-        try:
+        if not await asyncio.to_thread(self._persist_result, stock, result, market_revisions):
+            logger.info("[TA] 市场设置在分析期间已变更，丢弃 %s:%s 的结果", stock.market.value, stock.symbol)
+            return market_scope_skipped(self, context.report_language, kind="analysis")
+        return result
+
+    def _persist_result(self, stock, result: AnalysisResult, market_revisions: dict[str, str]) -> bool:
+        with SessionLocal.begin() as db:
+            # Market settings use the same SQLite writer lock. Validate and commit as one operation.
+            db.execute(text("BEGIN IMMEDIATE"))
+            if read_scope(db).revisions_for(market_revisions) != market_revisions:
+                return False
+
+            market = stock.market.value
+            result.raw_data.update(stock_market=market, market_revisions=market_revisions)
             save_analysis(
                 agent_name=self.name,
                 stock_symbol=stock.symbol,
+                stock_market=market,
                 content=result.content,
                 title=result.title,
                 raw_data=result.raw_data,
+                db_session=db,
             )
-        except Exception as e:
-            logger.warning(f"[TA] save_analysis 失败,不影响主流程: {e}")
-
-        # 6b) 落库到 StockSuggestion(建议池) — 让持仓页/关注列表上的建议徽章
-        # 显示 TradingAgents 的七类方向建议和复核状态(跟「盘前分析」「收盘复盘」并列)。
-        try:
-            from src.modules.automation.suggestion_pool import save_suggestion
-
             sug = result.raw_data.get("suggestion") or {}
-            action = (sug.get("action") or "hold").lower()
-            action_label = sug.get("action_label") or "持有"
-            signal_text = (sug.get("signal") or "")[:500]
-            reason_text = (sug.get("reason") or "")[:1000]
-            confidence = sug.get("confidence")
-
             save_suggestion(
                 stock_symbol=stock.symbol,
                 stock_name=stock.name,
-                stock_market=stock.market.value,
-                action=action,
+                stock_market=market,
+                action=(sug.get("action") or "hold").lower(),
                 suggestion_state=sug,
-                action_label=action_label,
+                action_label=sug.get("action_label") or "持有",
                 agent_name=self.name,
                 agent_label="TradingAgents 深度",
-                signal=signal_text,
-                reason=reason_text,
-                expires_hours=24,  # 深度分析结果 24 小时内有效
+                signal=(sug.get("signal") or "")[:500],
+                reason=(sug.get("reason") or "")[:1000],
+                expires_hours=24,
                 ai_response=result.content[:2000],
                 meta={
                     "cost_usd": result.raw_data.get("cost_usd", 0),
                     "decision": result.raw_data.get("decision", "HOLD"),
-                    "confidence": confidence,
+                    "confidence": sug.get("confidence"),
                 },
+                db_session=db,
             )
-        except Exception as e:
-            logger.warning(f"[TA] save_suggestion 失败,不影响主流程: {e}")
-
-        # 7) 可选:把 BUY/SELL 决策写入 StrategySignalRun 驱动模拟盘
-        if self.emit_paper_trading_signal:
-            try:
-                from src.modules.automation.tradingagents.decision import (
-                    maybe_emit_paper_trading_signal,
-                )
-                quote = data.get("quote") or {}
-                current_price = quote.get("current_price")
-                sug = result.raw_data.get("suggestion") or {}
+            if self.emit_paper_trading_signal:
                 maybe_emit_paper_trading_signal(
                     stock_symbol=stock.symbol,
-                    stock_market=stock.market.value,
+                    stock_market=market,
                     stock_name=stock.name,
                     decision=str(sug.get("action") or ""),
                     confidence=float(sug.get("confidence") or 5.0),
                     signal_text=str(sug.get("signal") or ""),
                     reason=str(sug.get("reason") or ""),
-                    current_price=current_price,
+                    current_price=result.raw_data.get("price_at_analysis"),
                     enabled=True,
+                    db_session=db,
                 )
-            except Exception as e:
-                logger.warning(f"[TA] 写模拟盘信号失败,不影响主流程: {e}")
-
-        return result
+        return True
 
     # ---- 私有方法 ----
 
@@ -504,17 +485,25 @@ class TradingAgentsAgent(BaseAgent):
             return False, f"tradingagents 加载失败: {e}"
         return True, ""
 
-    def _make_trace_id(self, symbol: str) -> str:
-        return f"ta-{symbol}-{int(datetime.now().timestamp())}"
-
-    def _try_cache_hit(self, stock, report_language: str = "zh-CN") -> AnalysisResult | None:
+    def _try_cache_hit(
+        self,
+        stock,
+        market_revisions: dict[str, str] | None = None,
+        report_language: str = "zh-CN",
+    ) -> AnalysisResult | None:
         """同标的同日是否已分析过 → 返回缓存的 AnalysisResult。"""
         if self.cache_ttl_hours <= 0:
+            return None
+        market = stock.market.value
+        if market_revisions is None:
+            market_revisions = active_scope().revisions_for({market})
+        if market_revisions is None:
             return None
         try:
             history = get_analysis(
                 agent_name=self.name,
                 stock_symbol=stock.symbol,
+                stock_market=market,
                 analysis_date=date.today(),
             )
         except Exception:
@@ -523,9 +512,8 @@ class TradingAgentsAgent(BaseAgent):
             return None
         if history.raw_data.get("asset_type", "stock") != stock.asset_type:
             return None
-        market = stock.market.value
         # A result saved before the market was switched off and on again predates the current scope.
-        if active_scope().revisions_for({market}) != history.raw_data.get("market_revisions", {market: ""}):
+        if market_revisions != history.raw_data.get("market_revisions", {market: ""}):
             return None
         return AnalysisResult(
             agent_name=self.name,
@@ -535,7 +523,7 @@ class TradingAgentsAgent(BaseAgent):
                 else f"【深度·缓存】{stock.name}({stock.symbol})"
             ),
             content=history.content,
-            raw_data=dict(history.raw_data),
+            raw_data={**history.raw_data, "stock_market": market},
         )
 
     def _run_tradingagents_sync(
@@ -587,6 +575,12 @@ class TradingAgentsAgent(BaseAgent):
                 self._inject_graph_callbacks(graph, progress_handler)
 
             # 0.5.0 原生提供 instrument_context；标的元数据不应污染 past_context。
+            portfolio_context = to_tradingagents_portfolio(portfolio, market=market)
+            if portfolio_context is not None and portfolio_context.cash is None:
+                stock_metadata_context += (
+                    "\n\nPortfolio cash is unverified because one or more balances cannot be valued. "
+                    "Do not infer buying power."
+                )
             if stock_metadata_context:
                 patch_instrument_context(graph, stock_metadata_context)
 
@@ -594,7 +588,7 @@ class TradingAgentsAgent(BaseAgent):
             final_state, decision = graph.propagate(
                 symbol,
                 date_str,
-                portfolio=to_tradingagents_portfolio(portfolio),
+                portfolio=portfolio_context,
             )
             # Upstream includes settings in its disk log, but not propagate's state.
             final_state = {**dict(final_state or {}), "run_settings": graph.run_settings()}

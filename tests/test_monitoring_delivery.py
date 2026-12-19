@@ -95,6 +95,35 @@ def test_claim_is_exclusive_and_successful_channels_are_not_retried(factory):
     assert a.claim()['id'] == second['id']
 
 
+def test_close_between_finish_read_and_write_keeps_failed_lease_suppressed(factory, monkeypatch):
+    from src.modules.market.api.markets import SettingsUpdate, put_market_settings
+    from src.platform.markets.scope import read_scope
+
+    worker = AlertDeliveryWorker(factory)
+    hit(factory, seed(factory))
+    claim = worker.claim()
+    stamp = now_utc()
+
+    def change(markets):
+        with factory() as db:
+            current = read_scope(db)
+            put_market_settings(SettingsUpdate(revision=current.revision, catalog_version=current.catalog_version,
+                                               enabled_ids=markets, base_currency="CNY"), db)
+
+    def shut_market_before_update():
+        change(["HK", "US"])
+        return stamp
+
+    monkeypatch.setattr(alert_delivery, "now_utc", shut_market_before_update)
+    worker.finish(claim, error="delivery_timeout")
+    monkeypatch.setattr(alert_delivery, "now_utc", lambda: stamp + timedelta(minutes=5))
+    change(["CN", "HK", "US"])
+    with factory() as db:
+        row = db.get(PriceAlertDelivery, claim["id"])
+        assert (row.status, row.error_code, row.next_attempt_at) == ("suppressed", "market_disabled", None)
+    assert worker.claim() is None
+
+
 def test_exhausted_crash_lease_becomes_failed_and_manual_retry_retains_count(factory):
     hit_id = hit(factory, seed(factory)); worker = AlertDeliveryWorker(factory); claim = worker.claim()
     with factory() as db:

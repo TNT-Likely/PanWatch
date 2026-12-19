@@ -134,9 +134,9 @@ class IntradayMonitorAgent(SessionResearchAgent):
         }
 
 
-    async def run_single(self, context, stock_symbol):
+    async def run_single(self, context, stock_symbol, *, market=None):
         from src.modules.automation.scheduling_policy import scoped_context
-        targets = [s for s in context.watchlist if s.symbol == stock_symbol]
+        targets = [s for s in context.watchlist if s.symbol == stock_symbol and (market is None or s.market == market)]
         if len({s.market for s in targets}) > 1:
             raise ValueError("run_single requires an unambiguous market-scoped symbol")
         if not targets:

@@ -54,6 +54,7 @@ export interface AnalysisTokenUsage {
 }
 
 export interface DeepAnalysisResult {
+  stock_market?: string
   agent_name: string
   title: string
   content: string
@@ -123,7 +124,7 @@ export interface ToolkitHit {
 
 export interface ProgressResponse {
   trace_id: string
-  status: 'not_found' | 'running' | 'success' | 'failed' | 'stale'
+  status: 'not_found' | 'running' | 'success' | 'failed' | 'skipped' | 'stale'
   current_stage?: string | null
   completed_stages: string[]
   started_at?: string | null
@@ -179,6 +180,11 @@ export interface HistoryComparisonResponse {
   stats: HistoryComparisonStats
 }
 
+export function analysisDetailPath(symbol: string, date: string, market?: string): string {
+  const path = `/analysis/${encodeURIComponent(symbol)}/${encodeURIComponent(date)}`
+  return market ? `${path}?${new URLSearchParams({ market })}` : path
+}
+
 export const tradingAgentsApi = {
   /** 触发深度分析(异步排队)。force=true 跳过同日缓存。
    *  TradingAgents 不要求 StockAgent 绑定 — 始终带 allow_unbound=true。 */
@@ -195,9 +201,10 @@ export const tradingAgentsApi = {
   },
 
   /** 把某次深度分析报告导出为 PDF 文件并触发下载(后台直出,不走打印对话框)。 */
-  async downloadAnalysisPdf(symbol: string, date: string): Promise<void> {
+  async downloadAnalysisPdf(symbol: string, date: string, market?: string): Promise<void> {
     const token = getToken()
     const qs = new URLSearchParams({ stock_symbol: symbol, analysis_date: date })
+    if (market) qs.set('market', market)
     const resp = await fetch(`/api/agents/tradingagents/analysis/pdf?${qs.toString()}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
@@ -235,12 +242,12 @@ export const tradingAgentsApi = {
   /** 查某只股票最近 30 分钟有没有在跑或刚完成的 TA 任务(后端权威源)。
    *  返回 status: running | success | failed | stale | none
    *  stale = 5 分钟无新进度日志,前端可据此 reset 到 idle 允许重新触发 */
-  findRunning(symbol: string): Promise<{
+  findRunning(symbol: string, market: string): Promise<{
     trace_id: string | null
-    status: 'running' | 'success' | 'failed' | 'stale' | 'none'
+    status: 'running' | 'success' | 'failed' | 'skipped' | 'stale' | 'none'
     last_activity_at?: string
   }> {
-    return fetchAPI(`/agents/tradingagents/running?stock_symbol=${encodeURIComponent(symbol)}`)
+    return fetchAPI(`/agents/tradingagents/running?${new URLSearchParams({ stock_symbol: symbol, market })}`)
   },
 
   /** 拉取进度(前端轮询)。 */
@@ -263,17 +270,18 @@ export const tradingAgentsApi = {
   },
 
   /** 拉取某只股票最近一次深度分析结果(含完整 raw_data)。 */
-  getLatestForStock(symbol: string): Promise<DeepAnalysisResult | null> {
+  getLatestForStock(symbol: string, market: string): Promise<DeepAnalysisResult | null> {
     return fetchAPI(
-      `/agents/tradingagents/latest?stock_symbol=${encodeURIComponent(symbol)}`,
+      `/agents/tradingagents/latest?${new URLSearchParams({ stock_symbol: symbol, market })}`,
     ).then((item: unknown) => {
       if (!item || typeof item !== 'object') return null
-      const rec = item as { content?: string; title?: string; raw_data?: unknown; analysis_date?: string; created_at?: string; updated_at?: string }
+      const rec = item as { content?: string; title?: string; raw_data?: unknown; stock_market?: string; analysis_date?: string; created_at?: string; updated_at?: string }
       if (!rec.content) return null
       return {
         agent_name: 'tradingagents',
         title: rec.title || '',
         content: rec.content || '',
+        stock_market: rec.stock_market,
         raw_data: (rec.raw_data || {}) as DeepAnalysisResult['raw_data'],
         timestamp: rec.analysis_date,
         analysis_date: rec.analysis_date,
@@ -283,16 +291,18 @@ export const tradingAgentsApi = {
   },
 
   /** 按 symbol + date 拉某次深度分析完整结果(详细阅读页用)。 */
-  getAnalysisByDate(symbol: string, date: string): Promise<DeepAnalysisResult | null> {
+  getAnalysisByDate(symbol: string, date: string, market?: string): Promise<DeepAnalysisResult | null> {
     const qs = new URLSearchParams({ stock_symbol: symbol, analysis_date: date })
+    if (market) qs.set('market', market)
     return fetchAPI(`/agents/tradingagents/analysis?${qs.toString()}`).then((item: unknown) => {
       if (!item || typeof item !== 'object') return null
-      const rec = item as { content?: string; title?: string; raw_data?: unknown; analysis_date?: string; created_at?: string; updated_at?: string }
+      const rec = item as { content?: string; title?: string; raw_data?: unknown; stock_market?: string; analysis_date?: string; created_at?: string; updated_at?: string }
       if (!rec.content) return null
       return {
         agent_name: 'tradingagents',
         title: rec.title || '',
         content: rec.content || '',
+        stock_market: rec.stock_market,
         raw_data: (rec.raw_data || {}) as DeepAnalysisResult['raw_data'],
         timestamp: rec.analysis_date,
         analysis_date: rec.analysis_date,

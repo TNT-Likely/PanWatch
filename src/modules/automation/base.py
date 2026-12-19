@@ -1,12 +1,16 @@
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
+from math import isfinite
 
 from src.platform.ai.ai_client import AIClient
 from src.platform.notifications.notifier import NotifierManager
 from src.platform.runtime.config import AppConfig, StockConfig
 from src.platform.marketdata.models import MarketCode
+from src.platform.marketdata.fx_service import decimal_amount, fx_service
 from src.platform.notifications.notify_dedupe import build_notify_dedupe_key, check_and_mark_notify
 from src.platform.notifications.notify_policy import NotifyPolicy
 from src.platform.observability.log_context import log_context
@@ -43,11 +47,32 @@ class AccountInfo:
     name: str
     available_funds: float
     positions: list[PositionInfo] = field(default_factory=list)
+    cash_currency: str = "CNY"
 
     @property
     def total_cost(self) -> float:
         """账户总持仓成本"""
         return sum(p.cost_value for p in self.positions)
+
+
+def available_cash_in(accounts: Iterable[AccountInfo], currency: str, *, refresh: bool = False) -> float | None:
+    balances = []
+    for account in accounts:
+        value = decimal_amount(account.available_funds)
+        if value is None:
+            return None
+        if value:
+            balances.append((getattr(account, "cash_currency", "CNY"), value))
+
+    rates = fx_service.snapshot({source for source, _ in balances}, currency, refresh=refresh)
+    total = Decimal(0)
+    for source, value in balances:
+        rate = rates.rate(source)
+        if rate is None:
+            return None
+        total += value * rate
+    result = float(total)
+    return result if isfinite(result) else None
 
 
 @dataclass
@@ -57,9 +82,9 @@ class PortfolioInfo:
     accounts: list[AccountInfo] = field(default_factory=list)
 
     @property
-    def total_available_funds(self) -> float:
-        """总可用资金"""
-        return sum(a.available_funds for a in self.accounts)
+    def total_available_funds(self) -> float | None:
+        """Total cash in CNY when all nonzero balances can be valued."""
+        return available_cash_in(self.accounts, "CNY")
 
     @property
     def total_cost(self) -> float:
@@ -74,16 +99,16 @@ class PortfolioInfo:
             result.extend(acc.positions)
         return result
 
-    def get_positions_for_stock(self, symbol: str) -> list[PositionInfo]:
+    def get_positions_for_stock(self, symbol: str, market: MarketCode | str | None = None) -> list[PositionInfo]:
         """获取某只股票在各账户的持仓"""
-        return [p for p in self.all_positions if p.symbol == symbol]
+        return [p for p in self.all_positions if p.symbol == symbol and (market is None or p.market == market)]
 
-    def get_aggregated_position(self, symbol: str) -> dict | None:
+    def get_aggregated_position(self, symbol: str, market: MarketCode | str | None = None) -> dict | None:
         """
         获取某只股票的汇总持仓（合并所有账户）
         返回: {"symbol", "name", "total_quantity", "avg_cost", "total_cost", "trading_style", "positions"}
         """
-        positions = self.get_positions_for_stock(symbol)
+        positions = self.get_positions_for_stock(symbol, market)
         if not positions:
             return None
 
@@ -248,6 +273,12 @@ class BaseAgent(ABC):
         """是否需要通知，子类可重写"""
         return True
 
+    def notification_scope_current(self, result: AnalysisResult) -> bool:
+        return True
+
+    def notification_dedupe_scope(self, result: AnalysisResult) -> str:
+        return self.name
+
     def _notify_dedupe_ttl_minutes(self, context: AgentContext) -> int:
         """Notification idempotency window (minutes).
 
@@ -316,7 +347,7 @@ class BaseAgent(ABC):
                 # avoids repeated pushes when an agent is triggered multiple times.
                 ttl = self._notify_dedupe_ttl_minutes(context)
                 dedupe_key = build_notify_dedupe_key(
-                    self.name, result.title, result.notify_content or result.content
+                    self.notification_dedupe_scope(result), result.title, result.notify_content or result.content
                 )
                 scope = f"__notify__:{dedupe_key}"
                 allowed = check_and_mark_notify(
@@ -336,6 +367,11 @@ class BaseAgent(ABC):
                         )
                     result.raw_data["notified"] = False
                     result.raw_data["notify_skipped"] = "deduped"
+                    return result
+
+                if not self.notification_scope_current(result):
+                    result.raw_data["notified"] = False
+                    result.raw_data["notify_skipped"] = "market_scope_changed"
                     return result
 
                 with log_context(event="notify_send", notify_status="attempted"):

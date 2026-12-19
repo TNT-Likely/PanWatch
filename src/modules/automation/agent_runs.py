@@ -1,7 +1,9 @@
 """Agent 运行记录 - 写入 agent_runs 表（供 UI 查询）"""
 import logging
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from src.platform.persistence.database import SessionLocal
@@ -14,6 +16,17 @@ logger = logging.getLogger(__name__)
 # Cover the UI's 60-minute analysis limit plus up to three 5-minute collection
 # batches and startup slack, so a configured long run is not restored as stale.
 ACTIVE_RUN_TTL_SEC = 90 * 60
+_TERMINAL_STATES = {"success", "failed", "skipped"}
+
+
+def new_tradingagents_trace(symbol: str, market: str) -> str:
+    return f"ta-{market.upper()}:{symbol}:{uuid4().hex[:12]}"
+
+
+def tradingagents_instrument_trace(column, symbol: str, market: str | None):
+    if market:
+        return column.startswith(f"ta-{market.upper()}:{symbol}:", autoescape=True)
+    return or_(column.contains(f":{symbol}:", autoescape=True), column.contains(f"-{symbol}-", autoescape=True))
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -78,7 +91,7 @@ def record_agent_run(
 
     Args:
         agent_name: Agent 名称
-        status: success / failed
+        status: success / failed / skipped
         result: 运行结果（通知列表不复制全文）
         error: 错误信息（会截断）
         duration_ms: 执行耗时（毫秒）
@@ -99,7 +112,7 @@ def record_agent_run(
                 .order_by(AgentRun.id.desc())
                 .first()
             )
-        if existing and existing.status in ("success", "failed"):
+        if existing and existing.status in _TERMINAL_STATES:
             return
         values = {
             "agent_name": agent_name,
@@ -132,7 +145,7 @@ def record_agent_run(
         db.close()
 
 
-def find_active_tradingagents_trace(db: Session, stock_symbol: str) -> str | None:
+def find_active_tradingagents_trace(db: Session, stock_symbol: str, market: str | None = None) -> str | None:
     """返回标的仍在执行的 TradingAgents trace，用于跨模块幂等触发。
 
     运行状态属于自动化模块，市场模块只能通过这个公开查询判断是否需要创建新任务，
@@ -147,7 +160,7 @@ def find_active_tradingagents_trace(db: Session, stock_symbol: str) -> str | Non
         .filter(
             AgentRun.agent_name == "tradingagents",
             AgentRun.status == "running",
-            AgentRun.trace_id.like(f"%-{stock_symbol}-%"),
+            tradingagents_instrument_trace(AgentRun.trace_id, stock_symbol, market),
         )
         .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
         .first()
@@ -166,7 +179,7 @@ def find_active_tradingagents_trace(db: Session, stock_symbol: str) -> str | Non
             LogEntry.event == "ta_progress",
             LogEntry.agent_name == "tradingagents",
             LogEntry.timestamp >= cutoff,
-            LogEntry.trace_id.like(f"%-{stock_symbol}-%"),
+            tradingagents_instrument_trace(LogEntry.trace_id, stock_symbol, market),
         )
         .order_by(LogEntry.timestamp.desc())
         .first()
@@ -181,7 +194,7 @@ def find_active_tradingagents_trace(db: Session, stock_symbol: str) -> str | Non
         .order_by(AgentRun.id.desc())
         .first()
     )
-    if run and run.status in ("success", "failed"):
+    if run and run.status in _TERMINAL_STATES:
         return None
 
     last_ts = _as_utc(latest_log.timestamp)
