@@ -12,7 +12,7 @@ import {
   type DashboardMonitorStock,
   type DashboardOverviewResponse,
   type DashboardPortfolioSummary,
-  type PortfolioDiagnostics,
+  type PortfolioDiagnosticsResult,
   type PortfolioBenchmark,
   type StrategySignalItem,
   type AlertHitToday,
@@ -109,7 +109,8 @@ export default function DashboardPage() {
   const [indices, setIndices] = useState<DashboardMarketIndex[]>([])
   const [monitorSnapshot, setMonitorSnapshot] = useState<DashboardMonitorStock[]>([])
   const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null)
-  const [diag, setDiag] = useState<PortfolioDiagnostics | null>(null)
+  const [diagnostics, setDiagnostics] = useState<PortfolioDiagnosticsResult | null>(null)
+  const diag = diagnostics?.empty ? null : diagnostics
   const [bench, setBench] = useState<PortfolioBenchmark | null>(null)
   const [benchState, setBenchState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading')
   const [oppFallback, setOppFallback] = useState<StrategySignalItem[]>([])
@@ -195,7 +196,7 @@ export default function DashboardPage() {
     await Promise.allSettled([
       publish(dashboardApi.intradaySnapshot(), (value) => setMonitorSnapshot(value.stocks || [])),
       opportunitiesRequest,
-      publish(portfolioApi.diagnostics(), setDiag).finally(() => { if (current()) setHoldingsLoading(false) }),
+      publish(portfolioApi.diagnostics(), setDiagnostics).finally(() => { if (current()) setHoldingsLoading(false) }),
       publish(homeApi.alertHitsToday(), setAlertHits),
       publish(homeApi.todos(), (value) => setTodos(value.todos || [])),
       publish(marketCatalog ? loadPortfolioValuation(true).then(data =>
@@ -425,7 +426,7 @@ export default function DashboardPage() {
       <div className="card mb-3 p-4">
         {!summaryHasHoldings ? (
           <div className="py-4 text-center text-[12px] text-muted-foreground">
-            {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT('dashboard.noHoldings')}
+            {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT(diagnostics?.empty ? 'dashboard.valuationUnavailable' : 'dashboard.noHoldings')}
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -590,7 +591,7 @@ export default function DashboardPage() {
           </div>
           {!hasHoldings ? (
             <div className="py-6 text-center text-[12px] text-muted-foreground">
-              {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT('dashboard.noHoldingsHealth')}
+              {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT(diagnostics?.empty ? 'dashboard.valuationUnavailable' : 'dashboard.noHoldingsHealth')}
             </div>
           ) : (
             <div className="space-y-3 text-[12px]">
