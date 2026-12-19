@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from marketdata import MarketData, Quote, SourceConfig
 
@@ -114,7 +115,7 @@ def _quote_to_row(q: Quote) -> dict:
     }
 
 
-def md_quote_rows(symbols: list[str], market: str) -> list[dict]:
+def md_quote_rows(symbols: list[str], market: str, *, on_partial: Callable[[list[dict]], None] | None = None) -> list[dict]:
     """批量报价,返回 list[dict](与旧 orchestrator 输出同形)。
 
     同步函数;async 调用方用 `await asyncio.to_thread(md_quote_rows, ...)`。
@@ -126,7 +127,11 @@ def md_quote_rows(symbols: list[str], market: str) -> list[dict]:
     syms = _normalized_symbols(symbols, market)
     if not syms:
         return []
-    quotes = get_market_data().quotes(syms, market=market)
+    md = get_market_data()
+    if on_partial is None:
+        quotes = md.quotes(syms, market=market)
+    else:
+        quotes = md.quotes(syms, market=market, on_partial=lambda rows: on_partial([_quote_to_row(q) for q in rows]))
     return [_quote_to_row(q) for q in quotes]
 
 

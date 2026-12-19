@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 
 from marketdata.cache import TTLCache
 from marketdata.http import record_error
@@ -31,7 +32,8 @@ class Engine:
         self.cache = cache
         self.default_ttl = default_ttl
 
-    def fetch(self, req: Request, *, cache_ttl_sec: float | None = None, min_count: int = 1) -> Response:
+    def fetch(self, req: Request, *, cache_ttl_sec: float | None = None, min_count: int = 1,
+              on_partial_quotes: Callable[[list[Quote]], None] | None = None) -> Response:
         key = req.cache_key(self.datatype)
         cached = self.cache.get(key)
         if cached is not None:
@@ -83,6 +85,8 @@ class Engine:
                         if quote.market == market and quote.symbol in quote_order:
                             quote.source = quote.source or src.vendor
                             quote_results.setdefault(quote.symbol, quote)
+                    if on_partial_quotes is not None and quote_results:
+                        on_partial_quotes(list(quote_results.values()))
                     if len(quote_results) < len(quote_order):
                         continue
                     break

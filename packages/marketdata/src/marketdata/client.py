@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from marketdata.cache import TTLCache
@@ -153,7 +154,8 @@ class MarketData:
         resp = self._kline_engine.fetch(req, min_count=min_count, cache_ttl_sec=0)
         return resp.data or [], resp.vendor
 
-    def quotes(self, symbols: list[str | Symbol], *, market: str | None = None) -> list[Quote]:
+    def quotes(self, symbols: list[str | Symbol], *, market: str | None = None,
+               on_partial: Callable[[list[Quote]], None] | None = None) -> list[Quote]:
         """批量报价。symbols 可跨市场:未显式给 market 时按代码自动识别并分组。"""
         groups: dict[str, list[Symbol]] = {}
         for raw in symbols:
@@ -163,12 +165,20 @@ class MarketData:
         out: list[Quote] = []
         for mkt, syms in groups.items():
             req = Request(symbols=tuple(s.code for s in syms), market=mkt)
-            resp = self._quote_engine.fetch(req)
+            prefix = list(out)
+
+            def publish_partial(quotes: list[Quote], *, _prefix: list[Quote] = prefix) -> None:
+                if on_partial is not None:
+                    on_partial([*_prefix, *quotes])
+
+            resp = self._quote_engine.fetch(req, on_partial_quotes=publish_partial if on_partial else None)
             if resp.ok and resp.data:
                 for quote in resp.data:
                     if not quote.source:
                         quote.source = resp.vendor
                 out.extend(resp.data)
+                if on_partial is not None:
+                    on_partial(list(out))
         return out
 
     def index_quotes(self, tencent_symbols: list[str]) -> list[dict]:

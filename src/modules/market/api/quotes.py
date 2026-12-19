@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from threading import Lock
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ from src.web.errors import api_error
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+_BATCH_TIMEOUT_SECONDS = 15
 
 
 class QuoteItem(BaseModel):
@@ -103,14 +105,24 @@ async def get_quotes_batch(payload: QuoteBatchRequest):
 
     quotes_by_market: dict[MarketCode, dict[str, dict]] = {}
     async def load(market_code, symbols):
+        partial: list[dict] = []
+        partial_lock = Lock()
+
+        def publish_partial(rows: list[dict]) -> None:
+            nonlocal partial
+            with partial_lock:
+                partial = rows
+
         try:
             return market_code, await asyncio.wait_for(
-                asyncio.to_thread(md_quote_rows, list(dict.fromkeys(symbols)), market_code.value),
-                timeout=15,
+                asyncio.to_thread(md_quote_rows, list(dict.fromkeys(symbols)), market_code.value,
+                                  on_partial=publish_partial),
+                timeout=_BATCH_TIMEOUT_SECONDS,
             )
         except Exception:
             logger.warning("Batch quotes unavailable for market %s", market_code.value, exc_info=True)
-            return market_code, []
+            with partial_lock:
+                return market_code, partial
 
     for market_code, rows in await asyncio.gather(*(load(market, symbols) for market, symbols in market_items.items())):
         quotes_by_market[market_code] = {item.get("symbol"): item for item in rows}
