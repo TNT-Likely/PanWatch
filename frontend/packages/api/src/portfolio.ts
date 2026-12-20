@@ -1,6 +1,8 @@
 import { fetchAPI } from './client'
 
 export interface PortfolioDiagnostics {
+  currency?: string
+  empty?: false
   position_count: number
   total_market_value: number
   hhi: number
@@ -16,6 +18,12 @@ export interface PortfolioDiagnostics {
     count?: number
     market?: string
   }>
+}
+
+export type PortfolioDiagnosticsResult = PortfolioDiagnostics | {
+  empty: true
+  reason: 'valuation_unavailable'
+  currency: string
 }
 
 export interface BenchmarkCurvePoint {
@@ -40,12 +48,12 @@ export interface PortfolioBenchmark {
 
 export const portfolioApi = {
   /** 真实持仓组合诊断(集中度/分布/风险提示)。 */
-  diagnostics: () => fetchAPI<PortfolioDiagnostics>('/portfolio/diagnostics'),
+  diagnostics: () => fetchAPI<PortfolioDiagnosticsResult>('/portfolio/diagnostics'),
 
   /** 组合 vs 基准(超额/信息比率/相对回撤 + 归一化曲线)。 */
   benchmark: (params?: { days?: number; benchmark?: string }) =>
     fetchAPI<PortfolioBenchmark>(
-      `/portfolio/benchmark?days=${params?.days ?? 60}&benchmark=${encodeURIComponent(params?.benchmark ?? '000300')}`,
+      `/portfolio/benchmark?days=${params?.days ?? 60}${params?.benchmark ? `&benchmark=${encodeURIComponent(params.benchmark)}` : ''}`,
       { timeoutMs: 60000 },
     ),
 

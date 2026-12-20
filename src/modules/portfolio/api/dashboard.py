@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query
@@ -13,6 +14,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.platform.runtime.config import Settings
+from src.modules.portfolio.valuation import value_portfolio
+from src.platform.markets.scope import read_scope, require_enabled
 from src.modules.strategy.strategy_engine import get_strategy_stats, list_strategy_signals
 from src.platform.ai.ai_failover import get_configured_failover_client
 from src.platform.persistence.database import get_db
@@ -22,7 +25,6 @@ from src.platform.persistence.models import (
     LogEntry,
     MarketScanSnapshot,
     NewsTopicSnapshot,
-    Position,
     Stock,
 )
 
@@ -40,11 +42,6 @@ def _format_datetime(dt) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(tzinfo).isoformat(timespec="seconds")
-
-
-def _to_market(market: str) -> str:
-    m = (market or "ALL").strip().upper()
-    return m if m in ("ALL", "CN", "HK", "US") else "ALL"
 
 
 def _action_priority(item: dict) -> int:
@@ -143,22 +140,32 @@ def _load_latest_insights(db: Session) -> list[dict]:
 
 @router.get("/overview")
 def get_dashboard_overview(
-    market: str = Query("ALL", description="市场过滤: ALL/CN/HK/US"),
+    market: str = Query("ALL", description="市场 ID 或 ALL"),
     action_limit: int = Query(6, ge=3, le=20),
     risk_limit: int = Query(6, ge=3, le=20),
     days: int = Query(45, ge=7, le=365),
     db: Session = Depends(get_db),
+    valuation: Literal["legacy", "base"] = "legacy",
 ):
-    mkt = _to_market(market)
-    market_filter = "" if mkt == "ALL" else mkt
+    scope = read_scope(db)
+    mkt = (market or "ALL").strip().upper()
+    if mkt == "ALL":
+        market_ids = scope.enabled_ids
+    else:
+        market_ids = (require_enabled(scope, mkt),)
+    currency = scope.base_currency if valuation == "base" else "CNY"
+
+    def scoped_signals(**kwargs):
+        return [row for code in market_ids
+                for row in (list_strategy_signals(market=code, **kwargs).get("items") or [])
+                if row.get("stock_market") == code]
 
     stats = get_strategy_stats(days=days)
     coverage = stats.get("coverage") if isinstance(stats.get("coverage"), dict) else {}
     snapshot_date = str(coverage.get("snapshot_date") or "")
 
     # Action list: unheld, active, executable first.
-    unheld = list_strategy_signals(
-        market=market_filter,
+    unheld = scoped_signals(
         status="active",
         min_score=55,
         limit=max(30, int(action_limit) * 10),
@@ -169,7 +176,7 @@ def get_dashboard_overview(
         risk_level="all",
         include_payload=False,
     )
-    grouped_unheld = _group_signals(list(unheld.get("items") or []))
+    grouped_unheld = _group_signals(unheld)
     executable = [
         x
         for x in grouped_unheld
@@ -189,8 +196,7 @@ def get_dashboard_overview(
     action_items = executable[: int(action_limit)]
 
     # Risk list: held symbols with risk flags.
-    held = list_strategy_signals(
-        market=market_filter,
+    held = scoped_signals(
         status="all",
         min_score=0,
         limit=max(40, int(risk_limit) * 12),
@@ -201,7 +207,7 @@ def get_dashboard_overview(
         risk_level="all",
         include_payload=False,
     )
-    grouped_held = _group_signals(list(held.get("items") or []))
+    grouped_held = _group_signals(held)
     risk_items: list[dict] = []
     for row in grouped_held:
         flags: list[str] = []
@@ -224,53 +230,44 @@ def get_dashboard_overview(
     )
     risk_items = risk_items[: int(risk_limit)]
 
-    # Portfolio quick stats (DB-only, no实时行情请求).
-    positions = (
-        db.query(Position, Stock)
-        .join(Stock, Position.stock_id == Stock.id)
-        .all()
-    )
+    summary, _, _ = value_portfolio(db, scope, target=currency, include_quotes=False, refresh_fx=False)
+    positions = [row for account in summary["accounts"] for row in account["positions"]]
     by_market: dict[str, dict] = {}
-    invested_cost = 0.0
-    for pos, stock in positions:
-        market_code = (stock.market or "CN").strip().upper() or "CN"
-        fx = 1.0
-        if market_code == "HK":
-            fx = 0.92
-        elif market_code == "US":
-            fx = 7.25
-        cost = float(pos.cost_price or 0.0) * float(pos.quantity or 0) * fx
-        invested_cost += cost
-        bucket = by_market.setdefault(
-            market_code,
-            {"market": market_code, "positions": 0, "invested_cost": 0.0},
-        )
+    for position in positions:
+        market_id = position["market"]
+        bucket = by_market.setdefault(market_id, {"market": market_id, "positions": 0, "invested_cost": 0.0})
         bucket["positions"] += 1
-        bucket["invested_cost"] += cost
-    watchlist_count = int((db.query(func.count(Stock.id)).scalar() or 0))
-    from src.platform.persistence.models import Account  # local import to avoid circular import at module import time
+        cost = position["cost_base"]
+        if cost is None:
+            bucket["invested_cost"] = None
+        elif bucket["invested_cost"] is not None:
+            bucket["invested_cost"] += cost
+    watchlist_count = db.query(func.count(Stock.id)).filter(Stock.market.in_(scope.enabled_ids)).scalar() or 0
+    totals = summary["total"]
 
-    total_available = float(
-        db.query(func.coalesce(func.sum(Account.available_funds), 0.0))
-        .filter(Account.enabled.is_(True))
-        .scalar()
-        or 0.0
-    )
+    def metric(name):
+        value = totals[name]["value"]
+        if valuation == "legacy" and value is None:
+            return totals[name]["known_value"]
+        return value
+
+    invested_cost = metric("cost")
+    total_available = metric("cash")
+    assets = round(total_available + invested_cost, 2) if None not in (total_available, invested_cost) else None
 
     # Market pulse from latest market scan snapshot (stable even without外网).
-    pulse_query = db.query(MarketScanSnapshot)
+    pulse_query = db.query(MarketScanSnapshot).filter(MarketScanSnapshot.stock_market.in_(market_ids))
     if snapshot_date:
         pulse_query = pulse_query.filter(MarketScanSnapshot.snapshot_date == snapshot_date)
     else:
         latest_pulse = (
             db.query(MarketScanSnapshot.snapshot_date)
+            .filter(MarketScanSnapshot.stock_market.in_(market_ids))
             .order_by(MarketScanSnapshot.snapshot_date.desc())
             .first()
         )
         if latest_pulse:
             pulse_query = pulse_query.filter(MarketScanSnapshot.snapshot_date == latest_pulse[0])
-    if market_filter:
-        pulse_query = pulse_query.filter(MarketScanSnapshot.stock_market == market_filter)
     pulse_rows = (
         pulse_query.order_by(MarketScanSnapshot.score_seed.desc(), MarketScanSnapshot.updated_at.desc())
         .limit(18)
@@ -343,6 +340,8 @@ def get_dashboard_overview(
         "generated_at": _format_datetime(datetime.now(timezone.utc)),
         "market": mkt,
         "snapshot_date": snapshot_date,
+        "revision": scope.revision,
+        "catalog_version": scope.catalog_version,
         "data_freshness": {
             "strategy_snapshot_date": snapshot_date,
             "entry_snapshot_date": latest_entry_snapshot[0] if latest_entry_snapshot else "",
@@ -354,9 +353,10 @@ def get_dashboard_overview(
         "kpis": {
             "watchlist_count": watchlist_count,
             "positions_count": len(positions),
-            "available_funds": round(total_available, 2),
-            "invested_cost": round(float(invested_cost), 2),
-            "total_assets_estimate": round(float(total_available + invested_cost), 2),
+            "available_funds": total_available,
+            "invested_cost": invested_cost,
+            "total_assets_estimate": assets,
+            "currency": currency,
             "executable_opportunities": len(action_items),
             "risk_positions": len(risk_items),
             "win_rate_3d": win_rate_3d,
@@ -366,8 +366,9 @@ def get_dashboard_overview(
         "portfolio": {
             "positions_count": len(positions),
             "watchlist_count": watchlist_count,
-            "available_funds": round(total_available, 2),
-            "invested_cost": round(float(invested_cost), 2),
+            "available_funds": total_available,
+            "invested_cost": invested_cost,
+            "currency": currency,
             "by_market": sorted(list(by_market.values()), key=lambda x: x["market"]),
         },
         "action_center": {
@@ -412,6 +413,9 @@ async def curate_today(req: CurateRequest, db: Session = Depends(get_db)):
     cands = req.candidates[:20]
     if not cands:
         return {"items": []}
+    scope = read_scope(db)
+    for candidate in cands:
+        require_enabled(scope, candidate.market)
 
     listing = "\n".join(
         f"{i}. [{c.type}] {c.name or c.symbol}"

@@ -183,7 +183,7 @@ it('supports keyboard and touch details without relying on hover; retains a clic
 it('dismisses the preview and diagnostic dialogs before the actual parent dialog', async () => {
   const user = userEvent.setup()
   const onOpenChange = vi.fn()
-  render(<DeepAnalysisModal open onOpenChange={onOpenChange} stockId={2} stockName="比亚迪" stockSymbol="002594" initialResult={{ ...report, raw_data: { ...report.raw_data, toolkit_diagnostic: { summary: diagnosticSummary, recent: diagnosticRecords } } }} />)
+  render(<DeepAnalysisModal open onOpenChange={onOpenChange} stockId={2} stockName="比亚迪" stockSymbol="002594" stockMarket="CN" initialResult={{ ...report, raw_data: { ...report.raw_data, toolkit_diagnostic: { summary: diagnosticSummary, recent: diagnosticRecords } } }} />)
   const first = screen.getByRole('button', { name: /get_stock_data/ })
   await user.hover(first)
   await user.keyboard('{Escape}')
@@ -206,7 +206,7 @@ it('dismisses the preview and diagnostic dialogs before the actual parent dialog
 it('closes the nested node dialog first, restores its node, then closes the real parent dialog', async () => {
   const user = userEvent.setup()
   const onOpenChange = vi.fn()
-  render(<DeepAnalysisModal open onOpenChange={onOpenChange} stockId={2} stockName="比亚迪" stockSymbol="002594" initialResult={{ ...report, raw_data: { ...report.raw_data, toolkit_diagnostic: {
+  render(<DeepAnalysisModal open onOpenChange={onOpenChange} stockId={2} stockName="比亚迪" stockSymbol="002594" stockMarket="CN" initialResult={{ ...report, raw_data: { ...report.raw_data, toolkit_diagnostic: {
     summary: { hit: 1, miss: 0, passthrough: 0, error: 0 }, recent: [{ action: 'HIT', method: 'get_stock_data', snippet: 'Original diagnostic detail.' }],
   } } }} />)
   expect(screen.queryByText('Original diagnostic detail.')).toBeNull()

@@ -4,6 +4,8 @@ import logging
 import time
 from fastapi import APIRouter
 
+from src.platform.markets.registry import installed_markets
+from src.platform.markets.scope import active_scope
 from src.platform.marketdata.collectors.kline_collector import get_index_klines
 from src.platform.marketdata.models import MarketCode
 
@@ -17,19 +19,18 @@ def get_market_data():
 
     return _g()
 
-# 主要市场指数配置
-# response_symbol: 腾讯 API 返回的 symbol（用于匹配）
-MARKET_INDICES = [
-    # A股指数
-    {"symbol": "000001", "name": "上证指数", "market": "CN", "tencent_symbol": "sh000001", "response_symbol": "000001"},
-    {"symbol": "399001", "name": "深证成指", "market": "CN", "tencent_symbol": "sz399001", "response_symbol": "399001"},
-    {"symbol": "399006", "name": "创业板指", "market": "CN", "tencent_symbol": "sz399006", "response_symbol": "399006"},
-    # 港股指数
-    {"symbol": "HSI", "name": "恒生指数", "market": "HK", "tencent_symbol": "hkHSI", "response_symbol": "HSI"},
-    # 美股指数 (腾讯返回的 symbol 带点号前缀: .IXIC, .DJI)
-    {"symbol": "IXIC", "name": "纳斯达克", "market": "US", "tencent_symbol": "usIXIC", "response_symbol": ".IXIC"},
-    {"symbol": "DJI", "name": "道琼斯", "market": "US", "tencent_symbol": "usDJI", "response_symbol": ".DJI"},
-]
+def _home_indices(enabled_ids):
+    return [
+        {"symbol": index.symbol, "name": index.names.get("zh-CN", index.symbol),
+         "market": market.id, "tencent_symbol": index.vendor_symbols["tencent"],
+         "response_symbol": index.response_symbol or index.symbol}
+        for market in installed_markets() if market.id in enabled_ids
+        for index in market.indices if index.show_on_home and "tencent" in index.vendor_symbols
+    ]
+
+
+MARKET_INDICES = _home_indices(tuple(market.id for market in installed_markets()))
+
 
 # 指数响应内存缓存:60s(行情价格要新鲜)。
 _INDICES_CACHE: dict[str, tuple[float, list[dict]]] = {}
@@ -54,7 +55,8 @@ def _spark_for(idx: dict) -> list[float]:
     fail-soft:市场码非法/取数异常/无映射一律吞掉,返回空列表,绝不影响 quote 主体。
     """
     now = time.time()
-    hit = _SPARK_CACHE.get(idx["symbol"])
+    cache_key = f'{idx["market"]}:{idx["symbol"]}'
+    hit = _SPARK_CACHE.get(cache_key)
     if hit and now - hit[0] < _SPARK_TTL_S:
         return hit[1]
     try:
@@ -64,7 +66,7 @@ def _spark_for(idx: dict) -> list[float]:
     except Exception as e:
         logger.debug(f"指数 spark 获取失败 {idx['symbol']}: {e}")
         spark = []
-    _SPARK_CACHE[idx["symbol"]] = (now, spark)
+    _SPARK_CACHE[cache_key] = (now, spark)
     return spark
 
 
@@ -72,11 +74,16 @@ def _spark_for(idx: dict) -> list[float]:
 async def get_market_indices():
     """获取主要市场指数（公共数据，无需认证）"""
     now = time.time()
-    cached = _INDICES_CACHE.get("indices")
+    scope = active_scope()
+    cache_key = ",".join(scope.enabled_ids) + ":" + scope.catalog_version
+    indices = _home_indices(scope.enabled_ids)
+    if not indices:
+        return []
+    cached = _INDICES_CACHE.get(cache_key)
     if cached and now - cached[0] < _INDICES_CACHE_TTL_S:
         return cached[1]
 
-    tencent_symbols = [idx["tencent_symbol"] for idx in MARKET_INDICES]
+    tencent_symbols = [idx["tencent_symbol"] for idx in indices]
 
     try:
         # 外部行情是同步 I/O，不能占住事件循环，让首页其他 API 等它返回。
@@ -88,23 +95,23 @@ async def get_market_indices():
     # 构建 response_symbol -> quote 映射
     quote_map = {}
     for q in quotes:
-        quote_map[q["symbol"]] = q
+        quote_map[q.get("vendor_symbol") or q["symbol"]] = q
 
     # spark 并行取(缓存未过期时零成本;冷启动=最慢单个≈1s,而非 6 个串行累加)
     sparks = await asyncio.gather(
-        *[asyncio.to_thread(_spark_for, idx) for idx in MARKET_INDICES],
+        *[asyncio.to_thread(_spark_for, idx) for idx in indices],
         return_exceptions=True,
     )
     spark_map = {
-        idx["symbol"]: (sp if isinstance(sp, list) else [])
-        for idx, sp in zip(MARKET_INDICES, sparks)
+        (idx["market"], idx["symbol"]): (sp if isinstance(sp, list) else [])
+        for idx, sp in zip(indices, sparks)
     }
 
     result = []
-    for idx in MARKET_INDICES:
+    for idx in indices:
         # 使用 response_symbol 匹配
-        quote = quote_map.get(idx["response_symbol"])
-        spark = spark_map.get(idx["symbol"], [])
+        quote = quote_map.get(idx["tencent_symbol"]) or quote_map.get(idx["response_symbol"])
+        spark = spark_map.get((idx["market"], idx["symbol"]), [])
 
         if quote:
             result.append({
@@ -130,5 +137,6 @@ async def get_market_indices():
                 "spark": spark,
             })
 
-    _INDICES_CACHE["indices"] = (now, result)
-    return result
+    _INDICES_CACHE[cache_key] = (now, result)
+    current = active_scope()
+    return [row for row in result if current.contains(row["market"])]

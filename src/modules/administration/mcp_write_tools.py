@@ -11,7 +11,7 @@ from src.modules.administration.mcp_market_tools import (
     _MARKET_PROP,
     _SYMBOL_PROP,
     McpToolError,
-    normalize_instrument,
+    normalize_instrument, require_tool_market,
 )
 from src.modules.administration.mcp_read_tools import _iso, _positive_int, fetch_stock_catalog
 from src.modules.market import price_alert_service
@@ -92,6 +92,7 @@ def _nonneg_int_or_neg(value: Any, default: int) -> int:
 
 async def create_price_alert(db: Session, args: dict) -> dict:
     symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
+    require_tool_market(db, market)
     group = args.get("condition_group")
     if group is None:
         direction = str(args.get("direction") or "").strip().lower()
@@ -169,6 +170,8 @@ async def update_account(db: Session, args: dict) -> dict:
             raise McpToolError(f"已存在同名账户: {new_name}")
         acc.name, changed = new_name, True
     if args.get("available_funds") is not None:
+        if acc.cash_currency != "CNY":
+            raise McpToolError("外币账户余额请在 Web 中按账户币种修改。")
         acc.available_funds, changed = _finite(args["available_funds"], "available_funds"), True
     if args.get("enabled") is not None:
         if not isinstance(args["enabled"], bool):
@@ -186,6 +189,7 @@ async def upsert_position(db: Session, args: dict) -> dict:
     if acc is None:
         raise McpToolError("指定账户不存在")
     symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
+    require_tool_market(db, market)
     qty = _quantity(args.get("quantity"))
     cost = _finite(args.get("cost_price"), "cost_price")
     trading_style = _style(args.get("trading_style"))
@@ -215,6 +219,7 @@ async def delete_position(db: Session, args: dict) -> dict:
     pos = db.query(Position).filter(Position.id == pos_id).first()
     if pos is None:
         raise McpToolError(f"持仓 #{pos_id} 不存在")
+    require_tool_market(db, pos.stock.market)
     db.delete(pos)
     db.commit()
     return {"_summary": f"已删除实盘持仓 #{pos_id}。", "deleted_position_id": pos_id}
@@ -252,6 +257,7 @@ async def import_positions(db: Session, args: dict) -> dict:
             continue
         try:
             symbol, market = normalize_instrument(_pick(raw, "symbol", "代码", "证券代码", "ticker"), _pick(raw, "market", "市场"), default_market="CN")
+            require_tool_market(db, market)
             qty = _quantity(_pick(raw, "quantity", "数量", "持仓", "持仓数量"))
             cost = _finite(_pick(raw, "cost_price", "成本价", "成本", "cost"), "cost_price")
             sname = str(_pick(raw, "stock_name", "name", "名称", "证券名称") or "").strip() or None
@@ -347,6 +353,7 @@ async def import_positions(db: Session, args: dict) -> dict:
 
 async def add_to_watchlist(db: Session, args: dict) -> dict:
     symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
+    require_tool_market(db, market)
     raw_asset = args.get("asset_type")
     if raw_asset is not None and str(raw_asset).strip().lower() not in {"stock", "etf"}:
         raise McpToolError("asset_type 仅支持 stock 或 etf")
@@ -381,6 +388,7 @@ async def add_to_watchlist(db: Session, args: dict) -> dict:
 
 async def remove_from_watchlist(db: Session, args: dict) -> dict:
     symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
+    require_tool_market(db, market)
     stock = db.query(Stock).filter(Stock.market == market, Stock.symbol == symbol).first()
     if stock is None:
         raise McpToolError(f"自选股中不存在 {market}:{symbol}")

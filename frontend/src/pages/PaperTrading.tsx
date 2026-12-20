@@ -1,4 +1,5 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
+import { useMarketCatalog, useMarketOptions } from '@/components/MarketCatalog'
 import { localDateForInstant } from '@panwatch/base-ui'
 import { useEffect, useState, useCallback } from 'react'
 import { RefreshCw, Power, RotateCcw, X, TrendingUp, TrendingDown, Trophy, BarChart3, Wallet, Activity, Play, Bell, SlidersHorizontal } from 'lucide-react'
@@ -109,6 +110,9 @@ function EquityChart({ data }: { data: EquityCurvePoint[] }) {
 export default function PaperTradingPage() {
   const { toast } = useToast()
   const { t, i18n } = useTranslation('configuration')
+  const catalog = useMarketCatalog()
+  const markets = useMarketOptions()
+  const tradableMarkets = markets.filter(item => !catalog || item.features?.paper_trading?.state === 'available')
   const confirmAction = useConfirm()
   const paperT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const locale = i18n.resolvedLanguage === 'en-US' ? 'en-US' : 'zh-CN'
@@ -132,7 +136,7 @@ export default function PaperTradingPage() {
   // 资金配置
   const [configOpen, setConfigOpen] = useState(false)
   const [cfgTotal, setCfgTotal] = useState('')
-  const [cfgRatios, setCfgRatios] = useState<{ CN: string; HK: string; US: string }>({ CN: '', HK: '', US: '' })
+  const [cfgRatios, setCfgRatios] = useState<Record<string, string>>({})
   const [cfgSaving, setCfgSaving] = useState(false)
 
   // 通知设置
@@ -238,11 +242,8 @@ export default function PaperTradingPage() {
       const acc = await paperTradingApi.getAccount()
       setCfgTotal(String(Math.round(acc.initial_capital)))
       const a = acc.market_allocations || {}
-      setCfgRatios({
-        CN: String(Math.round((a.CN ?? 0) * 100)),
-        HK: String(Math.round((a.HK ?? 0) * 100)),
-        US: String(Math.round((a.US ?? 0) * 100)),
-      })
+      const ids = [...new Set([...Object.keys(a), ...tradableMarkets.map(item => item.id)])]
+      setCfgRatios(Object.fromEntries(ids.map(id => [id, String(Number(((a[id] ?? 0) * 100).toFixed(6)))])))
     } catch {
       toast(message('configLoadFailed'), 'error')
     }
@@ -250,14 +251,11 @@ export default function PaperTradingPage() {
 
   const handleSaveConfig = async () => {
     const total = Number(cfgTotal)
-    const cn = Number(cfgRatios.CN) || 0
-    const hk = Number(cfgRatios.HK) || 0
-    const us = Number(cfgRatios.US) || 0
     if (!(total > 0)) {
       toast(message('capitalMustBePositive'), 'error')
       return
     }
-    if (cn + hk + us > 100) {
+    if (ratioSum > 100.000000001) {
       toast(message('allocationOver100'), 'error')
       return
     }
@@ -265,7 +263,7 @@ export default function PaperTradingPage() {
     try {
       await paperTradingApi.updateSettings({
         initial_capital: total,
-        market_allocations: { CN: cn / 100, HK: hk / 100, US: us / 100 },
+        market_allocations: Object.fromEntries(tradableMarkets.map(item => [item.id, (Number(cfgRatios[item.id]) || 0) / 100])),
       })
       toast(message('configSaved'), 'success')
       setConfigOpen(false)
@@ -341,7 +339,7 @@ export default function PaperTradingPage() {
   }
 
   const totalPages = Math.ceil(tradesTotal / tradesPageSize)
-  const ratioSum = (Number(cfgRatios.CN) || 0) + (Number(cfgRatios.HK) || 0) + (Number(cfgRatios.US) || 0)
+  const ratioSum = Object.values(cfgRatios).reduce((sum, value) => sum + (Number(value) || 0), 0)
 
   return (
     <div className="space-y-5">
@@ -395,8 +393,7 @@ export default function PaperTradingPage() {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm">
             <span className="text-muted-foreground text-xs">{tr('tradingMarket')}</span>
-            {(['ALL', 'CN', 'HK', 'US'] as const).map(m => {
-              const label = m === 'ALL' ? tr('all') : m === 'CN' ? tr('cn') : m === 'HK' ? tr('hk') : tr('us')
+            {[{ id: 'ALL', label: tr('all') }, ...tradableMarkets].map(({ id: m, label }) => {
               const active = marketView === m
               const ratio = m !== 'ALL' ? account.market_allocations?.[m] : undefined
               const isOff = m !== 'ALL' && (ratio ?? 0) <= 0
@@ -584,7 +581,7 @@ export default function PaperTradingPage() {
                   <tr key={p.id} className="border-b border-border/50 hover:bg-accent/30">
                     <td className="py-2 pr-3">
                       <div className="font-medium">{p.stock_name || p.stock_symbol}</div>
-                      <div className="text-xs text-muted-foreground">{p.stock_symbol} · {p.stock_market}</div>
+                      <div className="text-xs text-muted-foreground">{p.stock_symbol} · {p.stock_market}{p.market_paused ? ` · ${t('marketPreferences.marketPaused')}` : ''}</div>
                     </td>
                     <td className="text-right py-2 px-2 whitespace-nowrap">{p.quantity}</td>
                     <td className="text-right py-2 px-2 whitespace-nowrap">{p.sellable_quantity}</td>
@@ -607,7 +604,7 @@ export default function PaperTradingPage() {
                         variant="ghost"
                         size="sm"
                         className="h-7 px-2 text-destructive hover:text-destructive"
-                        disabled={p.sellable_quantity === 0}
+                        disabled={p.market_paused || p.sellable_quantity === 0}
                         onClick={() => handleClosePosition(p.id)}
                       >
                         <X className="w-3.5 h-3.5 mr-0.5" />
@@ -735,8 +732,9 @@ export default function PaperTradingPage() {
                   {tr('total', { ratio: ratioSum })}{ratioSum > 100 ? tr('over100') : ''}
                 </span>
               </div>
-              {(['CN', 'HK', 'US'] as const).map(m => {
-                const label = m === 'CN' ? tr('cn') : m === 'HK' ? tr('hk') : tr('us')
+              {Object.keys(cfgRatios).map(m => {
+                const entry = tradableMarkets.find(item => item.id === m)
+                const label = entry?.label ?? m
                 const pct = Number(cfgRatios[m]) || 0
                 const amount = ((Number(cfgTotal) || 0) * pct) / 100
                 return (
@@ -746,12 +744,14 @@ export default function PaperTradingPage() {
                       type="number"
                       min={0}
                       max={100}
+                      disabled={!entry}
+                      aria-label={label}
                       value={cfgRatios[m]}
                       onChange={e => setCfgRatios(prev => ({ ...prev, [m]: e.target.value }))}
                       className="w-20 h-9 px-2 rounded-lg border border-border bg-background text-sm text-right"
                     />
                     <span className="text-sm text-muted-foreground">%</span>
-                    <span className="text-xs text-muted-foreground ml-auto">≈ {formatAmount(amount)}</span>
+                    <span className="text-xs text-muted-foreground ml-auto">{entry ? `≈ ${formatAmount(amount)}` : t('marketPreferences.marketPaused')}</span>
                   </div>
                 )
               })}

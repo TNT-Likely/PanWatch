@@ -1,0 +1,44 @@
+# Synthetic market for local onboarding and mocked tests.
+# Replace the example ID, metadata, symbols and provider options before deployment.
+# 示例市场用于本地接入和模拟测试。部署前请替换示例标识、市场信息、代码和数据源参数。
+schema: 1
+id: ZZ
+names:
+  zh-CN: 示例市场
+  en-US: Example Market
+timezone: Asia/Tokyo
+currency: JPY
+default_enabled: false
+asset_types: [stock, etf]
+
+symbol:
+  normalizer: digits
+  width: 5
+  prefixes: [ZZ]
+  suffixes: [".ZZ"]
+
+# These provider identifiers use synthetic partitions and prefixes.
+# 分区、搜索分类和行情前缀均为模拟值。
+sources:
+  catalog:
+    - provider: eastmoney
+      options:
+        fs: "m:999"
+        search_classes: [ZZStock]
+  quote:
+    - provider: tencent
+      options:
+        prefix: zz
+        layout: hk_equity
+  kline:
+    - provider: tencent
+      options:
+        prefix: zz
+
+samples:
+  - input: "700.ZZ"
+    symbol: "00700"
+    asset_type: stock
+  - input: "02800"
+    symbol: "02800"
+    asset_type: etf

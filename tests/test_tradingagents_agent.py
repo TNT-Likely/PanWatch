@@ -766,6 +766,7 @@ class TestAgentCollect(unittest.IsolatedAsyncioTestCase):
 
         context = MagicMock()
         context.watchlist = [stock]
+        del context._requested_market_revisions
 
         fake_quote = Quote(symbol="600519", market="CN", current_price=1332.95, name="贵州茅台")
         fake_bar = Bar(date="2026-05-15", open=1300.0, close=1332.95, high=1340.0, low=1290.0, volume=1000.0)

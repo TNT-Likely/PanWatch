@@ -11,6 +11,8 @@ import time
 
 from src.platform.marketdata.collectors.market_http import fetch_source
 from src.platform.marketdata.models import MARKETS, MarketCode
+from src.platform.markets.registry import get_market
+from src.platform.markets.resolver import normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +86,7 @@ def clear_kline_cache() -> None:
 
 
 def get_index_klines(index_code: str, market: MarketCode, days: int = 120) -> list[KlineData]:
-    """取大盘/指数日K:走 marketdata 包 index_klines(INDEX_SECID 显式映射,未映射如美股指数
-    → 空列表,fail-soft;见 packages/marketdata/src/marketdata/client.py)。
-    """
+    """Fetch index bars using the definition’s vendor symbols."""
     try:
         bars = get_market_data().index_klines(index_code, market=market.value, days=days)
     except Exception as e:
@@ -406,6 +406,12 @@ class KlineCollector:
         正缓存(按市场状态 TTL)+ 同标的并发合并(只联网一次)+ 失败负缓存
         (源短暂故障时冷却窗口内不再联网),避免多消费者并发把数据源打爆。
         """
+        if get_market(self.market) is None:
+            return []
+        try:
+            symbol = normalize_symbol(symbol, self.market)
+        except ValueError:
+            return []
         cache_key = f"{self.market.value}:{symbol}"
         need = max(1, int(days or 1))
 

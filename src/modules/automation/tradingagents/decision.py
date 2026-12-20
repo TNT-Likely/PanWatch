@@ -133,7 +133,7 @@ def map_state_to_result(
     # 详情页可点击链接(配了 panwatch_base_url 才出现)
     from datetime import date as _date
     from src.modules.research.analysis_link import analysis_detail_markdown
-    _link = analysis_detail_markdown(stock.symbol, _date.today().isoformat())
+    _link = analysis_detail_markdown(stock.symbol, _date.today().isoformat(), market=stock.market.value)
     if _link:
         content = content.rstrip() + f"\n\n---\n{_link}"
     # 通知体只放「最终决策」(决策摘要 + PM 决策书) + 详情链接;
@@ -434,6 +434,7 @@ def maybe_emit_paper_trading_signal(
     reason: str,
     current_price: float | None,
     enabled: bool,
+    db_session=None,
 ) -> bool:
     """将 TA 决策写入 StrategySignalRun。返回是否实际写入。
 
@@ -462,7 +463,7 @@ def maybe_emit_paper_trading_signal(
     stop_loss = round(current_price * 0.95, 3)
     target_price = round(current_price * 1.10, 3)
 
-    db = SessionLocal()
+    db = db_session if db_session is not None else SessionLocal()
     try:
         # 同标的当日重复触发 → upsert(source_candidate_id 是 Integer,用 0 当 TA 专用 sentinel)
         source_id = 0
@@ -519,15 +520,18 @@ def maybe_emit_paper_trading_signal(
                 source_candidate_id=source_id,
             )
             db.add(row)
-        db.commit()
+        db.flush() if db_session is not None else db.commit()
         logger.info(
             f"[TA paper] 已写信号: {stock_symbol} {action} "
             f"entry=[{entry_low}, {entry_high}] stop={stop_loss} target={target_price}"
         )
         return True
     except Exception as e:
+        if db_session is not None:
+            raise
         logger.warning(f"[TA paper] 写 StrategySignalRun 失败: {e}")
         db.rollback()
         return False
     finally:
-        db.close()
+        if db_session is None:
+            db.close()

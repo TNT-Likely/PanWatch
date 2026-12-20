@@ -1,4 +1,5 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
+import { MarketSettingsSection } from '@/components/MarketSettingsSection'
 import { useState, useEffect, useRef } from 'react'
 import { Check, Eye, EyeOff, Plus, Pencil, Trash2, Star, Send, Cpu, Play, Download, Upload, Radar, AlertTriangle, Palette } from 'lucide-react'
 import { fetchAPI, type AIService, type AIModel, type NotifyChannel, type AIProxyMode, type AIModelType, type AIThinkingMode, type AIThinkingProtocol, type FailoverChainItem } from '@panwatch/api'
@@ -741,6 +742,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
     { id: 'sec-mobile', label: configT('configuration:mobile.title') },
     { id: 'sec-ai', label: configT('configuration:settingsPage.nav.ai'), hint: `${services.length} ${configT('configuration:settingsPage.hero.providers')} / ${allModels.length} ${configT('configuration:settingsPage.hero.models')}` },
     { id: 'sec-notify', label: configT('configuration:settingsPage.nav.notifications'), hint: `${enabledChannels.length}/${channels.length} ${configT('configuration:settingsPage.hero.channelsEnabled')}` },
+    { id: 'sec-markets', label: configT('configuration:marketPreferences.title') },
     { id: 'sec-system', label: configT('configuration:settingsPage.nav.system'), hint: health?.timezone ? `TZ ${health.timezone}` : undefined },
     { id: 'sec-appearance', label: configT('configuration:settingsPage.nav.appearance') },
   ]
@@ -1035,6 +1037,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
           )}
         </section>
 
+        <MarketSettingsSection />
         {/* General Settings */}
         {settings.length > 0 && (
           <section id="sec-system" className="card p-4 md:p-6 lg:col-span-12">

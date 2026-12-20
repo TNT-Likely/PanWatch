@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Copy, Download, ExternalLink, RefreshCw, Share2, Sparkles } from 'lucide-react'
 import {
+  analysisDetailPath,
   insightApi,
   stocksApi,
   tradingAgentsApi,
@@ -687,7 +688,7 @@ export default function StockInsightModal(props: {
     setDeepHistoryLoading(true)
     try {
       const [latest, history] = await Promise.allSettled([
-        tradingAgentsApi.getLatestForStock(symbol),
+        tradingAgentsApi.getLatestForStock(symbol, market),
         tradingAgentsApi.getHistoryComparison(symbol, market, 90),
       ])
       setDeepResult(latest.status === 'fulfilled' ? latest.value : null)
@@ -1729,7 +1730,7 @@ export default function StockInsightModal(props: {
                       className="h-8 px-2.5"
                       onClick={() =>
                         window.open(
-                          `/analysis/${symbol}/${deepResult.timestamp ? String(deepResult.timestamp).slice(0, 10) : new Date().toISOString().slice(0, 10)}`,
+                          analysisDetailPath(symbol, deepResult.timestamp ? String(deepResult.timestamp).slice(0, 10) : new Date().toISOString().slice(0, 10), market),
                           '_blank',
                         )
                       }

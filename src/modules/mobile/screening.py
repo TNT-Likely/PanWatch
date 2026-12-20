@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from src.modules.market.watchlist import add_stock
 from src.modules.mobile.schemas import MobileResponse, WatchlistSymbol
+from src.platform.markets.registry import get_market
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.marketdata.instruments import AssetType
 from src.platform.marketdata.marketdata_client import md_quote_rows
 from src.platform.marketdata.quote_display import quote_observed_at
@@ -20,14 +22,13 @@ from src.platform.persistence.models import Position, PriceAlertHit, PriceAlertR
 from src.web.errors import api_error
 
 DB = Annotated[Session, Depends(get_db)]
-Market = Literal["CN", "HK", "US"]
+Market = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9]*$")]
 SearchTerm = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]
 ScreeningQuery = Annotated[str, StringConstraints(strip_whitespace=True, max_length=48)]
 Price = Annotated[FiniteFloat, Field(ge=0)]
 SortField = Literal["symbol", "change_pct", "turnover", "volume_ratio", "observed_at"]
 SortDirection = Literal["asc", "desc"]
 RecordRange = Literal["24h", "7d"]
-_CURRENCIES = {"CN": "CNY", "HK": "HKD", "US": "USD"}
 _RECORD_RANGES = {"24h": timedelta(hours=24), "7d": timedelta(days=7)}
 
 
@@ -46,7 +47,7 @@ class Candidate(BaseModel):
 
 class Screening(BaseModel):
     candidates: list[Candidate]
-    currency: Literal["CNY", "HKD", "USD"]
+    currency: str
     missing_quotes: int
     sort: SortField
     direction: SortDirection
@@ -114,6 +115,7 @@ def create_screening_router(require_reader, require_writer) -> APIRouter:
     ) -> MobileResponse[Screening]:
         if min_price is not None and max_price is not None and min_price > max_price:
             raise api_error(400, "mobile_price_range_invalid", "价格区间无效。")
+        require_enabled(active_scope(db), market)
         if q:
             universe = catalog_symbols(q, market)
             saved = _watchlist_records(db, market, list(universe)) if universe else {}
@@ -123,7 +125,7 @@ def create_screening_router(require_reader, require_writer) -> APIRouter:
         types = {symbol: stock.asset_type for symbol, stock in saved.items() if stock.asset_type in ("stock", "etf")}
         if asset_type is not None:
             universe = {symbol: target for symbol, target in universe.items() if types.get(symbol) == asset_type}
-        currency = _CURRENCIES[market]
+        currency = get_market(market).currency
         rows = md_quote_rows(list(universe), market) if universe else []
         quotes = {row["symbol"]: row for row in rows if row["market"] == market}
         now = datetime.now(UTC)
@@ -157,6 +159,7 @@ def create_screening_router(require_reader, require_writer) -> APIRouter:
 
     @router.post("/symbols/watchlist/add", dependencies=[Depends(require_writer)])
     def add(body: WatchlistTarget, db: DB) -> MobileResponse[WatchlistSymbol]:
+        require_enabled(active_scope(db), body.market)
         current = select(Stock).where(Stock.market == body.market, Stock.symbol == body.symbol).order_by(Stock.id).limit(1)
         row = db.scalar(current)
         if row is None:
@@ -170,6 +173,7 @@ def create_screening_router(require_reader, require_writer) -> APIRouter:
 
     @router.post("/symbols/watchlist/remove", dependencies=[Depends(require_writer)])
     def remove(body: WatchlistTarget, db: DB) -> MobileResponse[bool]:
+        require_enabled(require_current_scope(db, active_scope(db)), body.market)
         matches = (Stock.market == body.market, Stock.symbol == body.symbol)
         targets = select(Stock.id).where(*matches).correlate(None)
         legacy_holdings = select(Stock.id).where(

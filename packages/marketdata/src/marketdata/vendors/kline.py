@@ -100,10 +100,16 @@ class TencentKlineVendor(KlineVendor):
 
     _MAX_COUNT = _TENCENT_MAX_COUNT  # 兼容旧引用(测试/外部按类属性取)
 
+    def supports(self, market: str, protocol: dict) -> bool:
+        return super().supports(market, protocol) or bool(protocol.get("prefix"))
+
     def fetch(self, symbols: list[Symbol], config: dict) -> list[Bar]:
         if not symbols:
             return []
         sym = symbols[0]
+        prefix = config.get("market_protocol", {}).get("prefix")
+        if prefix:
+            return fetch_tencent_kline_raw(f"{prefix}{sym.code}", _days(config))
         if sym.market == Market.US:
             return _fetch_tencent_us_kline(sym.code, _days(config))
         return fetch_tencent_kline_raw(sym.to_tencent(), _days(config))

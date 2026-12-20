@@ -23,6 +23,7 @@ from src.platform.observability.log_handler import DBLogHandler
 from src.platform.runtime.config import Settings, AppConfig, StockConfig
 from src.platform.runtime.paths import get_data_dir
 from src.platform.marketdata.models import MarketCode
+from src.platform.markets.scope import active_scope, initialize_preferences
 from src.platform.marketdata.javascript_runtime import warmup_javascript_runtime
 from src.platform.ai.ai_client import AIClient
 from src.platform.ai.ai_failover import build_failover_client
@@ -31,7 +32,7 @@ from src.modules.automation.agent_scheduler import AgentScheduler
 from src.modules.market.price_alert_scheduler import PriceAlertScheduler
 from src.modules.paper_trading.paper_trading_scheduler import PaperTradingScheduler
 from src.modules.research.context_scheduler import ContextMaintenanceScheduler
-from src.modules.automation.agent_runs import record_agent_run
+from src.modules.automation.agent_runs import new_tradingagents_trace, record_agent_run
 from src.platform.observability.log_context import install_log_record_factory, log_context
 from src.modules.automation.agent_catalog import (
     AGENT_SEED_SPECS,
@@ -295,10 +296,12 @@ def seed_sample_stocks():
             {"symbol": "00700", "name": "腾讯控股", "market": "HK"},
             {"symbol": "AAPL", "name": "苹果", "market": "US"},
         ]
-        for s in samples:
+        scope = active_scope(db)
+        enabled_samples = [s for s in samples if scope.contains(s["market"])]
+        for s in enabled_samples:
             db.add(Stock(**s))
         db.commit()
-        logger.info("已添加 5 只示例股票（首次启动）")
+        logger.info("已添加 %d 只示例股票（首次启动）", len(enabled_samples))
     finally:
         db.close()
 
@@ -763,13 +766,15 @@ def load_watchlist_for_agent(agent_name: str) -> list[StockConfig]:
             return []
 
         # 绑定优先：只要绑定了 Agent，就纳入执行范围
-        stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all()
+        stocks = db.query(Stock).filter(
+            Stock.id.in_(stock_ids), Stock.market.in_(active_scope(db).enabled_ids),
+        ).all()
         result = []
         for s in stocks:
             try:
                 market = MarketCode(s.market)
             except ValueError:
-                market = MarketCode.CN
+                continue
             result.append(
                 StockConfig(
                     symbol=s.symbol,
@@ -797,6 +802,7 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
         if not stock_ids:
             return PortfolioInfo()
 
+        scope = active_scope(db)
         # 获取所有启用的账户
         accounts = db.query(Account).filter(Account.enabled == True).all()
 
@@ -815,12 +821,12 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
             position_infos = []
             for pos in positions:
                 stock = pos.stock
-                if not stock:
+                if not stock or not scope.contains(stock.market):
                     continue
                 try:
                     market = MarketCode(stock.market)
                 except ValueError:
-                    market = MarketCode.CN
+                    continue
 
                 position_infos.append(
                     PositionInfo(
@@ -843,6 +849,7 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
                     name=acc.name,
                     available_funds=acc.available_funds,
                     positions=position_infos,
+                    cash_currency=acc.cash_currency,
                 )
             )
 
@@ -858,13 +865,13 @@ def load_portfolio_for_stock(stock_id: int) -> PortfolioInfo:
     db = SessionLocal()
     try:
         stock = db.query(Stock).filter(Stock.id == stock_id).first()
-        if not stock:
+        if not stock or not active_scope(db).contains(stock.market):
             return PortfolioInfo()
 
         try:
             market = MarketCode(stock.market)
         except ValueError:
-            market = MarketCode.CN
+            return PortfolioInfo()
 
         accounts = db.query(Account).filter(Account.enabled == True).all()
 
@@ -902,6 +909,7 @@ def load_portfolio_for_stock(stock_id: int) -> PortfolioInfo:
                     name=acc.name,
                     available_funds=acc.available_funds,
                     positions=position_infos,
+                    cash_currency=acc.cash_currency,
                 )
             )
 
@@ -1294,13 +1302,13 @@ async def trigger_agent(agent_name: str) -> str:
                 # 单只模式：逐只股票分析
                 results = []
                 for stock in watchlist:
-                    result = await agent.run_single(context, stock.symbol)
-                    if result:
+                    result = await agent.run_single(context, stock.symbol, market=stock.market)
+                    if result and not result.raw_data.get("skipped"):
                         results.append(f"{stock.name}: {result.content[:100]}...")
                 msg = "\n\n".join(results) if results else "无异动"
                 record_agent_run(
                     agent_name=agent_name,
-                    status="success",
+                    status="success" if results else "skipped",
                     result=msg,
                     duration_ms=int((time.monotonic() - start) * 1000),
                     trace_id=trace_id,
@@ -1352,10 +1360,19 @@ async def trigger_agent_for_stock(
     suppress_notify: bool = False,
     trace_id: str | None = None,
     force_refresh: bool = False,
+    market_revisions: dict[str, str] | None = None,
 ) -> dict:
     """手动触发 Agent 执行（单只股票）"""
     start = time.monotonic()
-    trace_id = trace_id or f"man-{agent_name}-{stock.symbol}-{int(time.time() * 1000)}"
+    trace_id = trace_id or (new_tradingagents_trace(stock.symbol, stock.market) if agent_name == "tradingagents"
+                            else f"man-{agent_name}-{stock.symbol}-{int(time.time() * 1000)}")
+    current_revisions = active_scope().revisions_for({stock.market})
+    if current_revisions is None or (market_revisions is not None and market_revisions != current_revisions):
+        message = "市场设置已变更，已跳过本次分析。"
+        record_agent_run(agent_name=agent_name, status="skipped", result=message,
+                         trace_id=trace_id, trigger_source="manual")
+        return {"code": 1001001, "success": False, "message": message, "title": "", "content": message,
+                "should_alert": False, "notified": False, "skipped": True}
     agent_cls = AGENT_REGISTRY.get(agent_name)
     if not agent_cls:
         raise ValueError(f"Agent {agent_name} 未注册实际实现")
@@ -1374,10 +1391,7 @@ async def trigger_agent_for_stock(
     settings = Settings()
     proxy = _get_proxy() or settings.http_proxy
 
-    try:
-        market = MarketCode(stock.market)
-    except ValueError:
-        market = MarketCode.CN
+    market = MarketCode(stock.market)
 
     stock_config = StockConfig(
         symbol=stock.symbol,
@@ -1411,6 +1425,7 @@ async def trigger_agent_for_stock(
     # AgentContext 不强制声明此字段,通过 setattr 注入,其他 agent 不受影响。
     setattr(context, "_trace_id", trace_id)
     setattr(context, "_force_refresh", force_refresh)
+    setattr(context, "_requested_market_revisions", current_revisions)
 
     # 创建 agent，支持手动触发参数。TradingAgents 等新 agent 从 AgentConfig 读 config。
     if agent_name == "intraday_monitor":
@@ -1440,7 +1455,7 @@ async def trigger_agent_for_stock(
             raw = result.raw_data or {}
             record_agent_run(
                 agent_name=agent_name,
-                status="success",
+                status="skipped" if raw.get("skipped") else "success",
                 result=result.content,
                 duration_ms=int((time.monotonic() - start) * 1000),
                 trace_id=trace_id,
@@ -1490,6 +1505,9 @@ async def lifespan(app):
     init_db()
     from src.modules.administration.onboarding import recover_interrupted_analysis
     with SessionLocal() as setup_db:
+        scope = initialize_preferences(setup_db)
+        if scope.state != "ready":
+            logger.error("市场配置需要修复，市场任务暂停")
         recover_interrupted_analysis(setup_db)
     setup_logging()
     # OTel 导出(可选,默认关闭):仅当配置了 OTEL_EXPORTER_OTLP_ENDPOINT 且装了
@@ -1548,10 +1566,9 @@ async def lifespan(app):
     from src.platform.marketdata.stock_list import get_stock_list, refresh_stock_list
 
     def refresh_stock_cache():
-        stocks = get_stock_list()
-        if not stocks or len([s for s in stocks if s["market"] == "CN"]) == 0:
-            logger.info("股票列表缓存为空或缺少 A 股，后台刷新中...")
-            refresh_stock_list()
+        enabled_ids = active_scope().enabled_ids
+        if enabled_ids:
+            get_stock_list(enabled_ids=enabled_ids)
 
     threading.Thread(target=refresh_stock_cache, daemon=True).start()
 

@@ -142,7 +142,8 @@ export interface DashboardMonitorStock {
 
 export interface DashboardIntradaySnapshotResponse {
   stocks: DashboardMonitorStock[]
-  available_funds: number
+  available_funds: number | null
+  available_funds_currency?: string
 }
 
 export interface DashboardInsightItem {
@@ -176,7 +177,7 @@ export interface DashboardRiskSignalItem extends StrategySignalItem {
 
 export interface DashboardOverviewResponse {
   generated_at: string
-  market: 'ALL' | 'CN' | 'HK' | 'US'
+  market: string
   snapshot_date: string
   data_freshness: {
     strategy_snapshot_date: string
@@ -250,13 +251,15 @@ export const dashboardApi = {
   intradaySnapshot: () => fetchAPI<DashboardIntradaySnapshotResponse>('/agents/intraday/snapshot'),
 
   overview: (params?: {
-    market?: 'ALL' | 'CN' | 'HK' | 'US'
+    market?: string
+    valuation?: 'base'
     action_limit?: number
     risk_limit?: number
     days?: number
   }) => {
     const q = new URLSearchParams()
     if (params?.market) q.set('market', params.market)
+    if (params?.valuation) q.set('valuation', params.valuation)
     if (typeof params?.action_limit === 'number') q.set('action_limit', String(params.action_limit))
     if (typeof params?.risk_limit === 'number') q.set('risk_limit', String(params.risk_limit))
     if (typeof params?.days === 'number') q.set('days', String(params.days))

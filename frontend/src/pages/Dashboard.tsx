@@ -12,7 +12,7 @@ import {
   type DashboardMonitorStock,
   type DashboardOverviewResponse,
   type DashboardPortfolioSummary,
-  type PortfolioDiagnostics,
+  type PortfolioDiagnosticsResult,
   type PortfolioBenchmark,
   type StrategySignalItem,
   type AlertHitToday,
@@ -30,6 +30,9 @@ import Sparkline from '@/components/Sparkline'
 import BenchChart from '@/components/BenchChart'
 import { formatNumber } from '@/i18n/format'
 import { marketSignTextClass } from '@/lib/market-colors'
+import { useMarketCatalog, useMarketOptions } from '@/components/MarketCatalog'
+import { loadPortfolioValuation } from '@/lib/portfolio-valuation'
+import type { PortfolioSummary } from '@/lib/portfolio-quotes'
 
 // 弹窗和图片生成代码只在用户打开时下载，不参与首页首屏加载。
 const StockInsightModal = lazy(() => import('@panwatch/biz-ui/components/stock-insight-modal'))
@@ -52,10 +55,11 @@ function pctChipCls(v?: number | null): string {
   return 'bg-accent text-muted-foreground'
 }
 /** 金额展示:+¥2,175 风格(千分位 + 正负号),脱敏场景外的常规展示用。 */
-function fmtMoney(v?: number | null): string {
+function fmtMoney(v?: number | null, currency?: string): string {
   if (v == null || !isFinite(v)) return '--'
   const sign = v > 0 ? '+' : v < 0 ? '-' : ''
-  return `${sign}¥${formatNumber(Math.abs(v), { maximumFractionDigits: 0 })}`
+  if (!currency) return `${sign}¥${formatNumber(Math.abs(v), { maximumFractionDigits: 0 })}`
+  return `${sign}${formatNumber(Math.abs(v), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
 }
 /** 去掉常见 markdown 标记,供简报摘要行取纯文本用。 */
 function stripMarkdown(s: string): string {
@@ -94,6 +98,8 @@ const INDEX_TRANSLATION_KEYS: Record<string, string> = {
 export default function DashboardPage() {
   const navigate = useNavigate()
   const { t } = useTranslation('configuration')
+  const marketCatalog = useMarketCatalog()
+  const marketOptions = useMarketOptions()
   const dashboardT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const [loading, setLoading] = useState(true)
   const [holdingsLoading, setHoldingsLoading] = useState(true)
@@ -103,7 +109,8 @@ export default function DashboardPage() {
   const [indices, setIndices] = useState<DashboardMarketIndex[]>([])
   const [monitorSnapshot, setMonitorSnapshot] = useState<DashboardMonitorStock[]>([])
   const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null)
-  const [diag, setDiag] = useState<PortfolioDiagnostics | null>(null)
+  const [diagnostics, setDiagnostics] = useState<PortfolioDiagnosticsResult | null>(null)
+  const diag = diagnostics?.empty ? null : diagnostics
   const [bench, setBench] = useState<PortfolioBenchmark | null>(null)
   const [benchState, setBenchState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading')
   const [oppFallback, setOppFallback] = useState<StrategySignalItem[]>([])
@@ -115,7 +122,7 @@ export default function DashboardPage() {
   const [aiReviewLoading, setAiReviewLoading] = useState(false)
   const [brief, setBrief] = useState<DashboardBrief | null>(null)
   const [briefOpen, setBriefOpen] = useState(false)
-  const [portfolioSummary, setPortfolioSummary] = useState<DashboardPortfolioSummary | null>(null)
+  const [portfolioSummary, setPortfolioSummary] = useState<(DashboardPortfolioSummary & Pick<PortfolioSummary, 'base_currency' | 'total'>) | null>(null)
   const [marketStatus, setMarketStatus] = useState<DashboardMarketStatus[]>([])
   const [refreshedAt, setRefreshedAt] = useState<Date | null>(null)
   // 分享卡开关:成绩单(基准)/ 组合体检 / 每日 digest
@@ -172,7 +179,7 @@ export default function DashboardPage() {
 
     const opportunitiesRequest = (async () => {
       try {
-        const value = await dashboardApi.overview({ market: 'ALL', action_limit: 6, risk_limit: 6 })
+        const value = await dashboardApi.overview({ market: 'ALL', action_limit: 6, risk_limit: 6, valuation: marketCatalog ? 'base' : undefined })
         if (!current()) return
         setOverview(value)
         if (value.action_center?.opportunities?.length) {
@@ -189,17 +196,19 @@ export default function DashboardPage() {
     await Promise.allSettled([
       publish(dashboardApi.intradaySnapshot(), (value) => setMonitorSnapshot(value.stocks || [])),
       opportunitiesRequest,
-      publish(portfolioApi.diagnostics(), setDiag).finally(() => { if (current()) setHoldingsLoading(false) }),
+      publish(portfolioApi.diagnostics(), setDiagnostics).finally(() => { if (current()) setHoldingsLoading(false) }),
       publish(homeApi.alertHitsToday(), setAlertHits),
       publish(homeApi.todos(), (value) => setTodos(value.todos || [])),
-      publish(dashboardApi.portfolioSummary(), setPortfolioSummary),
+      publish(marketCatalog ? loadPortfolioValuation(true).then(data =>
+        data.revision === marketCatalog.revision && data.catalog_version === marketCatalog.catalog_version ? data : null,
+      ) : dashboardApi.portfolioSummary(), setPortfolioSummary),
       publish(dashboardApi.marketStatus(), setMarketStatus),
     ])
     if (current()) {
       setLoading(false)
       setRefreshedAt(new Date())
     }
-  }, [loadBench])
+  }, [loadBench, marketCatalog])
 
   useEffect(() => {
     load()
@@ -253,7 +262,7 @@ export default function DashboardPage() {
   }, [diag, t])
 
   const marketLabel = (market: string): string =>
-    dashboardT(`dashboard.markets.${market}`, { defaultValue: market })
+    marketOptions.find(item => item.id === market)?.label ?? market
 
   const indexLabel = (symbol: string, fallback: string): string => {
     const key = INDEX_TRANSLATION_KEYS[symbol]
@@ -347,24 +356,28 @@ export default function DashboardPage() {
     return `${d.getFullYear()}-${mm}-${dd}`
   }, [])
   const hasHoldings = (diag?.position_count ?? 0) > 0
+  const totals = portfolioSummary?.total.valuation
+  const summaryHasHoldings = totals ? portfolioSummary.accounts.some(account => account.positions.length) : hasHoldings
+  const baseCurrency = portfolioSummary?.base_currency
+  const unrealizedPnl = totals ? totals.unrealized_pnl.value : diag?.total_unrealized_pnl
   const benchReady = bench && !bench.empty && bench.excess_return != null
-  const portfolioPnlPct =
+  const portfolioPnlPct = totals ? totals.unrealized_pnl_pct :
     diag && diag.total_market_value - diag.total_unrealized_pnl > 0
       ? (diag.total_unrealized_pnl / (diag.total_market_value - diag.total_unrealized_pnl)) * 100
       : null
 
   // 今日盈亏(组合速览条 hero):来自 portfolioSummary.total.total_daily_pnl(与 Stocks 页同源字段)
-  const dailyPnl = portfolioSummary?.total?.total_daily_pnl ?? null
+  const dailyPnl = totals ? totals.daily_pnl.value : portfolioSummary?.total.total_daily_pnl ?? null
   const dailyPnlPct = useMemo(() => {
-    if (!portfolioSummary || dailyPnl == null) return null
+    if (!portfolioSummary || dailyPnl == null || totals?.market_value.value === null) return null
     const basis = portfolioSummary.total.total_market_value - dailyPnl
     return basis > 0 ? (dailyPnl / basis) * 100 : null
-  }, [portfolioSummary, dailyPnl])
+  }, [portfolioSummary, dailyPnl, totals])
   const positionRatioPct = useMemo(() => {
-    if (!portfolioSummary) return null
+    if (!portfolioSummary || totals?.assets.value === null || totals?.market_value.value === null) return null
     const { total_market_value, total_assets } = portfolioSummary.total
     return total_assets > 0 ? (total_market_value / total_assets) * 100 : null
-  }, [portfolioSummary])
+  }, [portfolioSummary, totals])
   const benchPortfolioSeries = useMemo(() => (bench?.curve || []).map((p) => p.portfolio), [bench])
 
   // 市场分布 stacked 条的分段(占比降序,过滤掉 0 占比)
@@ -411,22 +424,22 @@ export default function DashboardPage() {
 
       {/* 组合速览条:今日盈亏 hero + 累计浮盈 + 60日超额 + 仓位% + mini 净值走势 */}
       <div className="card mb-3 p-4">
-        {!hasHoldings ? (
+        {!summaryHasHoldings ? (
           <div className="py-4 text-center text-[12px] text-muted-foreground">
-            {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT('dashboard.noHoldings')}
+            {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT(diagnostics?.empty ? 'dashboard.valuationUnavailable' : 'dashboard.noHoldings')}
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
             <div>
               <div className="text-[11px] text-muted-foreground">{dashboardT('dashboard.todayPnl')}</div>
-              <div className={`font-mono text-[22px] font-bold leading-tight ${moveColor(dailyPnl)}`}>{fmtMoney(dailyPnl)}</div>
+              <div className={`font-mono text-[22px] font-bold leading-tight ${moveColor(dailyPnl)}`}>{fmtMoney(dailyPnl, baseCurrency)}</div>
               {dailyPnlPct != null && <div className={`font-mono text-[11px] ${moveColor(dailyPnlPct)}`}>{pct(dailyPnlPct)}</div>}
             </div>
             <div className="hidden h-9 w-px bg-border/60 sm:block" />
             <div>
               <div className="text-[11px] text-muted-foreground">{dashboardT('dashboard.unrealized')}</div>
-              <div className={`font-mono text-[14px] ${moveColor(diag!.total_unrealized_pnl)}`}>
-                {fmtMoney(diag!.total_unrealized_pnl)} <span className="text-[11px]">{pct(portfolioPnlPct)}</span>
+              <div className={`font-mono text-[14px] ${moveColor(unrealizedPnl)}`}>
+                {fmtMoney(unrealizedPnl, totals ? baseCurrency : diag?.currency)} <span className="text-[11px]">{pct(portfolioPnlPct)}</span>
               </div>
             </div>
             <div>
@@ -578,7 +591,7 @@ export default function DashboardPage() {
           </div>
           {!hasHoldings ? (
             <div className="py-6 text-center text-[12px] text-muted-foreground">
-              {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT('dashboard.noHoldingsHealth')}
+              {holdingsLoading ? dashboardT('dashboard.loading') : dashboardT(diagnostics?.empty ? 'dashboard.valuationUnavailable' : 'dashboard.noHoldingsHealth')}
             </div>
           ) : (
             <div className="space-y-3 text-[12px]">

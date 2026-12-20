@@ -10,6 +10,7 @@ from src.modules.research.context_store import (
     mark_agent_prediction_outcome,
 )
 from src.platform.marketdata.models import MarketCode
+from src.platform.markets.scope import active_scope
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +29,8 @@ def _parse_day(value: str | None) -> date | None:
     return None
 
 
-def _to_market(value: str | None) -> MarketCode:
-    try:
-        return MarketCode((value or "CN").strip().upper())
-    except Exception:
-        return MarketCode.CN
+def _to_market(value: str) -> MarketCode:
+    return MarketCode(value.strip().upper())
 
 
 def _pick_close_on_or_before(klines: list, target: date) -> float | None:
@@ -99,9 +97,11 @@ def evaluate_pending_prediction_outcomes(
     max_horizon_days: int = 10,
     limit: int = 300,
 ) -> dict:
+    scope = active_scope()
     pending = list_pending_prediction_outcomes(
         max_horizon_days=max_horizon_days,
         limit=limit,
+        scope=scope,
     )
     stats = {
         "total_pending": len(pending),
@@ -118,6 +118,8 @@ def evaluate_pending_prediction_outcomes(
     kline_cache: dict[tuple[str, str], list] = {}
 
     for rec in pending:
+        if active_scope().revision != scope.revision:
+            break
         pred_day = _parse_day(rec.prediction_date)
         if pred_day is None:
             stats["skipped_invalid_date"] += 1
@@ -178,6 +180,7 @@ def evaluate_pending_prediction_outcomes(
                 outcome_price=outcome_price,
                 outcome_return_pct=None,
                 status="no_base_price",
+                scope=scope,
             )
         else:
             outcome_ret = (outcome_price - base_price) / base_price * 100
@@ -186,6 +189,7 @@ def evaluate_pending_prediction_outcomes(
                 outcome_price=outcome_price,
                 outcome_return_pct=outcome_ret,
                 status="evaluated",
+                scope=scope,
             )
         if ok:
             stats["evaluated"] += 1

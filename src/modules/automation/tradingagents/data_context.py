@@ -20,7 +20,9 @@ import math
 from collections.abc import Iterable
 from typing import Any
 
+from src.modules.automation.base import available_cash_in
 from src.platform.marketdata.instruments import ETF_RESEARCH_CONTEXT, infer_asset_type
+from src.platform.markets.registry import get_market
 
 logger = logging.getLogger(__name__)
 
@@ -290,7 +292,7 @@ def _finite_number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def to_tradingagents_portfolio(portfolio: Any):
+def to_tradingagents_portfolio(portfolio: Any, *, market: str | None = None):
     """把 ``PortfolioInfo`` 转为 TradingAgents 0.5.0 的 ``PortfolioContext``。
 
     多账户中同一 ticker 的仓位按数量加权平均成本价聚合。没有账户快照时返回
@@ -303,14 +305,14 @@ def to_tradingagents_portfolio(portfolio: Any):
 
     from tradingagents.portfolio import PortfolioContext, Position
 
-    cash = 0.0
+    definition = get_market(market) if market else None
+    currency = definition.currency if definition else "CNY"
+    cash = available_cash_in(accounts, currency, refresh=True)
     by_ticker: dict[str, list[tuple[float, float | None]]] = {}
     for account in accounts:
-        available_funds = _finite_number(getattr(account, "available_funds", 0))
-        if available_funds is not None:
-            cash += available_funds
-
         for position in getattr(account, "positions", ()) or ():
+            if market and getattr(position, "market", market) != market:
+                continue
             ticker = str(getattr(position, "symbol", "") or "").strip().upper()
             quantity = _finite_number(getattr(position, "quantity", None))
             # TradingAgents 0.5.0 用正数表示多头、负数表示空头；这里只过滤
@@ -341,7 +343,7 @@ def to_tradingagents_portfolio(portfolio: Any):
             Position(ticker=ticker, quantity=quantity, average_price=average_price)
         )
 
-    return PortfolioContext(cash=cash, positions=positions)
+    return PortfolioContext(cash=cash, currency=currency, positions=positions)
 
 
 def patch_instrument_context(graph: Any, metadata_context: str) -> None:

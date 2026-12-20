@@ -19,12 +19,14 @@ from src.modules.administration.mcp_market_tools import (
 )
 from src.modules.market import price_alert_service
 from src.modules.market.monitoring_health import monitoring_health
-from src.modules.portfolio.portfolio_benchmark import DEFAULT_BENCHMARK, INDEX_TENCENT, build_attribution, build_portfolio_benchmark
+from src.modules.portfolio.portfolio_benchmark import benchmark_options, build_attribution, build_portfolio_benchmark
 from src.modules.portfolio.portfolio_diagnostics import diagnose_positions
 from src.modules.portfolio.quantity import normalize_quantity
 from src.modules.strategy.entry_candidates import list_entry_candidates
 from src.modules.strategy.strategy_engine import list_strategy_signals
-from src.platform.marketdata.models import MARKETS
+from src.modules.portfolio.valuation import diagnostic_holdings, fetch_quotes, stock_currency, value_portfolio
+from src.platform.markets.registry import installed_markets
+from src.platform.markets.scope import MarketScopeError, read_scope, require_enabled
 from src.platform.persistence.models import (
     Account,
     AnalysisHistory,
@@ -71,15 +73,11 @@ def fetch_fundamentals(symbol: str, market: str):
     return get_market_data().fundamentals([symbol], market=market)
 
 
-_OVERVIEW_INDICES = (
-    {"symbol": "000001", "name": "上证指数", "market": "CN", "tencent_symbol": "sh000001", "response_symbol": "000001"},
-    {"symbol": "399001", "name": "深证成指", "market": "CN", "tencent_symbol": "sz399001", "response_symbol": "399001"},
-    {"symbol": "399006", "name": "创业板指", "market": "CN", "tencent_symbol": "sz399006", "response_symbol": "399006"},
-    {"symbol": "HSI", "name": "恒生指数", "market": "HK", "tencent_symbol": "hkHSI", "response_symbol": "HSI"},
-    {"symbol": "IXIC", "name": "纳斯达克", "market": "US", "tencent_symbol": "usIXIC", "response_symbol": ".IXIC"},
-    {"symbol": "DJI", "name": "道琼斯", "market": "US", "tencent_symbol": "usDJI", "response_symbol": ".DJI"},
-)
-_FX_DEFAULTS = {"CN": 1.0, "HK": 0.92, "US": 7.25}
+def _check_market(scope, market: str) -> None:
+    try:
+        require_enabled(scope, market)
+    except MarketScopeError as exc:
+        raise McpToolError(exc.message) from exc
 
 
 def fetch_index_quotes(tencent_symbols: list[str]) -> list[dict]:
@@ -105,25 +103,6 @@ def fetch_discovery_data(market: str, limit: int) -> tuple[list[dict], list[dict
     return boards, stocks
 
 
-def fetch_position_quotes(stocks: list[Stock]) -> dict[tuple[str, str], float]:
-    """Fetch latest prices for held stocks grouped by market. Tests may patch this function."""
-    from src.platform.marketdata.marketdata_client import md_quote_rows
-
-    grouped: dict[str, list[str]] = {}
-    for s in stocks:
-        grouped.setdefault(s.market, []).append(s.symbol)
-    prices: dict[tuple[str, str], float] = {}
-    for market, syms in grouped.items():
-        try:
-            for item in md_quote_rows(syms, market) or []:
-                price = item.get("current_price")
-                if price is not None:
-                    prices[(market, str(item.get("symbol") or "").upper())] = float(price)
-        except Exception:
-            continue
-    return prices
-
-
 def fetch_opportunities_data(*, market: str, min_score: float, limit: int, include_signals: bool) -> dict:
     """Read entry candidates and strategy signals. Tests may patch this function."""
     cand_res = list_entry_candidates(market=market, status="active", min_score=min_score, limit=limit)
@@ -133,7 +112,7 @@ def fetch_opportunities_data(*, market: str, min_score: float, limit: int, inclu
 
 def _report_market(row: AnalysisHistory) -> str | None:
     raw = row.raw_data if isinstance(row.raw_data, dict) else {}
-    market = raw.get("market") or raw.get("stock_market")
+    market = getattr(row, "stock_market", None) or raw.get("stock_market") or raw.get("market")
     return str(market).upper() if market else None
 
 
@@ -142,9 +121,14 @@ async def search_stocks(_db: Session, args: dict) -> dict:
     if not query:
         raise McpToolError("query 不能为空")
     market = _resolve_market(args.get("market")) or ""
+    scope = read_scope(_db)
+    if market:
+        _check_market(scope, market)
+    markets = (market,) if market else scope.enabled_ids
     limit = _bounded_int(args.get("limit"), "limit", 10, 1, 20)
     try:
-        rows = await asyncio.to_thread(fetch_stock_catalog, query, market, limit)
+        results = await asyncio.gather(*(asyncio.to_thread(fetch_stock_catalog, query, code, limit) for code in markets))
+        rows = [item for rows in results for item in rows or [] if item.get("market") in markets]
     except Exception as exc:
         raise McpToolError("股票搜索服务暂时不可用") from exc
     items = [
@@ -160,20 +144,25 @@ async def get_market_status(_db: Session, _args: dict) -> dict:
 
     observed_at = datetime.now(UTC).isoformat()
     markets = []
-    for code, definition in MARKETS.items():
+    scope = read_scope(_db)
+    for definition in installed_markets():
+        code = definition.id
+        if code not in scope.enabled_ids:
+            continue
         try:
             status = trading_calendar.market_status(code)
             is_trading = status == "trading"
         except Exception:
             status, is_trading = "unknown", None
         sessions = [f"{s.start.strftime('%H:%M')}-{s.end.strftime('%H:%M')}" for s in trading_calendar.trading_sessions(code)]
-        markets.append({"market": code.value, "name": definition.name, "timezone": definition.timezone, "status": status, "is_trading": is_trading, "sessions": sessions})
+        markets.append({"market": code, "name": definition.names["zh-CN"], "timezone": definition.timezone, "status": status, "is_trading": is_trading, "sessions": sessions})
     summary = "；".join(f"{m['market']}({m['name']}): {m['status']}" for m in markets)
-    return {"_summary": f"三地市场状态（observed_at={observed_at}）：{summary}", "observed_at": observed_at, "markets": markets}
+    return {"_summary": f"已启用市场状态（observed_at={observed_at}）：{summary}", "observed_at": observed_at, "markets": markets}
 
 
 async def get_stock_fundamentals(_db: Session, args: dict) -> dict:
     symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
+    _check_market(read_scope(_db), market)
     try:
         rows = await asyncio.to_thread(fetch_fundamentals, symbol, market)
     except Exception as exc:
@@ -269,7 +258,14 @@ async def list_accounts(db: Session, args: dict) -> dict:
     q = db.query(Account)
     if not bool(args.get("include_disabled", False)):
         q = q.filter(Account.enabled == True)  # noqa: E712
-    items = [{"id": a.id, "name": a.name, "available_funds": float(a.available_funds or 0), "enabled": bool(a.enabled), "position_count": len(a.positions or []), "updated_at": _iso(a.updated_at)} for a in q.order_by(Account.id.asc()).all()]
+    scope = read_scope(db)
+    items = [
+        {"id": a.id, "name": a.name, "available_funds": float(a.available_funds or 0),
+         "cash_currency": a.cash_currency, "enabled": bool(a.enabled),
+         "position_count": sum(1 for p in a.positions if a.enabled and p.stock and p.stock.market in scope.enabled_ids),
+         "updated_at": _iso(a.updated_at)}
+        for a in q.order_by(Account.id.asc()).all()
+    ]
     return {"_summary": f"共 {len(items)} 个实盘账户。", "count": len(items), "items": items}
 
 
@@ -284,9 +280,12 @@ async def list_positions(db: Session, args: dict) -> dict:
     elif args.get("market") is not None and str(args.get("market")).strip():
         market_f = _resolve_market(args.get("market"))
 
+    markets = read_scope(db)
+    if market_f:
+        _check_market(markets, market_f)
     live_items: list[dict] = []
     if scope in {"live", "all"}:
-        q = db.query(Position, Stock, Account).join(Stock, Position.stock_id == Stock.id).join(Account, Position.account_id == Account.id).order_by(Account.id.asc(), Stock.sort_order.asc(), Position.id.asc())
+        q = db.query(Position, Stock, Account).join(Stock, Position.stock_id == Stock.id).join(Account, Position.account_id == Account.id).filter(Account.enabled.is_(True), Stock.market.in_(markets.enabled_ids)).order_by(Account.id.asc(), Stock.sort_order.asc(), Position.id.asc())
         if account_id is not None:
             q = q.filter(Position.account_id == account_id)
         if market_f:
@@ -300,7 +299,8 @@ async def list_positions(db: Session, args: dict) -> dict:
 
     paper_items: list[dict] = []
     if scope in {"paper", "all"} and account_id is None:
-        pq = db.query(PaperTradingPosition).filter(PaperTradingPosition.status == "open")
+        pq = db.query(PaperTradingPosition).filter(
+            PaperTradingPosition.status == "open", PaperTradingPosition.stock_market.in_(markets.enabled_ids))
         if market_f:
             pq = pq.filter(PaperTradingPosition.stock_market == market_f)
         if symbol_f:
@@ -329,12 +329,21 @@ async def list_price_alerts(db: Session, args: dict) -> dict:
 async def get_market_overview(db: Session, args: dict) -> dict:
     market = _resolve_market(args.get("market")) if args.get("market") not in (None, "") else None
     hot_limit = _bounded_int(args.get("hot_limit"), "hot_limit", 6, 1, 15)
-    targets = [idx for idx in _OVERVIEW_INDICES if not market or idx["market"] == market]
+    scope = read_scope(db)
+    if market:
+        _check_market(scope, market)
+    market_ids = (market,) if market else scope.enabled_ids
+    targets = [
+        {"symbol": index.symbol, "name": index.names["zh-CN"], "market": definition.id,
+         "tencent_symbol": index.vendor_symbols["tencent"], "response_symbol": index.response_symbol or index.symbol}
+        for definition in installed_markets() if definition.id in market_ids
+        for index in definition.indices if index.show_on_home and index.vendor_symbols.get("tencent")
+    ]
     observed_at = datetime.now(UTC).isoformat()
 
     indices: list[dict] = []
     try:
-        raw_quotes = await asyncio.to_thread(fetch_index_quotes, [idx["tencent_symbol"] for idx in targets])
+        raw_quotes = await asyncio.to_thread(fetch_index_quotes, [idx["tencent_symbol"] for idx in targets]) if targets else []
         qmap = {str(q.get("symbol") or ""): q for q in raw_quotes if isinstance(q, dict)}
         for idx in targets:
             q = qmap.get(idx["response_symbol"]) or qmap.get(idx["symbol"]) or {}
@@ -342,12 +351,13 @@ async def get_market_overview(db: Session, args: dict) -> dict:
     except Exception:
         indices = []
 
-    hot_market = market or "CN"
+    hot_market = market or next(iter(market_ids), None)
     hot_boards: list[dict] = []
     hot_stocks: list[dict] = []
     discovery_source = "live"
     try:
-        hot_boards, hot_stocks = await asyncio.to_thread(fetch_discovery_data, hot_market, hot_limit)
+        if hot_market:
+            hot_boards, hot_stocks = await asyncio.to_thread(fetch_discovery_data, hot_market, hot_limit)
     except Exception:
         discovery_source = "snapshot"
     if not hot_stocks:
@@ -359,7 +369,7 @@ async def get_market_overview(db: Session, args: dict) -> dict:
 
     idx_preview = "，".join(f"{i['name']} {i['change_pct']:+.2f}%" for i in indices if isinstance(i.get("change_pct"), (int, float))) or "指数行情暂不可用"
     return {
-        "_summary": f"市场总览（{market or 'CN/HK/US'}）：{idx_preview}；热门板块 {len(hot_boards)} 个，热点股 {len(hot_stocks)} 只（source={discovery_source}）。",
+        "_summary": f"市场总览（{market or '/'.join(market_ids)}）：{idx_preview}；热门板块 {len(hot_boards)} 个，热点股 {len(hot_stocks)} 只（source={discovery_source}）。",
         "observed_at": observed_at, "market": market or "ALL", "hot_market": hot_market,
         "discovery_source": discovery_source, "indices": indices, "hot_boards": hot_boards[:hot_limit], "hot_stocks": hot_stocks[:hot_limit],
     }
@@ -379,9 +389,20 @@ async def list_opportunities(_db: Session, args: dict) -> dict:
     limit = _bounded_int(args.get("limit"), "limit", 10, 1, 30)
     include_signals = bool(args.get("include_signals", True))
 
-    data = await asyncio.to_thread(fetch_opportunities_data, market=market, min_score=min_score, limit=limit, include_signals=include_signals)
-    cand_raw = (data.get("candidates") or {}).get("items") or []
-    sig_raw = (data.get("signals") or {}).get("items") or []
+    markets = read_scope(_db)
+    if market:
+        _check_market(markets, market)
+    market_ids = (market,) if market else markets.enabled_ids
+    groups = await asyncio.gather(*(asyncio.to_thread(
+        fetch_opportunities_data, market=code, min_score=min_score, limit=limit, include_signals=include_signals,
+    ) for code in market_ids))
+
+    def ranked(section):
+        return sorted((row for group in groups for row in (group.get(section) or {}).get("items", [])
+                       if (row.get("stock_market") or row.get("market")) in market_ids),
+                      key=lambda row: float(row.get("score") or 0), reverse=True)
+
+    cand_raw, sig_raw = ranked("candidates"), ranked("signals")
     candidates = [
         {"symbol": c.get("stock_symbol") or c.get("symbol"), "market": c.get("stock_market") or c.get("market"), "name": c.get("stock_name") or c.get("name"), "score": c.get("score"), "strategy": c.get("strategy") or c.get("strategy_code"), "action": c.get("action") or c.get("signal"), "status": c.get("status"), "snapshot_date": c.get("snapshot_date"), "reason": str(c.get("reason") or c.get("summary") or "")[:200]}
         for c in cand_raw[:limit]
@@ -402,52 +423,39 @@ async def get_portfolio_diagnostics(db: Session, args: dict) -> dict:
     if scope not in {"live", "paper"}:
         raise McpToolError("scope 仅支持 live 或 paper")
     include_benchmark = bool(args.get("include_benchmark", False))
-    benchmark_code = str(args.get("benchmark") or DEFAULT_BENCHMARK).strip()
-    if benchmark_code not in INDEX_TENCENT:
-        raise McpToolError(f"benchmark 仅支持 {', '.join(INDEX_TENCENT.keys())}")
+    markets = read_scope(db)
+    options = benchmark_options(markets.enabled_ids)
+    benchmark_code = str(args.get("benchmark") or next(iter(options), "")).strip()
+    if include_benchmark and benchmark_code not in options:
+        raise McpToolError("所选基准在当前市场范围不可用")
     days = _bounded_int(args.get("days"), "days", 60, 20, 250)
-
-    holdings: list[dict] = []
-    cash_cny = 0.0
+    currency = markets.base_currency if scope == "live" else None
+    cash = None
     if scope == "live":
-        accounts = db.query(Account).filter(Account.enabled == True).all()  # noqa: E712
-        cash_cny = round(sum(float(a.available_funds or 0.0) for a in accounts), 2)
-        stock_ids = {p.stock_id for a in accounts for p in (a.positions or [])}
-        stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all() if stock_ids else []
-        stock_map = {s.id: s for s in stocks}
-        prices = await asyncio.to_thread(fetch_position_quotes, stocks) if stocks else {}
-        seen: dict[tuple[str, str], dict] = {}
-        for acc in accounts:
-            for pos in acc.positions or []:
-                stock = stock_map.get(pos.stock_id)
-                if not stock:
-                    continue
-                fx = _FX_DEFAULTS.get(stock.market, 1.0)
-                qty = normalize_quantity(pos.quantity)
-                cost_cny = float(pos.cost_price) * qty * fx
-                live_px = prices.get((stock.market, stock.symbol.upper()))
-                mv_cny = (live_px * qty * fx) if live_px is not None else cost_cny
-                pnl_cny = (mv_cny - cost_cny) if live_px is not None else 0.0
-                key = (stock.market, stock.symbol)
-                if key in seen:
-                    seen[key]["quantity"] = round(seen[key]["quantity"] + qty, 8)
-                    seen[key]["market_value"] += mv_cny
-                    seen[key]["unrealized_pnl"] += pnl_cny
-                else:
-                    row = {"symbol": stock.symbol, "market": stock.market, "name": stock.name, "quantity": qty, "fx": fx, "market_value": mv_cny, "unrealized_pnl": pnl_cny, "strategy_code": pos.trading_style or "swing"}
-                    seen[key] = row
-                    holdings.append(row)
+        def load_summary(bind):
+            with Session(bind) as worker_db:
+                return value_portfolio(worker_db, markets, target=currency, quote_loader=fetch_quotes)[0]
+
+        summary = await asyncio.to_thread(load_summary, db.get_bind())
+        holdings = diagnostic_holdings(summary)
+        cash = summary["total"]["cash"]["value"]
+        if holdings is None:
+            return {"_summary": "组合估值不完整，无法生成诊断。", "scope": scope, "currency": currency,
+                    "reason": "valuation_unavailable", "total": summary["total"], "diagnostics": None}
     else:
-        for pp in db.query(PaperTradingPosition).filter(PaperTradingPosition.status == "open").all():
-            fx = _FX_DEFAULTS.get(pp.stock_market, 1.0)
-            px = float(pp.current_price if pp.current_price is not None else pp.entry_price or 0.0)
-            qty = normalize_quantity(pp.quantity)
-            holdings.append({"symbol": pp.stock_symbol, "market": pp.stock_market, "name": pp.stock_name or pp.stock_symbol, "quantity": qty, "fx": fx, "market_value": px * qty * fx, "unrealized_pnl": float(pp.unrealized_pnl or 0.0), "strategy_code": pp.strategy_code or ""})
+        holdings = [
+            {"symbol": pp.stock_symbol, "market": pp.stock_market, "name": pp.stock_name or pp.stock_symbol,
+             "quantity": normalize_quantity(pp.quantity), "fx": 1.0,
+             "market_value": float(pp.current_price if pp.current_price is not None else pp.entry_price) * pp.quantity,
+             "unrealized_pnl": float(pp.unrealized_pnl or 0.0), "strategy_code": pp.strategy_code or ""}
+            for pp in db.query(PaperTradingPosition).filter(
+                PaperTradingPosition.status == "open", PaperTradingPosition.stock_market.in_(markets.enabled_ids))
+        ]
 
     diag = diagnose_positions(holdings)
     total_mv = float(diag.get("total_market_value") or 0.0)
-    total_equity = round(total_mv + cash_cny, 2) if scope == "live" else total_mv
-    exposure_pct = round(total_mv / total_equity * 100, 2) if total_equity > 0 else None
+    total_equity = round(total_mv + cash, 2) if cash is not None else total_mv if scope == "paper" else None
+    exposure_pct = round(total_mv / total_equity * 100, 2) if total_equity is not None and total_equity > 0 else None
 
     benchmark_summary = None
     attribution_items: list[dict] = []
@@ -461,9 +469,11 @@ async def get_portfolio_diagnostics(db: Session, args: dict) -> dict:
             benchmark_summary = None
 
     return {
-        "_summary": f"组合诊断（scope={scope}）：共 {diag['position_count']} 只持仓，总市值 {total_mv:.2f} CNY，HHI={diag['hhi']:.2f}，最大单仓 {diag['max_weight'] * 100:.1f}%，风险提示 {len(diag['alerts'])} 条。",
+        "_summary": f"组合诊断（scope={scope}）：共 {diag['position_count']} 只持仓，总市值 {total_mv:.2f} {currency or '模拟资金'}，HHI={diag['hhi']:.2f}，最大单仓 {diag['max_weight'] * 100:.1f}%，风险提示 {len(diag['alerts'])} 条。",
         "scope": scope, "diagnostics": diag,
-        "cash_cny": cash_cny if scope == "live" else None, "total_equity_cny": total_equity, "exposure_pct": exposure_pct,
+        "currency": currency, "cash": cash, "total_equity": total_equity, "exposure_pct": exposure_pct,
+        "cash_cny": cash if currency == "CNY" else None,
+        "total_equity_cny": total_equity if currency == "CNY" else None,
         "benchmark": benchmark_summary, "attribution": attribution_items,
     }
 
@@ -515,7 +525,7 @@ DOMAIN_READ_TOOLS = (
     (get_market_overview, "聚合查询 CN/HK/US 核心大盘指数与热门板块/热点股（实时失败时自动回退本地扫描快照）。", {"market": _MARKET_PROP, "hot_limit": {"type": "integer", "minimum": 1, "maximum": 15, "default": 6}}, [], {"title": "Get Market Overview", **_EXT_HINT}),
     (get_stock_fundamentals, "查询个股基本面摘要（估值与财报核心指标）。", {"symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}}, ["symbol"], {"title": "Get Stock Fundamentals", **_EXT_HINT}),
     (list_opportunities, "查询 PanWatch 机会候选池与活跃策略信号（支持按市场和最低评分过滤）。", {"market": _MARKET_PROP, "min_score": {"type": "number", "minimum": 0, "maximum": 100, "default": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10}, "include_signals": {"type": "boolean", "default": True}}, [], {"title": "List Opportunities", **_READ_HINT}),
-    (get_portfolio_diagnostics, "只读诊断实盘或模拟盘组合的集中度（HHI）、最大单仓、市场分布、仓位占比与风险提示，可选附加基准对比与归因。", {"scope": {"type": "string", "enum": ["live", "paper"], "default": "live"}, "include_benchmark": {"type": "boolean", "default": False}, "benchmark": {"type": "string", "enum": ["000300", "000905", "000016", "399006", "000001"], "default": "000300"}, "days": {"type": "integer", "minimum": 20, "maximum": 250, "default": 60}}, [], {"title": "Get Portfolio Diagnostics", **_EXT_HINT}),
+    (get_portfolio_diagnostics, "只读诊断实盘或模拟盘组合的集中度（HHI）、最大单仓、市场分布、仓位占比与风险提示，可选附加基准对比与归因。", {"scope": {"type": "string", "enum": ["live", "paper"], "default": "live"}, "include_benchmark": {"type": "boolean", "default": False}, "benchmark": {"type": "string", "description": "已启用市场的基准指数代码"}, "days": {"type": "integer", "minimum": 20, "maximum": 250, "default": 60}}, [], {"title": "Get Portfolio Diagnostics", **_EXT_HINT}),
     (get_monitoring_health, "只读查询价格提醒扫描心跳、规则健康、日额度与分渠道投递统计（不含密钥）。", {"limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}, [], {"title": "Get Monitoring Health", **_READ_HINT}),
     (get_notification_channels, "只读列出通知渠道 ID、名称、类型、启用与默认状态（不含密钥或 Webhook）。", {}, [], {"title": "Get Notification Channels", **_READ_HINT}),
     (list_analysis_reports, "按标的/市场/Agent 列出近期已保存的 AI 分析报告元数据与摘要。", {"symbol": _SYMBOL_PROP, "market": _MARKET_PROP, "agent_name": {"type": "string"}, "since_days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 30}, "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10}}, [], {"title": "List Analysis Reports", **_READ_HINT}),

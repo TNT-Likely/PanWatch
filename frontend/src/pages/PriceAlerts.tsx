@@ -1,4 +1,5 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
+import { useMarketCatalog } from '@/components/MarketCatalog'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Plus, RefreshCw, Play, Trash2, BarChart3, BellRing } from 'lucide-react'
@@ -47,6 +48,7 @@ interface AlertRule {
   market: string
   name: string
   enabled: boolean
+  market_paused?: boolean
   condition_group: {
     op: RuleOp
     items: AlertConditionItem[]
@@ -104,6 +106,7 @@ function conditionText(item: AlertConditionItem, translate: (key: string) => str
 export default function PriceAlertsPage() {
   const tour = useGuidedTour()
   const { t } = useTranslation('configuration')
+  const marketCatalog = useMarketCatalog()
   const confirmAction = useConfirm()
   const alertT = (key: string, options?: Record<string, unknown>) =>
     (t as unknown as (translationKey: string, interpolation?: Record<string, unknown>) => string)(
@@ -164,18 +167,28 @@ export default function PriceAlertsPage() {
     }
     const qStockId = Number(params.get('stock_id') || 0)
     const qSymbol = String(params.get('symbol') || '').trim().toUpperCase()
-    const qMarket = String(params.get('market') || '').trim().toUpperCase() || 'CN'
+    const qMarket = String(params.get('market') || '').trim().toUpperCase() || (marketCatalog ? '' : 'CN')
     const qName = String(params.get('name') || '').trim()
 
     const openWithStock = async () => {
+      if (qMarket && marketCatalog && !marketCatalog.markets.some(item => item.id === qMarket)) {
+        toast(t('marketPreferences.closedMarketFilter'), 'error')
+        setPrefillDone(true)
+        return
+      }
       let target = stocks.find(s => qStockId > 0 ? s.id === qStockId : (s.symbol === qSymbol && s.market === qMarket))
-      if (!target && qSymbol) {
+      if (!target && qSymbol && qMarket) {
         try {
           target = await stocksApi.create({ symbol: qSymbol, market: qMarket, name: qName || qSymbol })
           if (target) setStocks(prev => prev.some(s => s.id === target!.id) ? prev : [target!, ...prev])
         } catch {
           // ignore and fallback to manual select
         }
+      }
+      if ((qStockId || qSymbol) && !target) {
+        toast(t('marketPreferences.stockUnavailable'), 'error')
+        setPrefillDone(true)
+        return
       }
       setEditingId(null)
       setForm({
@@ -187,7 +200,7 @@ export default function PriceAlertsPage() {
       setPrefillDone(true)
     }
     openWithStock()
-  }, [loading, location.search, prefillDone, stockOptions, stocks])
+  }, [loading, location.search, marketCatalog, prefillDone, stockOptions, stocks, t, toast])
 
   const retryDelivery = async (delivery: Delivery) => {
     // Keep one modal active while asking. Sibling modal layers can otherwise
@@ -372,7 +385,7 @@ export default function PriceAlertsPage() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[14px] font-semibold">{r.name || `${r.stock_name} ${alertT('title')}`}</span>
                     <span className="text-[11px] px-2 py-0.5 rounded bg-accent/50 text-muted-foreground">{r.market}:{r.stock_symbol}</span>
-                    <span className={`text-[11px] px-2 py-0.5 rounded ${r.enabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-muted text-muted-foreground'}`}>{r.enabled ? alertT('enabled') : alertT('paused')}</span>
+                    <span className={`text-[11px] px-2 py-0.5 rounded ${r.enabled && !r.market_paused ? 'bg-emerald-500/15 text-emerald-500' : 'bg-muted text-muted-foreground'}`}>{r.market_paused ? t('marketPreferences.marketPaused') : r.enabled ? alertT('enabled') : alertT('paused')}</span>
                   </div>
                   <div className="mt-2 text-[12px] text-muted-foreground">
                     {(r.condition_group?.items || []).map(item => conditionText(item, key => alertT(key))).join(r.condition_group?.op === 'or' ? ` ${alertT('conditions.or')} ` : ` ${alertT('conditions.and')} `)}
@@ -389,21 +402,21 @@ export default function PriceAlertsPage() {
                 </div>
                 {/* Desktop: buttons on the right */}
                 <div className="hidden md:flex items-center gap-1.5 shrink-0">
-                  <Button variant="secondary" size="sm" className="h-8 px-2.5" onClick={() => testRule(r)}>{alertT('test')}</Button>
+                  <Button variant="secondary" size="sm" className="h-8 px-2.5" disabled={r.market_paused} onClick={() => testRule(r)}>{alertT('test')}</Button>
                   <Button variant="secondary" size="sm" className="h-8 px-2.5" onClick={() => openHits(r)} aria-label={alertT('hits.title')}><BarChart3 className="w-3.5 h-3.5" /></Button>
-                  <Button variant="secondary" size="sm" className="h-8 px-2.5" onClick={() => openEdit(r)}>{alertT('edit')}</Button>
-                  <Button variant={r.enabled ? 'destructive' : 'default'} size="sm" className="h-8 px-2.5" onClick={() => toggleRule(r)}>{r.enabled ? alertT('disable') : alertT('enable')}</Button>
-                  <Button variant="secondary" size="sm" className="h-8 px-2.5" onClick={() => removeRule(r)}><Trash2 className="w-3.5 h-3.5" /></Button>
+                  <Button variant="secondary" size="sm" className="h-8 px-2.5" disabled={r.market_paused} onClick={() => openEdit(r)}>{alertT('edit')}</Button>
+                  <Button variant={r.enabled ? 'destructive' : 'default'} size="sm" className="h-8 px-2.5" disabled={r.market_paused} onClick={() => toggleRule(r)}>{r.enabled ? alertT('disable') : alertT('enable')}</Button>
+                  <Button variant="secondary" size="sm" className="h-8 px-2.5" disabled={r.market_paused} onClick={() => removeRule(r)}><Trash2 className="w-3.5 h-3.5" /></Button>
                 </div>
               </div>
               {/* Mobile: buttons at bottom */}
               <div className="flex md:hidden items-center gap-1.5 mt-3 pt-3 border-t border-border/30">
-                <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" onClick={() => testRule(r)}>{alertT('test')}</Button>
+                <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" disabled={r.market_paused} onClick={() => testRule(r)}>{alertT('test')}</Button>
                 <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" onClick={() => openHits(r)} aria-label={alertT('hits.title')}><BarChart3 className="w-3 h-3" /></Button>
-                <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" onClick={() => openEdit(r)}>{alertT('edit')}</Button>
+                <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" disabled={r.market_paused} onClick={() => openEdit(r)}>{alertT('edit')}</Button>
                 <div className="flex-1" />
-                <Button variant={r.enabled ? 'destructive' : 'default'} size="sm" className="h-7 px-2 text-[11px]" onClick={() => toggleRule(r)}>{r.enabled ? alertT('disable') : alertT('enable')}</Button>
-                <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" onClick={() => removeRule(r)}><Trash2 className="w-3 h-3" /></Button>
+                <Button variant={r.enabled ? 'destructive' : 'default'} size="sm" className="h-7 px-2 text-[11px]" disabled={r.market_paused} onClick={() => toggleRule(r)}>{r.enabled ? alertT('disable') : alertT('enable')}</Button>
+                <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" disabled={r.market_paused} onClick={() => removeRule(r)}><Trash2 className="w-3 h-3" /></Button>
               </div>
             </div>
           ))}

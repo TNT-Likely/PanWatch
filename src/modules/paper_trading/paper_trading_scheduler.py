@@ -11,14 +11,15 @@ from src.modules.paper_trading.paper_trading_engine import ENGINE
 from src.platform.scheduling import trading_calendar as calendar
 from src.platform.scheduling.exchange_calendar_data import EARLY_CLOSES
 from src.platform.marketdata.models import MARKETS, MarketCode
+from src.platform.markets.scope import active_scope
 
 logger = logging.getLogger(__name__)
 
 
 def _any_market_trading() -> bool:
     """CN/HK/US 任一在交易时段即为 True。全休市时行情不动,扫描可跳过(行为中性)。"""
-    for m in (MarketCode.CN, MarketCode.HK, MarketCode.US):
-        md = MARKETS.get(m)
+    for m in active_scope().enabled_ids:
+        md = MARKETS.get(MarketCode(m))
         if md and md.is_trading_time():
             return True
     return False
@@ -59,7 +60,9 @@ class PaperTradingScheduler:
 
     async def _premarket_job(self, market: str | None = None):
         """盘前计划通知。非交易日(周末/节假日)跳过。"""
-        markets = calendar.eligible_markets([market] if market else None)
+        scope = active_scope()
+        markets = calendar.eligible_markets([market] if market and scope.contains(market) else
+                                            [] if market else list(scope.enabled_ids))
         if not markets:
             logger.debug("[模拟盘] 非交易日,跳过盘前计划通知")
             return
@@ -71,7 +74,9 @@ class PaperTradingScheduler:
 
     async def _summary_job(self, market: str | None = None):
         """日终摘要通知。非交易日(周末/节假日)跳过。"""
-        markets = calendar.eligible_markets([market] if market else None)
+        scope = active_scope()
+        markets = calendar.eligible_markets([market] if market and scope.contains(market) else
+                                            [] if market else list(scope.enabled_ids))
         if not markets:
             logger.debug("[模拟盘] 非交易日,跳过日终摘要通知")
             return
@@ -101,6 +106,8 @@ class PaperTradingScheduler:
         # Built-in paper notifications use each exchange's local clock. Agent
         # schedules and the configured scan interval are deliberately unchanged.
         for code, definition in MARKETS.items():
+            if not definition.sessions:
+                continue
             self.scheduler.add_job(
                 self._premarket_job, "cron", hour=9, minute=0,
                 timezone=definition.timezone, args=[code.value],

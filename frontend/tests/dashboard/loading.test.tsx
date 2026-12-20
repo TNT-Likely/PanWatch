@@ -51,6 +51,17 @@ beforeEach(() => {
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals() })
 
 describe('dashboard progressive loading', () => {
+  it('keeps the homepage usable when valuation is unavailable', async () => {
+    vi.mocked(portfolioApi.diagnostics).mockResolvedValue({
+      empty: true, reason: 'valuation_unavailable', currency: 'USD',
+    })
+    vi.mocked(dashboardApi.overview).mockResolvedValue(overview)
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>)
+    expect(await screen.findAllByText('部分持仓缺少行情或汇率，暂无法估值')).toHaveLength(2)
+    expect(screen.getByRole('heading', { name: '今日该看什么' })).toBeTruthy()
+    expect(screen.getAllByText('机会标的').length).toBeGreaterThan(0)
+  })
+
   it('renders the dashboard without flashing setup UI while completion status loads or after a reload', async () => {
     const saved: SetupStatus = { goal: 'ai', active_track: 'main', tracks: [], started: true, deferred: true,
       tour_step: 'done', selected_stock: null, models: [], channels: [], quote: null, analysis: null,

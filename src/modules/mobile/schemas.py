@@ -21,6 +21,8 @@ class Capabilities(BaseModel):
     pairing: bool
     password_login: bool
     portfolio_read: bool = True
+    market_catalog: bool = True
+    portfolio_base_currency: bool = True
     profile_avatar: bool = True
     portfolio_metrics: bool = True
     portfolio_overview: bool = True
@@ -107,6 +109,8 @@ class DeviceGrant(BaseModel):
     watchlist_overview: bool = False
     alerts_manage: bool = False
     portfolio_metrics: bool = True
+    market_catalog: bool = False
+    portfolio_base_currency: bool = True
     portfolio_overview: bool = True
     portfolio_contributions: bool = True
     symbol_facts: bool = True
@@ -137,7 +141,7 @@ class Holding(BaseModel):
     market: str
     quantity: float
     market_value: float | None
-    currency: Literal["CNY", "HKD", "USD"]
+    currency: str | None
     market_value_cny: float | None = None
 
 

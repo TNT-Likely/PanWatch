@@ -1,0 +1,45 @@
+schema: 1
+id: CN
+names: {zh-CN: A股, en-US: A-shares}
+aliases: [A, SH, SZ, BJ, 沪A, 深A, 中国, Mainland China]
+timezone: Asia/Shanghai
+currency: CNY
+order: 10
+default_enabled: true
+venues: [SH, SZ, BJ]
+asset_types: [stock, etf]
+symbol: {normalizer: digits, width: 6, pad: false, prefixes: [SH, SZ, BJ], suffixes: [".SH", ".SS", ".SZ", ".BJ"]}
+calendar: {id: cn, sessions: [["09:30", "11:30"], ["13:00", "15:00"]]}
+indices:
+  - {symbol: "000001", names: {zh-CN: 上证指数, en-US: Shanghai Composite}, vendor_symbols: {tencent: sh000001, eastmoney: "1.000001"}}
+  - {symbol: "399001", names: {zh-CN: 深证成指, en-US: Shenzhen Component}, vendor_symbols: {tencent: sz399001, eastmoney: "0.399001"}}
+  - {symbol: "399006", names: {zh-CN: 创业板指, en-US: ChiNext}, vendor_symbols: {tencent: sz399006, eastmoney: "0.399006"}}
+  - {symbol: "000300", names: {zh-CN: 沪深300, en-US: CSI 300}, vendor_symbols: {tencent: sh000300, eastmoney: "1.000300"}, show_on_home: false}
+benchmark: "000300"
+benchmark_fallback: "000001"
+paper: {policy: cn_equity, default_allocation: 0.50}
+sources:
+  catalog:
+    - provider: eastmoney
+      options: {fs: "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23", search_classes: [AStock, BJStock], search_labels: [沪, 深, 北], fallback: akshare}
+    - provider: eastmoney
+      options: {fs: "m:0+t:81"}
+    - provider: eastmoney
+      options: {fs: "b:MK0021,b:MK0022,b:MK0023,b:MK0024,b:MK0827", search_classes: [Fund], asset_type: etf, fallback: sina_etf}
+  quote: [{provider: tencent}, {provider: eastmoney}]
+  kline: [{provider: tencent}, {provider: eastmoney}]
+  news: [{provider: xueqiu}, {provider: eastmoney_news}, {provider: eastmoney}]
+  events: [{provider: eastmoney}]
+  capital_flow: [{provider: eastmoney}, {provider: sina}]
+  fundamentals: [{provider: eastmoney}, {provider: tencent}]
+  flash_news: [{provider: cls}, {provider: sina}, {provider: eastmoney}]
+  northbound: [{provider: ths}]
+  dragon_tiger: [{provider: eastmoney}]
+  margin: [{provider: eastmoney}]
+  shareholders: [{provider: eastmoney}]
+  dividend: [{provider: eastmoney}]
+samples:
+  - {input: "600519.SH", symbol: "600519", asset_type: stock}
+  - {input: "BJ920001", symbol: "920001", asset_type: stock}
+  - {input: "SH510300", symbol: "510300", asset_type: etf}
+  - {input: "159915.SZ", symbol: "159915", asset_type: etf}

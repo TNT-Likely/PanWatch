@@ -115,7 +115,7 @@ def build_stock_context(db: Session, symbol: str, market: str) -> str:
 
     histories = (
         db.query(AnalysisHistory)
-        .filter(AnalysisHistory.stock_symbol == symbol)
+        .filter(AnalysisHistory.stock_symbol == symbol, AnalysisHistory.stock_market == market)
         .order_by(AnalysisHistory.created_at.desc())
         .limit(1)
         .all()

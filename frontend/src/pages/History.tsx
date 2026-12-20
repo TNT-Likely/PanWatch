@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Clock, Trash2, FileText, ArrowLeft } from 'lucide-react'
 import { ResearchReport, type ResearchReportData } from '@/components/ResearchReport'
-import { fetchAPI } from '@panwatch/api'
+import { analysisDetailPath, fetchAPI } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Badge } from '@panwatch/base-ui/components/ui/badge'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@panwatch/base-ui/components/ui/select'
@@ -16,6 +16,7 @@ interface HistoryRecord {
   agent_name: string
   agent_kind?: 'workflow' | 'capability'
   stock_symbol: string
+  stock_market?: string
   analysis_date: string
   title: string
   content: string
@@ -288,7 +289,7 @@ export default function HistoryPage() {
                       onClick={() => {
                         // TradingAgents 深度记录 → 独立详细阅读页;其余 agent 维持原详情弹窗
                         if (selectedRecord.agent_name === 'tradingagents' && selectedRecord.stock_symbol) {
-                          navigate(`/analysis/${selectedRecord.stock_symbol}/${selectedRecord.analysis_date}`)
+                          navigate(analysisDetailPath(selectedRecord.stock_symbol, selectedRecord.analysis_date, selectedRecord.stock_market))
                         } else {
                           setDetailRecord(selectedRecord)
                         }

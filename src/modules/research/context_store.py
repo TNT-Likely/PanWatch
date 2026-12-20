@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy import and_
 
+from src.platform.markets.scope import MarketScope, active_scope, require_current_scope
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import (
     AgentContextRun,
@@ -275,12 +276,16 @@ def mark_agent_prediction_outcome(
     outcome_price: float | None,
     outcome_return_pct: float | None,
     status: str = "evaluated",
+    scope: MarketScope | None = None,
 ) -> bool:
     db = SessionLocal()
     try:
+        scope = require_current_scope(db, scope) if scope else active_scope(db)
         rec = (
             db.query(AgentPredictionOutcome)
-            .filter(AgentPredictionOutcome.id == int(record_id))
+            .filter(AgentPredictionOutcome.id == int(record_id),
+                    AgentPredictionOutcome.outcome_status == "pending",
+                    AgentPredictionOutcome.stock_market.in_(scope.enabled_ids))
             .first()
         )
         if not rec:
@@ -303,13 +308,16 @@ def list_pending_prediction_outcomes(
     *,
     max_horizon_days: int = 10,
     limit: int = 300,
+    scope: MarketScope | None = None,
 ) -> list[AgentPredictionOutcome]:
     db = SessionLocal()
     try:
+        scope = scope or active_scope(db)
         today = date.today().strftime("%Y-%m-%d")
         q = db.query(AgentPredictionOutcome).filter(
             and_(
                 AgentPredictionOutcome.outcome_status == "pending",
+                AgentPredictionOutcome.stock_market.in_(scope.enabled_ids),
                 AgentPredictionOutcome.horizon_days <= max_horizon_days,
                 AgentPredictionOutcome.prediction_date <= today,
             )
@@ -338,7 +346,8 @@ def list_agent_prediction_outcomes(
     try:
         cutoff = (date.today() - timedelta(days=max(days, 1))).strftime("%Y-%m-%d")
         q = db.query(AgentPredictionOutcome).filter(
-            AgentPredictionOutcome.prediction_date >= cutoff
+            AgentPredictionOutcome.prediction_date >= cutoff,
+            AgentPredictionOutcome.stock_market.in_(active_scope(db).enabled_ids),
         )
         if agent_name:
             q = q.filter(AgentPredictionOutcome.agent_name == agent_name)

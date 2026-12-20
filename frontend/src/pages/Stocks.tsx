@@ -43,9 +43,22 @@ import { ImportPositionsDialog } from '@/components/portfolio/ImportPositionsDia
 import { NewsDialog } from '@/components/portfolio/NewsDialog'
 import { PositionDialog } from '@/components/portfolio/PositionDialog'
 import { useQuoteRefresh } from '@/hooks/useQuoteRefresh'
+import { reloadMarketCatalog, useMarketCatalog, useMarketOptions } from '@/components/MarketCatalog'
+import { RetainedPositions } from '@/components/portfolio/RetainedPositions'
+import { loadPortfolioValuation, type PositionScope, type ValuationMetric } from '@/lib/portfolio-valuation'
 
 const emptyStockForm: StockForm = { symbol: '', name: '', market: 'CN', asset_type: 'stock' }
 const emptyAccountForm: AccountForm = { name: '', available_funds: '0' }
+
+function accountFromSummary(account: PortfolioSummary['accounts'][number]): Account {
+  return {
+    id: account.id,
+    name: account.name,
+    available_funds: account.cash?.amount ?? account.available_funds,
+    cash_currency: account.cash?.currency,
+    enabled: true,
+  }
+}
 
 const buildQuoteItemsFrom = (stockList: Stock[], portfolio: PortfolioSummary | null): QuoteRequestItem[] => {
   const items: QuoteRequestItem[] = []
@@ -84,6 +97,13 @@ export default function StocksPage() {
   const { t } = useTranslation('configuration')
   const confirmAction = useConfirm()
   const stockT = t as unknown as (key: string, options?: Record<string, unknown>) => string
+  const marketCatalog = useMarketCatalog()
+  const marketOptions = useMarketOptions()
+  const marketExample = (market: string) =>
+    (market ? marketOptions.find(entry => entry.id === market)?.examples : marketOptions.flatMap(entry => entry.examples?.slice(0, 1) ?? []))?.slice(0, 3).join(' / ')
+  const [positionScope, setPositionScope] = useState<PositionScope>('active')
+  const [accountFilter, setAccountFilter] = useState('ALL')
+  const [holdingMarket, setHoldingMarket] = useState('ALL')
   const agentName = (name: string, fallback?: string) => localizeAgentName(name, fallback, stockT)
   const [stocks, setStocks] = useState<Stock[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -144,6 +164,7 @@ export default function StocksPage() {
   // Guard to prevent overlapping K线刷新任务导致实际并发超限
   const klineRefreshInFlight = useRef<Promise<void> | null>(null)
   const initialLoadPromiseRef = useRef<Promise<void> | null>(null)
+  const valuationGeneration = useRef(0)
   const configLoadPromiseRef = useRef<Promise<void> | null>(null)
   const configLoadedRef = useRef(false)
 
@@ -183,9 +204,10 @@ export default function StocksPage() {
     stockId: number
     symbol: string
     name: string
+    market: string
   } | null>(null)
-  const openDeepAnalysis = useCallback((stockId: number, symbol: string, name: string) => {
-    setDeepAnalysisTarget({ stockId, symbol, name })
+  const openDeepAnalysis = useCallback((stockId: number, symbol: string, name: string, market: string) => {
+    setDeepAnalysisTarget({ stockId, symbol, name, market })
   }, [])
   const [triggeringAgent, setTriggeringAgent] = useState<string | null>(null)
   const [schedulePreviewCache, setSchedulePreviewCache] = useState<Record<string, SchedulePreview | { error: string }>>({})
@@ -197,6 +219,7 @@ export default function StocksPage() {
   // Stock list filter
   const [stockListFilter, setStockListFilter] = useState('')  // '' = 全部, 'CN' = A股, 'HK' = 港股, 'US' = 美股
   const viewTab = tour?.active && ['stock', 'quote', 'analysis'].includes(tour.step || '') ? 'watchlist' : savedViewTab
+  const archive = viewTab === 'positions' && positionScope !== 'active'
   useEffect(() => {
     if (!tour?.active || !['stock', 'quote', 'analysis'].includes(tour.step || '')) return
     setStockListFilter('')
@@ -371,6 +394,26 @@ export default function StocksPage() {
     }
   }, [])
 
+  const readValuation = useCallback(async (quotes: boolean, signal?: AbortSignal) => {
+    const data = await loadPortfolioValuation(quotes, signal)
+    if (signal?.aborted) throw signal.reason
+    if (!marketCatalog || data.revision !== marketCatalog.revision || data.catalog_version !== marketCatalog.catalog_version) {
+      reloadMarketCatalog()
+      throw new Error('Market scope changed')
+    }
+    return data
+  }, [marketCatalog])
+
+  const refreshValuation = useCallback(async (signal?: AbortSignal) => {
+    const generation = ++valuationGeneration.current
+    try {
+      const data = await readValuation(true, signal)
+      if (!signal?.aborted && generation === valuationGeneration.current) setPortfolioRaw(data)
+    } catch (error) {
+      if (!signal?.aborted && generation === valuationGeneration.current) console.warn('Portfolio valuation unavailable:', error)
+    }
+  }, [readValuation])
+
   useEffect(() => {
     const controller = new AbortController()
     const refresh = () => { if (!document.hidden) void refreshMarketStatus(controller.signal) }
@@ -384,10 +427,12 @@ export default function StocksPage() {
   }, [refreshMarketStatus])
 
   const refreshQuotes = useCallback(async (automatic = false, signal?: AbortSignal) => {
+    if (archive) return
     const statuses = marketStatusRef.current
     const items = buildQuoteItems().filter(item => !automatic ||
       !statuses.some(status => status.code === item.market) ||
       statuses.some(status => status.code === item.market && status.is_trading))
+    if (marketCatalog && (!automatic || items.length > 0)) void refreshValuation(signal)
     if (items.length === 0) return
 
     setQuotesLoading(true)
@@ -400,7 +445,7 @@ export default function StocksPage() {
     } finally {
       setQuotesLoading(false)
     }
-  }, [buildQuoteItems, requestQuotes])
+  }, [archive, buildQuoteItems, marketCatalog, refreshValuation, requestQuotes])
 
   useEffect(() => {
     if (!portfolioRaw) return
@@ -479,6 +524,15 @@ export default function StocksPage() {
 
   const loadPortfolio = useCallback(async () => {
     try {
+      if (marketCatalog) {
+        valuationGeneration.current++
+        const data = await readValuation(false)
+        setPortfolioRaw(data)
+        setAccounts(data.accounts.map(accountFromSummary))
+        setExpandedAccounts(previous => new Set([...previous, ...data.accounts.map(account => account.id)]))
+        if (!archive) await refreshValuation()
+        return
+      }
       // Mutation refresh is local metadata only; render using the quotes already on screen.
       const portfolioData = await fetchAPI<PortfolioSummary>('/portfolio/summary?include_quotes=false&refresh_exchange_rates=false')
       setPortfolioRaw(portfolioData)
@@ -501,7 +555,7 @@ export default function StocksPage() {
     } catch (e) {
       console.error(e)
     }
-  }, [requestQuotes, quotes, stocks])
+  }, [archive, marketCatalog, readValuation, refreshValuation, requestQuotes, quotes, stocks])
 
   const loadInitialData = useCallback((signal: AbortSignal): Promise<void> => {
     if (initialLoadPromiseRef.current) return initialLoadPromiseRef.current
@@ -511,7 +565,7 @@ export default function StocksPage() {
     const run = (async () => {
       const coreData = await loadPortfolioPageCoreData({
         loadStocks: requestSignal => fetchAPI<Stock[]>('/stocks', { signal: requestSignal }),
-        loadPortfolio: requestSignal => fetchAPI<PortfolioSummary>('/portfolio/summary?include_quotes=false&refresh_exchange_rates=false', { signal: requestSignal }),
+        loadPortfolio: requestSignal => marketCatalog ? readValuation(false, requestSignal) : fetchAPI<PortfolioSummary>('/portfolio/summary?include_quotes=false&refresh_exchange_rates=false', { signal: requestSignal }),
       }, signal)
 
       if (signal.aborted) return
@@ -525,12 +579,7 @@ export default function StocksPage() {
       setPoolSuggestions({})
       setPriceAlertSummaryMap({})
       setPortfolio(mergePortfolioQuotes(coreData.portfolio, quoteMap))
-      const nextAccounts = coreData.portfolio.accounts.map(account => ({
-        id: account.id,
-        name: account.name,
-        available_funds: account.available_funds,
-        enabled: true,
-      }))
+      const nextAccounts = coreData.portfolio.accounts.map(accountFromSummary)
       setAccounts(nextAccounts)
       setExpandedAccounts(new Set(nextAccounts.map(account => account.id)))
       setLoading(false)
@@ -548,7 +597,8 @@ export default function StocksPage() {
       })
 
       // FX refresh also runs independently of the metadata shell and quotes.
-      void fetchAPI<PortfolioSummary>('/portfolio/summary?include_quotes=false', { signal }).then(data => {
+      if (marketCatalog) void refreshValuation(signal)
+      else void fetchAPI<PortfolioSummary>('/portfolio/summary?include_quotes=false', { signal }).then(data => {
         if (!signal.aborted) setPortfolioRaw(previous => previous ? { ...previous, exchange_rates: data.exchange_rates } : previous)
       }).catch(error => {
         if (!signal.aborted) console.warn('Portfolio exchange rates unavailable:', error)
@@ -576,7 +626,7 @@ export default function StocksPage() {
 
     initialLoadPromiseRef.current = run
     return run
-  }, [refreshMarketStatus, requestKlineSummaries, requestPriceAlerts, requestQuotes, requestSuggestions])
+  }, [marketCatalog, readValuation, refreshValuation, refreshMarketStatus, requestKlineSummaries, requestPriceAlerts, requestQuotes, requestSuggestions])
 
   // Load news for specific stock or all watchlist
   const loadNews = useCallback(async (stockName?: string) => {
@@ -608,7 +658,7 @@ export default function StocksPage() {
 
   const handledAssistantTargetRef = useRef<string | null>(null)
   useEffect(() => {
-    const target = parseAssistantPortfolioTarget(searchParams)
+    const target = parseAssistantPortfolioTarget(searchParams, marketCatalog ? null : undefined)
     if (!target) {
       handledAssistantTargetRef.current = null
       return
@@ -616,13 +666,17 @@ export default function StocksPage() {
     const key = `${target.market}:${target.symbol}`
     if (handledAssistantTargetRef.current === key) return
     handledAssistantTargetRef.current = key
-    openKlineDialog(target.symbol, target.market)
+    if (marketCatalog && !marketCatalog.markets.some(item => item.id === target.market)) {
+      toast(stockT('marketPreferences.closedMarketFilter'), 'error')
+    } else {
+      openKlineDialog(target.symbol, target.market)
+    }
     const next = new URLSearchParams(searchParams)
     next.delete('view')
     next.delete('symbol')
     next.delete('market')
     setSearchParams(next, { replace: true })
-  }, [openKlineDialog, searchParams, setSearchParams])
+  }, [marketCatalog, openKlineDialog, searchParams, setSearchParams, stockT, toast])
 
   // Open news dialog - pass stock name for more stable search
   const openNewsDialog = useCallback((stockName?: string) => {
@@ -664,7 +718,7 @@ export default function StocksPage() {
 
   // Refresh quotes only (decoupled from portfolio and scans)
   const handleRefresh = useCallback(async () => {
-    if (tourQuoteBusy.current) return
+    if (tourQuoteBusy.current || archive) return
     tourQuoteBusy.current = true
     try {
       await tour?.observeQuote()
@@ -676,7 +730,7 @@ export default function StocksPage() {
       loadPriceAlertSummaries(),
     ])
     } finally { tourQuoteBusy.current = false }
-  }, [tour, loadPoolSuggestions, loadPriceAlertSummaries, refreshKlines, refreshMarketStatus, refreshQuotes])
+  }, [archive, tour, loadPoolSuggestions, loadPriceAlertSummaries, refreshKlines, refreshMarketStatus, refreshQuotes])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -743,7 +797,7 @@ export default function StocksPage() {
     return () => { cancelled = true }
   }, [agentDialogStock, agents, schedulePreviewCache, schedulePreviewLoading])
 
-  useQuoteRefresh(autoRefresh, refreshInterval, refreshQuotes)
+  useQuoteRefresh(autoRefresh && !archive, refreshInterval, refreshQuotes)
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -851,10 +905,10 @@ export default function StocksPage() {
   // ========== Account handlers ==========
   const openAccountDialog = (account?: Account) => {
     if (account) {
-      setAccountForm({ name: account.name, available_funds: account.available_funds.toString() })
+      setAccountForm({ name: account.name, available_funds: account.available_funds.toString(), cash_currency: account.cash_currency })
       setEditAccountId(account.id)
     } else {
-      setAccountForm(emptyAccountForm)
+      setAccountForm({ ...emptyAccountForm, cash_currency: marketCatalog?.base_currency })
       setEditAccountId(null)
     }
     setAccountDialogOpen(true)
@@ -865,6 +919,7 @@ export default function StocksPage() {
       const payload = {
         name: accountForm.name,
         available_funds: parseFloat(accountForm.available_funds) || 0,
+        cash_currency: accountForm.cash_currency,
       }
       if (editAccountId) {
         await fetchAPI(`/accounts/${editAccountId}`, { method: 'PUT', body: JSON.stringify(payload) })
@@ -877,6 +932,24 @@ export default function StocksPage() {
       toast(editAccountId ? stockT('stocksPage.messages.accountUpdated') : stockT('stocksPage.messages.accountCreated'), 'success')
     } catch (e) {
       toast(e instanceof Error ? e.message : stockT('stocksPage.messages.saveAccountFailed'), 'error')
+    }
+  }
+
+  const handleCashCurrencyCorrection = async (currency: string) => {
+    const account = accounts.find(item => item.id === editAccountId)
+    if (!account?.cash_currency || !await confirmAction(stockT('marketPreferences.confirmCorrection', {
+      amount: account.available_funds, before: account.cash_currency, after: currency,
+    }))) return
+    try {
+      const corrected = await fetchAPI<Account>(`/accounts/${account.id}/correct-cash-currency`, {
+        method: 'POST',
+        body: JSON.stringify({ expected_currency: account.cash_currency, expected_balance: account.available_funds, cash_currency: currency }),
+      })
+      setAccountForm(previous => ({ ...previous, available_funds: String(corrected.available_funds), cash_currency: corrected.cash_currency }))
+      void loadPortfolio()
+      toast(stockT('stocksPage.messages.accountUpdated'), 'success')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : stockT('stocksPage.messages.saveAccountFailed'), 'error')
     }
   }
 
@@ -1153,14 +1226,16 @@ export default function StocksPage() {
   }
 
   // ========== Helpers ==========
-  const formatMoney = (value: number) => {
+  const baseCurrency = portfolio?.base_currency
+  const formatMoney = (value: number, unit = baseCurrency) => {
+    if (unit) return `${value.toLocaleString(getCurrentLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${unit}`
     if (Math.abs(value) >= 10000) {
       return `${(value / 10000).toFixed(2)}${stockT('stocksPage.largeUnit')}`
     }
     return value.toFixed(2)
   }
 
-  const marketLabel = (m: string) => m === 'CN' ? stockT('stocksPage.markets.cn') : m === 'HK' ? stockT('stocksPage.markets.hk') : m === 'US' ? stockT('stocksPage.markets.us') : m
+  const marketLabel = (m: string) => marketOptions.find(option => option.id === m)?.label ?? m
   const quoteHint = (quote: { daily_move_status?: string; quote_date?: string | null }) => {
     const status = quote.daily_move_status
     const label = status && status !== 'current' ? stockT(`stocksPage.quoteStatus.${status}`) : ''
@@ -1172,7 +1247,8 @@ export default function StocksPage() {
   const marketBadge = (m: string) => {
     if (m === 'HK') return { style: 'bg-orange-500/10 text-orange-600', label: stockT('stocksPage.markets.hkShort') }
     if (m === 'US') return { style: 'bg-green-500/10 text-green-600', label: stockT('stocksPage.markets.usShort') }
-    return { style: 'bg-blue-500/10 text-blue-600', label: 'A' }
+    if (m === 'CN') return { style: 'bg-blue-500/10 text-blue-600', label: 'A' }
+    return { style: 'bg-accent text-muted-foreground', label: m }
   }
 
   // 保留原始精度显示价格（不强制截断小数位）
@@ -1239,15 +1315,32 @@ export default function StocksPage() {
   const unpricedAccountIds = new Set(
     (portfolio?.accounts || []).filter(account => account.positions.some(position => position.current_price == null)).map(account => account.id),
   )
-  const portfolioTotalsReady = unpricedAccountIds.size === 0
+  const shownAccounts = portfolio?.accounts.filter(account => accountFilter === 'ALL' || String(account.id) === accountFilter) ?? []
+  const total = accountFilter === 'ALL' ? portfolio?.total : shownAccounts[0]
+  const portfolioTotalsReady = total?.valuation
+    ? total.valuation.assets.coverage === 'complete'
+    : unpricedAccountIds.size === 0
+  const topMetric = (metric: ValuationMetric | undefined, value: number, signed = false) => {
+    const number = metric ? metric.value : value
+    if (number === null) return '—'
+    return `${signed && number > 0 ? '+' : ''}${formatMoney(number)}`
+  }
+  const scopedCounts = accountFilter === 'ALL' ? portfolio : shownAccounts[0]
+  const disabledCount = scopedCounts?.disabled_position_count ?? 0
+  const unavailableCount = scopedCounts?.unavailable_position_count ?? 0
+
+  useEffect(() => {
+    if (portfolio && accountFilter !== 'ALL' && !portfolio.accounts.some(account => String(account.id) === accountFilter)) setAccountFilter('ALL')
+    if (positionScope === 'unavailable' && !unavailableCount) setPositionScope('active')
+  }, [portfolio, accountFilter, unavailableCount, positionScope])
 
   const positionRatio = useMemo(() => {
-    if (!portfolio || !portfolioTotalsReady) return null
-    const mv = portfolio.total.total_market_value || 0
-    const assets = portfolio.total.total_assets || 0
+    if (!total || !portfolioTotalsReady) return null
+    const mv = total.total_market_value || 0
+    const assets = total.total_assets || 0
     const pct = assets > 0 ? (mv / assets * 100) : 0
     return { mv, assets, pct }
-  }, [portfolio, portfolioTotalsReady])
+  }, [total, portfolioTotalsReady])
 
   const positionsCount = useMemo(() => {
     return (portfolio?.accounts || []).reduce((acc, a) => acc + (a.positions?.length || 0), 0)
@@ -1322,7 +1415,7 @@ export default function StocksPage() {
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-[18px] md:text-[22px] font-bold text-foreground tracking-tight shrink-0">{stockT('stocksPage.messages.portfolio')}</h1>
           {/* Desktop buttons + controls */}
-          <div className="hidden md:flex items-center gap-3">
+          {!archive && <div className="hidden md:flex items-center gap-3">
             {/* Controls */}
             <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-accent/30">
               <div className="flex items-center gap-1.5">
@@ -1365,9 +1458,9 @@ export default function StocksPage() {
             <Button data-tour="add-stock" onClick={() => { setStockForm(emptyStockForm); setSearchQuery(''); setShowStockForm(true) }}>
               <Plus className="w-4 h-4" /> {stockT('stocksPage.messages.addStock')}
             </Button>
-          </div>
+          </div>}
           {/* Mobile buttons */}
-          <div className="flex md:hidden items-center gap-1.5">
+          {!archive && <div className="flex md:hidden items-center gap-1.5">
             <Button data-tour="refresh-quotes" aria-label={stockT('stocksPage.messages.refreshed')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={handleRefresh} disabled={quotesLoading || tour?.busy}>
               <RefreshCw className={`w-4 h-4 ${quotesLoading ? 'animate-spin' : ''}`} />
             </Button>
@@ -1380,11 +1473,11 @@ export default function StocksPage() {
             <Button data-tour="add-stock" aria-label={stockT('stocksPage.messages.addStock')} size="sm" className="h-8 w-8 p-0" onClick={() => { setStockForm(emptyStockForm); setSearchQuery(''); setShowStockForm(true) }}>
               <Plus className="w-4 h-4" />
             </Button>
-          </div>
+          </div>}
         </div>
 
         {/* 移动端 row 2：市场状态 + 自动刷新 + 时间戳合并到同一行,横向滚动避免换行；桌面端只展示市场 pills (auto-refresh 在桌面顶部已展示) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none -mx-1 px-1 md:flex-wrap md:overflow-visible">
+        {!archive && <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none -mx-1 px-1 md:flex-wrap md:overflow-visible">
           {marketStatus.length > 0 && <MarketCalendarStatus markets={marketStatus} labelMarket={marketLabel} />}
           {/* 移动端紧凑型自动刷新控件 */}
           <div className="flex md:hidden shrink-0 items-center gap-1 px-2 py-0.5 rounded-full bg-accent/30 ml-1">
@@ -1410,11 +1503,37 @@ export default function StocksPage() {
               {lastRefreshTime.toLocaleTimeString(getCurrentLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </span>
           )}
-        </div>
+        </div>}
       </div>
 
+      {viewTab === 'positions' && marketCatalog && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div role="group" aria-label={stockT('stocksPage.messages.portfolio')} className="flex flex-wrap items-center gap-1">
+            <Button size="sm" aria-pressed={!archive} variant={!archive ? 'secondary' : 'ghost'} onClick={() => setPositionScope('active')}>{stockT('marketPreferences.active')}</Button>
+            {(disabledCount > 0 || Boolean(marketCatalog.disabled_ids?.length)) &&
+              <Button size="sm" aria-pressed={positionScope === 'disabled'} variant={positionScope === 'disabled' ? 'secondary' : 'ghost'} onClick={() => setPositionScope('disabled')}>{stockT('marketPreferences.disabled', { count: disabledCount })}</Button>}
+            {unavailableCount > 0 &&
+              <Button size="sm" aria-pressed={positionScope === 'unavailable'} variant={positionScope === 'unavailable' ? 'secondary' : 'ghost'} onClick={() => setPositionScope('unavailable')}>{stockT('marketPreferences.unavailablePositions', { count: unavailableCount })}</Button>}
+          </div>
+          {accounts.length > 1 && <Select value={accountFilter} onValueChange={setAccountFilter}>
+            <SelectTrigger aria-label={stockT('marketPreferences.allAccounts')} className="w-full sm:w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">{stockT('marketPreferences.allAccounts')}</SelectItem>
+              {accounts.map(account => <SelectItem key={account.id} value={String(account.id)}>{account.name}</SelectItem>)}
+            </SelectContent>
+          </Select>}
+          {!archive && marketOptions.length > 1 && <Select value={holdingMarket} onValueChange={setHoldingMarket}>
+            <SelectTrigger aria-label={stockT('marketPreferences.filterMarket')} className="w-full sm:w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">{stockT('marketPreferences.allMarkets')}</SelectItem>
+              {marketOptions.map(option => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}
+            </SelectContent>
+          </Select>}
+        </div>
+      )}
+
       {/* Portfolio Total Summary */}
-      {portfolioLoading && !portfolio ? (
+      {!archive && (portfolioLoading && !portfolio ? (
         // 首次加载时显示骨架屏
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
           {[...Array(4)].map((_, i) => (
@@ -1427,7 +1546,7 @@ export default function StocksPage() {
             </div>
           ))}
         </div>
-      ) : portfolio ? (
+      ) : total ? (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
           <div className="card p-4">
             <div className="flex items-center gap-2 text-muted-foreground mb-1">
@@ -1435,29 +1554,29 @@ export default function StocksPage() {
               <span className="text-[12px]">{stockT('stocksPage.messages.totalMarketValue')}</span>
             </div>
             <div className="text-[20px] font-bold text-foreground font-mono">
-              {portfolioTotalsReady ? formatMoney(portfolio.total.total_market_value) : '--'}
+              {total.valuation || portfolioTotalsReady ? topMetric(total.valuation?.market_value, total.total_market_value) : '--'}
             </div>
           </div>
           <div className="card p-4">
             <div className="flex items-center gap-2 text-muted-foreground mb-1">
-              {portfolio.total.total_pnl >= 0 ? (
-                <ArrowUpRight className={`w-4 h-4 ${marketSignTextClass(portfolioTotalsReady ? portfolio.total.total_pnl : null)}`} />
+              {total.total_pnl >= 0 ? (
+                <ArrowUpRight className={`w-4 h-4 ${marketSignTextClass(portfolioTotalsReady ? total.total_pnl : null)}`} />
               ) : (
-                <ArrowDownRight className={`w-4 h-4 ${marketSignTextClass(portfolioTotalsReady ? portfolio.total.total_pnl : null)}`} />
+                <ArrowDownRight className={`w-4 h-4 ${marketSignTextClass(portfolioTotalsReady ? total.total_pnl : null)}`} />
               )}
               <span className="text-[12px]">{stockT('stocksPage.messages.totalPnl')}</span>
             </div>
-            <div className={`text-[20px] font-bold font-mono ${marketSignTextClass(portfolioTotalsReady ? portfolio.total.total_pnl : null)}`}>
-              {portfolioTotalsReady ? `${portfolio.total.total_pnl >= 0 ? '+' : ''}${formatMoney(portfolio.total.total_pnl)}` : '--'}
-              {portfolioTotalsReady && <span className="block text-[13px] md:inline md:ml-1.5">
-                ({portfolio.total.total_pnl_pct >= 0 ? '+' : ''}{portfolio.total.total_pnl_pct.toFixed(2)}%)
+            <div className={`text-[20px] font-bold font-mono ${marketSignTextClass(portfolioTotalsReady ? total.total_pnl : null)}`}>
+              {total.valuation || portfolioTotalsReady ? topMetric(total.valuation?.unrealized_pnl, total.total_pnl, true) : '--'}
+              {(total.valuation ? total.valuation.unrealized_pnl_pct !== null : portfolioTotalsReady) && <span className="block text-[13px] md:inline md:ml-1.5">
+                ({total.total_pnl_pct >= 0 ? '+' : ''}{total.total_pnl_pct.toFixed(2)}%)
               </span>}
             </div>
           </div>
 
           {(() => {
-            const dayPnl = portfolio.total.total_daily_pnl
-            const totalMv = portfolio.total.total_market_value
+            const dayPnl = total.total_daily_pnl
+            const totalMv = total.total_market_value
             const prevMv = totalMv - dayPnl
             const pct = prevMv > 0 ? (dayPnl / prevMv * 100) : 0
             const isUp = dayPnl >= 0
@@ -1472,8 +1591,8 @@ export default function StocksPage() {
                   <span className="text-[12px]">{stockT('stocksPage.messages.todayPnl')}</span>
                 </div>
                 <div className={`text-[20px] font-bold font-mono ${marketSignTextClass(portfolioTotalsReady ? dayPnl : null)}`}>
-                  {portfolioTotalsReady ? `${isUp ? '+' : ''}${formatMoney(dayPnl)}` : '--'}
-                  {portfolioTotalsReady && <span className="block text-[13px] md:inline md:ml-1.5">({pct >= 0 ? '+' : ''}{pct.toFixed(2)}%)</span>}
+                  {total.valuation || portfolioTotalsReady ? topMetric(total.valuation?.daily_pnl, dayPnl, true) : '--'}
+                  {(total.valuation ? total.valuation.daily_pnl.value !== null && total.valuation.market_value.value !== null : portfolioTotalsReady) && <span className="block text-[13px] md:inline md:ml-1.5">({pct >= 0 ? '+' : ''}{pct.toFixed(2)}%)</span>}
                 </div>
               </div>
             )
@@ -1485,17 +1604,22 @@ export default function StocksPage() {
               <span className="text-[12px]">{stockT('stocksPage.messages.availableFundsShort')}</span>
             </div>
             <div className="text-[20px] font-bold text-foreground font-mono">
-              {formatMoney(portfolio.total.available_funds)}
+              {topMetric(total.valuation?.cash, total.available_funds)}
             </div>
           </div>
           <div className="card p-4">
             <div className="flex items-center gap-2 text-muted-foreground mb-1">
               <PiggyBank className="w-4 h-4" />
-              <span className="text-[12px]">{stockT('stocksPage.messages.totalAssets')}</span>
+              <span className="text-[12px]">{total.valuation?.assets.coverage === 'partial' ? stockT('marketPreferences.estimatedAssets') : stockT('stocksPage.messages.totalAssets')}</span>
             </div>
             <div className="text-[20px] font-bold text-foreground font-mono">
-              {portfolioTotalsReady ? formatMoney(portfolio.total.total_assets) : '--'}
+              {total.valuation?.assets.coverage === 'partial' && total.valuation.assets.known_value != null
+                ? formatMoney(total.valuation.assets.known_value)
+                : total.valuation || portfolioTotalsReady ? topMetric(total.valuation?.assets, total.total_assets) : '--'}
             </div>
+            {total.valuation && total.valuation.assets.coverage !== 'complete' && (
+              <p className="mt-1 text-xs text-muted-foreground">{stockT('marketPreferences.missingItems', { count: total.valuation.assets.missing?.length ?? 0 })}</p>
+            )}
           </div>
 
           <div className="card p-4">
@@ -1511,7 +1635,7 @@ export default function StocksPage() {
             </div>
           </div>
         </div>
-      ) : null}
+      ) : null)}
 
       {/* Tabs: Positions / Watchlist */}
       <div className="mb-4">
@@ -1554,9 +1678,7 @@ export default function StocksPage() {
                 <div className="flex items-center gap-1">
                   {[
                     { value: '', label: stockT('stocksPage.markets.all') },
-                    { value: 'CN', label: stockT('stocksPage.markets.cn') },
-                    { value: 'HK', label: stockT('stocksPage.markets.hk') },
-                    { value: 'US', label: stockT('stocksPage.markets.us') },
+                    ...marketOptions,
                   ].map(opt => (
                     <button
                       key={opt.value}
@@ -1596,7 +1718,7 @@ export default function StocksPage() {
                   value={searchQuery}
                   onChange={e => handleSearchInput(e.target.value)}
                   onFocus={() => searchResults.length > 0 && setShowDropdown(true)}
-                  placeholder={stockT('stocksPage.messages.searchPlaceholder', { example: searchMarket === 'HK' ? '00700 / 02800' : searchMarket === 'US' ? 'AAPL / SPY' : '600519 / 510300' })}
+                  placeholder={marketCatalog ? stockT('marketPreferences.searchInstrument', { example: marketExample(searchMarket) ?? '' }) : stockT('stocksPage.messages.searchPlaceholder', { example: searchMarket === 'HK' ? '00700 / 02800' : searchMarket === 'US' ? 'AAPL / SPY' : '600519 / 510300' })}
                   className="pl-10"
                   autoComplete="off"
                 />
@@ -1642,7 +1764,9 @@ export default function StocksPage() {
       </Dialog>
 
       {/* Accounts & Positions */}
-      {viewTab === 'positions' && (
+      {viewTab === 'positions' && (positionScope !== 'active' ? (
+        <RetainedPositions scope={positionScope} accountId={accountFilter === 'ALL' ? undefined : Number(accountFilter)} />
+      ) : (
         portfolio && portfolio.accounts.length === 0 ? (
           <div className="card flex flex-col items-center justify-center py-20">
             <div className="w-14 h-14 rounded-xl bg-primary/10 flex items-center justify-center mb-4">
@@ -1653,7 +1777,9 @@ export default function StocksPage() {
           </div>
         ) : (
           <div className="space-y-4">
-            {portfolio?.accounts.map(account => (
+            {shownAccounts.map(account => {
+              const visiblePositions = account.positions.filter(position => holdingMarket === 'ALL' || position.market === holdingMarket)
+              return (
               <div key={account.id} className="card overflow-hidden">
               {/* Account Header */}
               <div
@@ -1676,24 +1802,24 @@ export default function StocksPage() {
                   <div className="flex items-center gap-2.5 md:gap-6 min-w-0">
                     <div className="text-left md:text-right">
                       <div className="text-[10px] md:text-[11px] text-muted-foreground">{stockT('stocksPage.messages.marketValue')}</div>
-                      <div className="text-[12px] md:text-[13px] font-mono font-medium whitespace-nowrap">{unpricedAccountIds.has(account.id) ? '--' : formatMoney(account.total_market_value)}</div>
+                      <div className="text-[12px] md:text-[13px] font-mono font-medium whitespace-nowrap">{account.valuation || !unpricedAccountIds.has(account.id) ? topMetric(account.valuation?.market_value, account.total_market_value) : '--'}</div>
                     </div>
                     <div className="text-left md:text-right">
                       <div className="text-[10px] md:text-[11px] text-muted-foreground">{stockT('stocksPage.messages.pnl')}</div>
                       <div className={`text-[12px] md:text-[13px] font-mono font-medium whitespace-nowrap ${marketSignTextClass(unpricedAccountIds.has(account.id) ? null : account.total_pnl)}`}>
-                        {unpricedAccountIds.has(account.id) ? '--' : `${account.total_pnl >= 0 ? '+' : ''}${formatMoney(account.total_pnl)}`}
-                        {!unpricedAccountIds.has(account.id) && <span className="text-[10px] md:text-[11px] ml-1 hidden md:inline">({account.total_pnl_pct >= 0 ? '+' : ''}{account.total_pnl_pct.toFixed(2)}%)</span>}
+                        {account.valuation || !unpricedAccountIds.has(account.id) ? topMetric(account.valuation?.unrealized_pnl, account.total_pnl, true) : '--'}
+                        {(account.valuation ? account.valuation.unrealized_pnl_pct !== null : !unpricedAccountIds.has(account.id)) && <span className="text-[10px] md:text-[11px] ml-1 hidden md:inline">({account.total_pnl_pct >= 0 ? '+' : ''}{account.total_pnl_pct.toFixed(2)}%)</span>}
                       </div>
                     </div>
                     <div className="text-left md:text-right">
                       <div className="text-[10px] md:text-[11px] text-muted-foreground">{stockT('stocksPage.messages.today')}</div>
                       <div className={`text-[12px] md:text-[13px] font-mono font-medium whitespace-nowrap ${marketSignTextClass(unpricedAccountIds.has(account.id) ? null : account.total_daily_pnl)}`}>
-                        {unpricedAccountIds.has(account.id) ? '--' : `${account.total_daily_pnl >= 0 ? '+' : ''}${formatMoney(account.total_daily_pnl)}`}
+                        {account.valuation || !unpricedAccountIds.has(account.id) ? topMetric(account.valuation?.daily_pnl, account.total_daily_pnl, true) : '--'}
                       </div>
                     </div>
                     <div className="text-left md:text-right hidden sm:block">
                       <div className="text-[10px] md:text-[11px] text-muted-foreground">{stockT('stocksPage.messages.availableFundsShort')}</div>
-                      <div className="text-[12px] md:text-[13px] font-mono whitespace-nowrap">{formatMoney(account.available_funds)}</div>
+                      <div className="text-[12px] md:text-[13px] font-mono whitespace-nowrap">{topMetric(account.valuation?.cash, account.available_funds)}</div>
                     </div>
                   </div>
                   <div className="flex items-center gap-0 md:gap-1 shrink-0" onClick={e => e.stopPropagation()}>
@@ -1713,7 +1839,7 @@ export default function StocksPage() {
               {/* Positions */}
               {expandedAccounts.has(account.id) && (
                 <div className="border-t border-border/30">
-                  {account.positions.length === 0 ? (
+                  {visiblePositions.length === 0 ? (
                     <p className="text-[13px] text-muted-foreground text-center py-8">{stockT('stocksPage.messages.noPositions')}</p>
                   ) : (
                     <>
@@ -1736,7 +1862,7 @@ export default function StocksPage() {
                             </tr>
                           </thead>
                           <tbody>
-                            {account.positions.map((pos, i) => {
+                            {visiblePositions.map((pos, i) => {
                               const stock = stocks.find(s => s.id === pos.stock_id)
                               const badge = marketBadge(pos.market)
                               const isForeign = pos.market === 'HK' || pos.market === 'US'
@@ -1804,17 +1930,22 @@ export default function StocksPage() {
                                     })()}
                                   </td>
                                   <td title={quoteHint(pos)} className={`px-4 py-2.5 text-right font-mono text-[12px] ${changeColor}`}>
-                                    {pos.current_price != null ? <span>{formatQuotePrice(pos.current_price, pos.asset_type, pos.market)}{isForeign ? (pos.market === 'HK' ? ' HKD' : ' USD') : ''}</span> : '—'}
+                                    {pos.current_price != null ? <span>{formatQuotePrice(pos.current_price, pos.asset_type, pos.market)}{pos.currency ? ` ${pos.currency}` : isForeign ? (pos.market === 'HK' ? ' HKD' : ' USD') : ''}</span> : '—'}
                                   </td>
                                   <td title={quoteHint(pos)} className={`px-4 py-2.5 text-right font-mono text-[12px] ${changeColor}`}>
                                     {pos.change_pct != null ? `${pos.change_pct >= 0 ? '+' : ''}${pos.change_pct.toFixed(2)}%` : '—'}
                                   </td>
-                                  <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">{formatPrice(pos.cost_price)}</td>
+                                  <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">{formatPrice(pos.cost_price)} {pos.currency}</td>
                                   <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">{formatQuantity(pos.quantity)}</td>
                                   <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">
                                     {pos.market_value != null ? (
                                       <div className="flex flex-col items-end">
-                                        {isForeign ? (
+                                        {pos.currency ? (
+                                          <>
+                                            <span>{formatMoney(pos.market_value, pos.currency)}</span>
+                                            {pos.currency !== baseCurrency && pos.market_value_base != null && <span className="text-[10px] text-muted-foreground/60">≈{formatMoney(pos.market_value_base)}</span>}
+                                          </>
+                                        ) : isForeign ? (
                                           <>
                                             <span>{formatMoney(pos.market_value)} {pos.market === 'HK' ? 'HKD' : 'USD'}</span>
                                             {pos.market_value_cny && <span className="text-[10px] text-muted-foreground/60">≈{formatMoney(pos.market_value_cny)}</span>}
@@ -1891,7 +2022,7 @@ export default function StocksPage() {
                                         onChanged={loadPriceAlertSummaries}
                                       />
                                       <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openNewsDialog(pos.name)} title={stockT('stocksPage.messages.relatedNews')}><Newspaper className="w-3 h-3" /></Button>
-                                      <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name)}><Brain className="w-3 h-3" /></Button>
+                                      <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name, pos.market)}><Brain className="w-3 h-3" /></Button>
                                       <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={stockT('stocksPage.messages.editPosition')} onClick={() => openPositionDialog(account.id, pos)}><Pencil className="w-3 h-3" /></Button>
                                       <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-destructive" onClick={() => handleDeletePosition(pos.id)}><Trash2 className="w-3 h-3" /></Button>
                                     </div>
@@ -1905,7 +2036,7 @@ export default function StocksPage() {
 
                       {/* Mobile Cards */}
                       <div className="md:hidden divide-y divide-border/30">
-                        {account.positions.map(pos => {
+                        {visiblePositions.map(pos => {
                           const stock = stocks.find(s => s.id === pos.stock_id)
                           const badge = marketBadge(pos.market)
                           const changeColor = marketSignTextClass(pos.change_pct)
@@ -1988,7 +2119,7 @@ export default function StocksPage() {
                               <div className="grid grid-cols-4 gap-2 text-[11px]">
                                 <div className="min-w-0">
                                   <div className="text-[10px] text-muted-foreground">{stockT('stocksPage.messages.cost')}</div>
-                                  <div className="font-mono text-foreground truncate" title={String(pos.cost_price)}>{formatPrice(pos.cost_price)}</div>
+                                  <div className="font-mono text-foreground truncate" title={String(pos.cost_price)}>{formatPrice(pos.cost_price)} {pos.currency}</div>
                                 </div>
                                 <div className="min-w-0">
                                   <div className="text-[10px] text-muted-foreground">{stockT('stocksPage.messages.quantity')}</div>
@@ -2054,7 +2185,7 @@ export default function StocksPage() {
                                     onChanged={loadPriceAlertSummaries}
                                   />
                                   <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openNewsDialog(pos.name)}><Newspaper className="w-3 h-3" /></Button>
-                                  <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name)}><Brain className="w-3 h-3" /></Button>
+                                  <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-primary" title={stockT('stocksPage.messages.deepAnalysis')} onClick={() => openDeepAnalysis(pos.stock_id, pos.symbol, pos.name, pos.market)}><Brain className="w-3 h-3" /></Button>
                                   <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={stockT('stocksPage.messages.editPosition')} onClick={() => openPositionDialog(account.id, pos)}><Pencil className="w-3 h-3" /></Button>
                                   <Button variant="ghost" size="icon" className="h-7 w-7 hover:text-destructive" onClick={() => handleDeletePosition(pos.id)}><Trash2 className="w-3 h-3" /></Button>
                                 </div>
@@ -2068,10 +2199,10 @@ export default function StocksPage() {
                 </div>
               )}
             </div>
-          ))}
+          )})}
         </div>
         )
-      )}
+      ))}
 
       {/* Watchlist */}
       {viewTab === 'watchlist' && (
@@ -2081,9 +2212,7 @@ export default function StocksPage() {
             <div className="flex items-center gap-1">
               {[
                 { value: '', label: stockT('stocksPage.markets.all'), count: stocks.length },
-                { value: 'CN', label: stockT('stocksPage.markets.cn'), count: stocks.filter(s => s.market === 'CN').length },
-                { value: 'HK', label: stockT('stocksPage.markets.hk'), count: stocks.filter(s => s.market === 'HK').length },
-                { value: 'US', label: stockT('stocksPage.markets.us'), count: stocks.filter(s => s.market === 'US').length },
+                ...marketOptions.map(option => ({ ...option, count: stocks.filter(stock => stock.market === option.id).length })),
               ].map(opt => (
                 <button
                   key={opt.value}
@@ -2272,7 +2401,7 @@ export default function StocksPage() {
                           size="icon"
                           className="h-7 w-7 hover:text-primary"
                           title={stockT('stocksPage.messages.deepAnalysis')}
-                          onClick={() => openDeepAnalysis(stock.id, stock.symbol, stock.name)}
+                          onClick={() => openDeepAnalysis(stock.id, stock.symbol, stock.name, stock.market)}
                         >
                           <Brain className="w-3.5 h-3.5" />
                         </Button>
@@ -2332,6 +2461,7 @@ export default function StocksPage() {
           stockId={deepAnalysisTarget.stockId}
           stockSymbol={deepAnalysisTarget.symbol}
           stockName={deepAnalysisTarget.name}
+          stockMarket={deepAnalysisTarget.market}
         />
       )}
 
@@ -2372,7 +2502,7 @@ export default function StocksPage() {
       </Dialog>
 
       <AccountDialog open={accountDialogOpen} onOpenChange={setAccountDialogOpen} editing={!!editAccountId}
-        value={accountForm} onChange={setAccountForm} onSubmit={handleAccountSubmit} />
+        value={accountForm} onChange={setAccountForm} onSubmit={handleAccountSubmit} onCorrectCurrency={handleCashCurrencyCorrection} />
 
       <PositionDialog
         positionDialogOpen={positionDialogOpen}

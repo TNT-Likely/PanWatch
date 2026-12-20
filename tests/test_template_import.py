@@ -59,6 +59,44 @@ def _session():
     return sessionmaker(bind=engine)()
 
 
+@pytest.mark.parametrize("mode", ["merge", "replace"])
+def test_configuration_package_restores_inactive_holdings_without_enabling_market(monkeypatch, mode):
+    from src.platform.markets.scope import read_scope, store_preferences
+
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(reload_scheduler=lambda: False))
+    with _session() as source, _session() as target:
+        for db in (source, target):
+            scope = read_scope(db)
+            store_preferences(db, revision=scope.revision, catalog_version=scope.catalog_version,
+                              enabled_ids=["CN"], base_currency="CNY")
+            db.commit()
+
+        account = Account(name="USD account", cash_currency="USD", available_funds=123.4)
+        stock = Stock(symbol="AAPL", name="Apple", market="US")
+        source.add_all([account, stock])
+        source.flush()
+        source.add(Position(account_id=account.id, stock_id=stock.id, quantity=1.5, cost_price=170))
+        source.commit()
+        package = TemplatePayload.model_validate(
+            export_template(include_internal=True, modules="watchlist,portfolio", db=source),
+        )
+
+        import_template(package, mode=mode, db=target)
+        retained = target.query(Position).one()
+        assert (retained.stock.market, retained.stock.symbol, retained.quantity) == ("US", "AAPL", 1.5)
+        assert (retained.account.cash_currency, retained.account.available_funds) == ("USD", 123.4)
+        assert read_scope(target).enabled_ids == ("CN",)
+
+        additional_stock = Stock(symbol="MSFT", name="Microsoft", market="US")
+        target.add(additional_stock)
+        target.flush()
+        target.add(Position(account_id=retained.account_id, stock_id=additional_stock.id, quantity=1, cost_price=240))
+        target.commit()
+        import_template(package, mode=mode, db=target)
+        assert {row.stock.symbol for row in target.query(Position)} == {"AAPL", "MSFT"}
+        assert read_scope(target).enabled_ids == ("CN",)
+
+
 def test_import_filters_dangling_ids_and_creates_natural_key_records(monkeypatch):
     """悬空模型/渠道 ID 被过滤，Agent、股票和绑定仍按自然键创建。"""
     db = _session()

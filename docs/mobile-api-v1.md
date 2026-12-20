@@ -41,6 +41,8 @@ All paths below are relative to `/api/mobile/v1`.
 | `DELETE /devices/{id}` | Web | Revoke the selected device and return its current record. Repeating the action preserves the original revocation time. |
 | `POST /session/refresh` | Phone | Exchange the current refresh bearer and a random `Idempotency-Key` for a rotated grant on the same instance. |
 | `GET /portfolio` | Phone | Send the issued access token as the Bearer value. |
+| `GET /portfolio/overview` | Phone | Returns the CNY portfolio with its latest contributions. |
+| `GET /portfolio/metrics/history` | Phone | Values current holdings at historical close prices with fixed FX. It accepts an optional `account_id`. |
 | `GET /profile/avatar` | Phone | When capabilities include `profile_avatar: true`, use the existing portfolio read grant to fetch the instance's current avatar. The response data is a PNG or JPEG data URL, or an empty string when the owner has cleared the avatar. |
 | `GET /symbols/watchlist` | Phone | Send a watchlist-enabled access token. Returns `market`, `symbol` and `name` in the Web watchlist order. |
 
@@ -51,6 +53,10 @@ Pending states are `waiting_for_device`, `waiting_for_approval` and `approved`. 
 For direct sign-in, perform the capability check without credentials. Submit the password only after the user confirms the HTTPS origin and the capability response supports password login. Discard the password after submitting. Existing Web login issues its Web session independently.
 
 The API reports `mobile_pairing_not_found` for unknown claims and `mobile_pairing_closed` for a conflicting or expired transition. A device request can return `mobile_device_invalid`, `mobile_device_expired` or `mobile_device_revoked` with status 401. Web routes also use the application login errors. Invalid setup or origin returns `mobile_login_setup_required`, `mobile_https_required` or `mobile_origin_mismatch`.
+
+## Portfolio cash coverage
+
+Overview's `available_funds_cny` and history's `fixed_cash` are numeric CNY subtotals of cash that can be valued. Use `cash_coverage` to distinguish `complete`, `partial`, and `unavailable` coverage. Unavailable coverage can have a zero subtotal while the account holds foreign cash without an FX rate. History point assets are `null` when cash coverage is incomplete.
 
 ## Renewable connections
 

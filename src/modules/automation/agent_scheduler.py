@@ -130,7 +130,7 @@ class AgentScheduler:
                             continue
                         try:
                             with kline_source(f"agent:{agent_name}"):
-                                res = await agent.run_single(context, stock.symbol)  # type: ignore[attr-defined]
+                                res = await agent.run_single(context, stock.symbol, market=stock.market)  # type: ignore[attr-defined]
                             raw = (res.raw_data or {}) if res else {}
                             if res is None or raw.get("skipped"):
                                 skipped += 1
