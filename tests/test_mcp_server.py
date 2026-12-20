@@ -114,6 +114,7 @@ EXPECTED_READ_TOOLS = {
     "get_portfolio", "get_stock_quote", "get_technical_analysis", "get_stock_suggestions",
     "get_watchlist", "get_capital_flow", "get_stock_news", "get_stock_announcements",
     "get_northbound_flow", "search_stocks", "get_market_status", "get_market_overview",
+    "get_kline",
     "get_stock_fundamentals", "list_opportunities", "get_portfolio_diagnostics",
     "get_monitoring_health", "get_notification_channels", "list_analysis_reports",
     "get_analysis_report", "list_accounts", "list_positions", "list_price_alerts",

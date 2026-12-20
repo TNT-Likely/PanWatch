@@ -85,6 +85,7 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | | `get_market_overview` | 聚合查询三大市场核心大盘指数与热门板块/热点股（实时失败时自动回退本地扫描快照）。 |
 | | `get_stock_quote` | 获取个股最新行情快照（价格、涨跌幅、成交量）。 |
 | | `get_technical_analysis` | 获取趋势、MACD、RSI、支撑位、压力位技术面摘要。 |
+| | `get_kline` | 日 K 线（OHLCV），附数据源 `source` 与每根是否已收盘 `completed`（`limit` 1–250，默认 1 即最近一根已完成日 K；`include_unfinished` 可包含盘中当日 K 线）。 |
 | | `get_stock_fundamentals` | 获取估值与基本面摘要。 |
 | | `get_capital_flow` | A 股个股主力/超大单/大单/中单/小单资金流向（人民币）。 |
 | | `get_stock_news` | 个股聚合新闻（`limit` 1–20，`since_hours` 1–720）。 |

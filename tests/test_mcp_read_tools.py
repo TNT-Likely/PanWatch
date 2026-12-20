@@ -124,9 +124,9 @@ def test_market_overview_opportunities_diagnostics_and_alert_hits(client_and_ses
     assert hits_rule["count"] == 1 and hits_rule["items"][0]["symbol"] == "600519"
 
     caps = client.get("/api/pats/mcp-capabilities").json()
-    assert caps["read_tool_count"] == 23 and caps["write_tool_count"] == 10 and caps["prompt_count"] == 4
+    assert caps["read_tool_count"] == 24 and caps["write_tool_count"] == 10 and caps["prompt_count"] == 4
     selftest = client.post("/api/pats/mcp-self-test").json()
-    assert selftest["ok"] is True and selftest["read_tool_count"] == 23 and selftest["sample_tool"] == "get_market_status"
+    assert selftest["ok"] is True and selftest["read_tool_count"] == 24 and selftest["sample_tool"] == "get_market_status"
 
 
 def test_mcp_report_market_prefers_stock_market_column():

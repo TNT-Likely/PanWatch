@@ -160,3 +160,72 @@ def test_market_failure_keeps_redacted_audit_details(client_and_session, monkeyp
         assert "RuntimeError: upstream timeout" in log.error_message
         assert "synthetic-value" not in log.error_message
         assert token not in log.error_message
+
+
+def _bars(*rows):
+    return [SimpleNamespace(date=d, open=c - 1, high=c + 1, low=c - 2, close=c, volume=1000.0) for d, c in rows]
+
+
+def _ny(*args):
+    from zoneinfo import ZoneInfo
+
+    return datetime(*args, tzinfo=ZoneInfo("America/New_York"))
+
+
+def _patch_kline(monkeypatch, bars, now, calls=None):
+    from datetime import time
+
+    def fetch(symbol, market, days):
+        if calls is not None:
+            calls.append((symbol, market, days))
+        return bars, "tencent"
+
+    monkeypatch.setattr("src.modules.administration.mcp_market_tools.fetch_klines", fetch)
+    monkeypatch.setattr("src.modules.administration.mcp_market_tools._market_now", lambda market: (now, time(16, 0)))
+
+
+def test_get_kline_returns_latest_completed_bar_with_source(client_and_session, monkeypatch):
+    client, _ = client_and_session
+    token = _create_pat(client)
+    calls = []
+    # 周一盘中：12-21 的K线尚未定稿，默认应返回 12-18
+    bars = _bars(("2026-12-21", 730.0), ("2026-12-17", 719.14), ("2026-12-18", 727.39))
+    _patch_kline(monkeypatch, bars, _ny(2026, 12, 21, 10, 30), calls)
+
+    result = _body(_call(client, token, "get_kline", {"symbol": "SPY", "market": "US"}))
+    assert result["source"] == "tencent"
+    assert result["timeframe"] == "day"
+    assert [(i["date"], i["close"], i["completed"]) for i in result["items"]] == [("2026-12-18", 727.39, True)]
+    assert calls == [("SPY", "US", 6)]
+
+    live = _body(_call(client, token, "get_kline", {"symbol": "SPY", "market": "US", "limit": 3, "include_unfinished": True}))
+    assert [(i["date"], i["completed"]) for i in live["items"]] == [
+        ("2026-12-17", True), ("2026-12-18", True), ("2026-12-21", False),
+    ]
+
+
+def test_get_kline_today_counts_as_completed_after_close(client_and_session, monkeypatch):
+    client, _ = client_and_session
+    token = _create_pat(client)
+    _patch_kline(monkeypatch, _bars(("2026-12-18", 727.39), ("2026-12-21", 730.0)), _ny(2026, 12, 21, 16, 5))
+
+    result = _body(_call(client, token, "get_kline", {"symbol": "SPY", "market": "US"}))
+    assert [(i["date"], i["completed"]) for i in result["items"]] == [("2026-12-21", True)]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "bars", "message"),
+    [
+        ({"symbol": "SPY", "market": "US", "limit": 0}, [], "limit 必须在 1 到 250 之间"),
+        ({"symbol": "SPY", "market": "US"}, [], "未获取到 US:SPY 的日K线"),
+        ({"symbol": "SPY", "market": "US"}, _bars(("2026-12-21", 730.0)), "暂无已完成的日K线"),
+    ],
+)
+def test_get_kline_errors(client_and_session, monkeypatch, arguments, bars, message):
+    client, _ = client_and_session
+    token = _create_pat(client)
+    _patch_kline(monkeypatch, bars, _ny(2026, 12, 21, 10, 30))
+
+    result = _call(client, token, "get_kline", arguments).json()["result"]
+    assert result["isError"] is True
+    assert message in result["content"][0]["text"]

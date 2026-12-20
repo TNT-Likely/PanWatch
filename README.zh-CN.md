@@ -108,7 +108,7 @@ claude mcp add --transport http panwatch http://localhost:8000/mcp \
 npx skills add TNT-Likely/PanWatch --skill panwatch
 ```
 
-完整配置、23 个只读工具、10 个受控写工具与 4 个内置 Prompts 详见 [MCP 与 Skill 接入指南](docs/mcp.zh-CN.md)。
+完整配置、24 个只读工具、10 个受控写工具与 4 个内置 Prompts 详见 [MCP 与 Skill 接入指南](docs/mcp.zh-CN.md)。
 
 ## 快速开始
 
