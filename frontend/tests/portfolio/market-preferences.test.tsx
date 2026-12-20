@@ -73,7 +73,7 @@ it('keeps the last market enabled and saves a replacement market with a new base
   await waitFor(() => expect((screen.getByRole('switch', { name: '美股' }) as HTMLButtonElement).disabled).toBe(true))
 })
 
-it('hides currency suffixes by default, collapses scope/account/market filters into a popover, and displays archived holdings on demand', async () => {
+it('hides base currency suffixes, omits top filter controls, and shows archived holdings via tab only when present', async () => {
   const marketVersion = { revision: 'r1', catalog_version: 'c1' }
   const asMetric = (value: number) => ({ value, coverage: 'complete' })
   const total = { market_value: asMetric(0), cost: asMetric(0), cash: asMetric(200), assets: asMetric(200),
@@ -97,35 +97,24 @@ it('hides currency suffixes by default, collapses scope/account/market filters i
   const user = userEvent.setup()
   render(<MemoryRouter><MarketColorProvider><MarketCatalogProvider><MarketScopedPage><StocksPage /></MarketScopedPage></MarketCatalogProvider></MarketColorProvider></MemoryRouter>)
 
-  // Default: currency suffix hidden, filter selects collapsed inside popover
+  // Default: currency suffix hidden and no top filter controls rendered
   expect((await screen.findAllByText('200.00')).length).toBeGreaterThan(0)
   expect(screen.queryByText('200.00 USD')).toBeNull()
+  expect(screen.queryByRole('button', { name: '筛选' })).toBeNull()
   expect(screen.queryByRole('button', { name: '已启用市场' })).toBeNull()
   expect(screen.queryByRole('combobox', { name: '全部启用账户' })).toBeNull()
   expect(screen.queryByRole('combobox', { name: '按市场筛选' })).toBeNull()
   expect(screen.queryByText('示例乙')).toBeNull()
 
-  // Open filter popover, toggle currency suffix on, then dismiss via Escape and check focus restoration
-  const filterTrigger = screen.getByRole('button', { name: '筛选' })
-  await user.click(filterTrigger)
-  expect(screen.getByRole('combobox', { name: '全部启用账户' })).toBeTruthy()
-  expect(screen.getByRole('combobox', { name: '按市场筛选' })).toBeTruthy()
-  await user.click(screen.getByRole('switch', { name: /显示币种/ }))
-  expect(screen.getAllByText('200.00 USD').length).toBeGreaterThan(0)
-  await user.keyboard('{Escape}')
-  await waitFor(() => expect(document.activeElement).toBe(filterTrigger))
-
-  // Switch to disabled holdings via filter popover
-  await user.click(filterTrigger)
+  // Switch to disabled holdings via tab bar when retained positions exist
   await user.click(screen.getByRole('button', { name: '已关闭市场（1）' }))
   await screen.findByText('示例乙')
   expect(screen.getByText('2,250 HKD')).toBeTruthy()
-  expect(screen.queryByText('200.00 USD')).toBeNull()
+  expect(screen.queryByText('200.00')).toBeNull()
   expect(vi.mocked(fetchAPI).mock.calls.filter(([path]) => path === '/quotes/batch')).toHaveLength(0)
 
-  // Return to active holdings via filter popover
-  await user.click(filterTrigger)
-  await user.click(screen.getByRole('button', { name: '已启用市场' }))
+  // Return to active holdings via portfolio tab
+  await user.click(screen.getByRole('button', { name: /^持仓/ }))
   expect(screen.queryByText('示例乙')).toBeNull()
-  expect(screen.getAllByText('200.00 USD').length).toBeGreaterThan(0)
+  expect(screen.getAllByText('200.00').length).toBeGreaterThan(0)
 })

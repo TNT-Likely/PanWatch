@@ -1,7 +1,7 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, Building2, ChevronDown, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, Upload, SlidersHorizontal } from 'lucide-react'
+import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, Building2, ChevronDown, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, Upload } from 'lucide-react'
 import { fetchAPI, stocksApi, type AIService, type NotifyChannel } from '@panwatch/api'
 import { klinesApi } from '@panwatch/api/klines'
 import { useLocalStorage } from '@/lib/utils'
@@ -20,7 +20,6 @@ import { Switch } from '@panwatch/base-ui/components/ui/switch'
 import { Badge } from '@panwatch/base-ui/components/ui/badge'
 import { Skeleton } from '@panwatch/base-ui/components/ui/skeleton'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@panwatch/base-ui/components/ui/dialog'
-import { Popover, PopoverContent, PopoverTrigger } from '@panwatch/base-ui/components/ui/popover'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectGroup, SelectLabel, SelectItem } from '@panwatch/base-ui/components/ui/select'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import StockInsightModal from '@panwatch/biz-ui/components/stock-insight-modal'
@@ -103,10 +102,6 @@ export default function StocksPage() {
   const marketExample = (market: string) =>
     (market ? marketOptions.find(entry => entry.id === market)?.examples : marketOptions.flatMap(entry => entry.examples?.slice(0, 1) ?? []))?.slice(0, 3).join(' / ')
   const [positionScope, setPositionScope] = useState<PositionScope>('active')
-  const [accountFilter, setAccountFilter] = useState('ALL')
-  const [holdingMarket, setHoldingMarket] = useState('ALL')
-  const [filterOpen, setFilterOpen] = useState(false)
-  const [showCurrency, setShowCurrency] = useLocalStorage('panwatch_portfolio_show_currency', false)
   const agentName = (name: string, fallback?: string) => localizeAgentName(name, fallback, stockT)
   const [stocks, setStocks] = useState<Stock[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -1233,7 +1228,7 @@ export default function StocksPage() {
   const currencySuffix = (unit?: string, fallback?: string) => {
     const code = unit || fallback
     if (!code) return ''
-    if (showCurrency || (baseCurrency && code !== baseCurrency)) return ` ${code}`
+    if (baseCurrency && code !== baseCurrency) return ` ${code}`
     return ''
   }
   const formatMoney = (value: number, unit = baseCurrency) => {
@@ -1327,8 +1322,7 @@ export default function StocksPage() {
   const unpricedAccountIds = new Set(
     (portfolio?.accounts || []).filter(account => account.positions.some(position => position.current_price == null)).map(account => account.id),
   )
-  const shownAccounts = portfolio?.accounts.filter(account => accountFilter === 'ALL' || String(account.id) === accountFilter) ?? []
-  const total = accountFilter === 'ALL' ? portfolio?.total : shownAccounts[0]
+  const total = portfolio?.total
   const portfolioTotalsReady = total?.valuation
     ? total.valuation.assets.coverage === 'complete'
     : unpricedAccountIds.size === 0
@@ -1337,28 +1331,13 @@ export default function StocksPage() {
     if (number === null) return '—'
     return `${signed && number > 0 ? '+' : ''}${formatMoney(number)}`
   }
-  const scopedCounts = accountFilter === 'ALL' ? portfolio : shownAccounts[0]
-  const disabledCount = scopedCounts?.disabled_position_count ?? 0
-  const unavailableCount = scopedCounts?.unavailable_position_count ?? 0
-  const hasScopeOptions = Boolean(
-    marketCatalog && (disabledCount > 0 || Boolean(marketCatalog.disabled_ids?.length) || unavailableCount > 0)
-  )
-  const activeFilterCount = (positionScope !== 'active' ? 1 : 0)
-    + (accountFilter !== 'ALL' ? 1 : 0)
-    + (!archive && holdingMarket !== 'ALL' ? 1 : 0)
-  const selectedAccountName = accountFilter !== 'ALL'
-    ? accounts.find(account => String(account.id) === accountFilter)?.name
-    : undefined
-  const resetPortfolioFilters = () => {
-    setPositionScope('active')
-    setAccountFilter('ALL')
-    setHoldingMarket('ALL')
-  }
+  const disabledCount = portfolio?.disabled_position_count ?? 0
+  const unavailableCount = portfolio?.unavailable_position_count ?? 0
 
   useEffect(() => {
-    if (portfolio && accountFilter !== 'ALL' && !portfolio.accounts.some(account => String(account.id) === accountFilter)) setAccountFilter('ALL')
+    if (positionScope === 'disabled' && !disabledCount) setPositionScope('active')
     if (positionScope === 'unavailable' && !unavailableCount) setPositionScope('active')
-  }, [portfolio, accountFilter, unavailableCount, positionScope])
+  }, [disabledCount, unavailableCount, positionScope])
 
   const positionRatio = useMemo(() => {
     if (!total || !portfolioTotalsReady) return null
@@ -1441,91 +1420,10 @@ export default function StocksPage() {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="text-[18px] md:text-[22px] font-bold text-foreground tracking-tight shrink-0">{stockT('stocksPage.messages.portfolio')}</h1>
-            {baseCurrency && baseCurrency !== 'CNY' && !showCurrency && !archive && (
+            {baseCurrency && baseCurrency !== 'CNY' && !archive && (
               <span className="text-[11px] font-mono text-muted-foreground px-1.5 py-0.5 rounded bg-accent/50 shrink-0">
                 {baseCurrency}
               </span>
-            )}
-            {viewTab === 'positions' && marketCatalog && (
-              <Popover open={filterOpen} onOpenChange={setFilterOpen}>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant={activeFilterCount > 0 ? 'secondary' : 'outline'}
-                    size="sm"
-                    aria-label={stockT('marketPreferences.filters')}
-                    className="h-8 gap-1.5 px-2.5 text-[12px] shrink-0"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>{stockT('marketPreferences.filters')}</span>
-                    {activeFilterCount > 0 && (
-                      <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-mono font-semibold text-primary-foreground">
-                        {activeFilterCount}
-                      </span>
-                    )}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" collisionPadding={12} className="w-72 p-3.5 space-y-3 overscroll-contain">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[13px] font-semibold text-foreground">{stockT('marketPreferences.filters')}</span>
-                    {activeFilterCount > 0 && (
-                      <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={resetPortfolioFilters}>
-                        {stockT('marketPreferences.resetFilters')}
-                      </Button>
-                    )}
-                  </div>
-
-                  {hasScopeOptions && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-muted-foreground">{stockT('marketPreferences.scopeLabel')}</div>
-                      <div role="group" aria-label={stockT('stocksPage.messages.portfolio')} className="flex flex-wrap items-center gap-1">
-                        <Button size="sm" className="h-7 px-2.5 text-[12px]" aria-pressed={!archive} variant={!archive ? 'secondary' : 'ghost'} onClick={() => { setPositionScope('active'); setFilterOpen(false) }}>{stockT('marketPreferences.active')}</Button>
-                        {(disabledCount > 0 || Boolean(marketCatalog.disabled_ids?.length)) && (
-                          <Button size="sm" className="h-7 px-2.5 text-[12px]" aria-pressed={positionScope === 'disabled'} variant={positionScope === 'disabled' ? 'secondary' : 'ghost'} onClick={() => { setPositionScope('disabled'); setFilterOpen(false) }}>{stockT('marketPreferences.disabled', { count: disabledCount })}</Button>
-                        )}
-                        {unavailableCount > 0 && (
-                          <Button size="sm" className="h-7 px-2.5 text-[12px]" aria-pressed={positionScope === 'unavailable'} variant={positionScope === 'unavailable' ? 'secondary' : 'ghost'} onClick={() => { setPositionScope('unavailable'); setFilterOpen(false) }}>{stockT('marketPreferences.unavailablePositions', { count: unavailableCount })}</Button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {accounts.length > 1 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-muted-foreground">{stockT('marketPreferences.accountLabel')}</div>
-                      <Select value={accountFilter} onValueChange={setAccountFilter}>
-                        <SelectTrigger aria-label={stockT('marketPreferences.allAccounts')} className="h-9 w-full"><SelectValue /></SelectTrigger>
-                        <SelectContent className="z-[60]">
-                          <SelectItem value="ALL">{stockT('marketPreferences.allAccounts')}</SelectItem>
-                          {accounts.map(account => <SelectItem key={account.id} value={String(account.id)}>{account.name}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-
-                  {!archive && marketOptions.length > 1 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-muted-foreground">{stockT('marketPreferences.marketLabel')}</div>
-                      <Select value={holdingMarket} onValueChange={setHoldingMarket}>
-                        <SelectTrigger aria-label={stockT('marketPreferences.filterMarket')} className="h-9 w-full"><SelectValue /></SelectTrigger>
-                        <SelectContent className="z-[60]">
-                          <SelectItem value="ALL">{stockT('marketPreferences.allMarkets')}</SelectItem>
-                          {marketOptions.map(option => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-
-                  {!archive && (
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <Label htmlFor="portfolio-show-currency" className="text-[12px] font-normal text-foreground cursor-pointer">
-                        {stockT('marketPreferences.showCurrency')}
-                        {baseCurrency && <span className="ml-1 font-mono text-[11px] text-muted-foreground">({baseCurrency})</span>}
-                      </Label>
-                      <Switch id="portfolio-show-currency" checked={showCurrency} onCheckedChange={setShowCurrency} />
-                    </div>
-                  )}
-                </PopoverContent>
-              </Popover>
             )}
           </div>
           {/* Desktop buttons + controls */}
@@ -1619,32 +1517,6 @@ export default function StocksPage() {
           )}
         </div>}
       </div>
-
-      {viewTab === 'positions' && marketCatalog && activeFilterCount > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-1.5">
-          {positionScope !== 'active' && (
-            <Button size="sm" variant="secondary" className="h-7 gap-1 px-2.5 text-[11px]" onClick={() => setPositionScope('active')}>
-              <span>{positionScope === 'disabled' ? stockT('marketPreferences.disabled', { count: disabledCount }) : stockT('marketPreferences.unavailablePositions', { count: unavailableCount })}</span>
-              <X className="w-3 h-3 opacity-70" />
-            </Button>
-          )}
-          {selectedAccountName && (
-            <Button size="sm" variant="secondary" className="h-7 gap-1 px-2.5 text-[11px]" onClick={() => setAccountFilter('ALL')}>
-              <span>{selectedAccountName}</span>
-              <X className="w-3 h-3 opacity-70" />
-            </Button>
-          )}
-          {!archive && holdingMarket !== 'ALL' && (
-            <Button size="sm" variant="secondary" className="h-7 gap-1 px-2.5 text-[11px]" onClick={() => setHoldingMarket('ALL')}>
-              <span>{marketLabel(holdingMarket)}</span>
-              <X className="w-3 h-3 opacity-70" />
-            </Button>
-          )}
-          <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px] text-muted-foreground" onClick={resetPortfolioFilters}>
-            {stockT('marketPreferences.resetFilters')}
-          </Button>
-        </div>
-      )}
 
       {/* Portfolio Total Summary */}
       {!archive && (portfolioLoading && !portfolio ? (
@@ -1753,11 +1625,11 @@ export default function StocksPage() {
 
       {/* Tabs: Positions / Watchlist */}
       <div className="mb-4">
-        <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-accent/30">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-accent/30">
           <button
-            onClick={() => setViewTab('positions')}
+            onClick={() => { setViewTab('positions'); setPositionScope('active') }}
             className={`px-3 py-1.5 rounded-md text-[12px] transition-colors ${
-              viewTab === 'positions'
+              viewTab === 'positions' && positionScope === 'active'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground'
             }`}
@@ -1765,7 +1637,7 @@ export default function StocksPage() {
             {stockT('stocksPage.messages.portfolio')} <span className="ml-1 font-mono text-[11px] opacity-70">{positionsCount}</span>
           </button>
           <button
-            onClick={() => setViewTab('watchlist')}
+            onClick={() => { setViewTab('watchlist'); setPositionScope('active') }}
             className={`px-3 py-1.5 rounded-md text-[12px] transition-colors ${
               viewTab === 'watchlist'
                 ? 'bg-background text-foreground shadow-sm'
@@ -1774,6 +1646,30 @@ export default function StocksPage() {
           >
             {stockT('stocksPage.messages.watch')} <span className="ml-1 font-mono text-[11px] opacity-70">{watchlistCount}</span>
           </button>
+          {marketCatalog && disabledCount > 0 && (
+            <button
+              onClick={() => { setViewTab('positions'); setPositionScope('disabled') }}
+              className={`px-3 py-1.5 rounded-md text-[12px] transition-colors ${
+                viewTab === 'positions' && positionScope === 'disabled'
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {stockT('marketPreferences.disabled', { count: disabledCount })}
+            </button>
+          )}
+          {marketCatalog && unavailableCount > 0 && (
+            <button
+              onClick={() => { setViewTab('positions'); setPositionScope('unavailable') }}
+              className={`px-3 py-1.5 rounded-md text-[12px] transition-colors ${
+                viewTab === 'positions' && positionScope === 'unavailable'
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {stockT('marketPreferences.unavailablePositions', { count: unavailableCount })}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1879,7 +1775,7 @@ export default function StocksPage() {
 
       {/* Accounts & Positions */}
       {viewTab === 'positions' && (positionScope !== 'active' ? (
-        <RetainedPositions scope={positionScope} accountId={accountFilter === 'ALL' ? undefined : Number(accountFilter)} />
+        <RetainedPositions scope={positionScope} />
       ) : (
         portfolio && portfolio.accounts.length === 0 ? (
           <div className="card flex flex-col items-center justify-center py-20">
@@ -1891,9 +1787,7 @@ export default function StocksPage() {
           </div>
         ) : (
           <div className="space-y-4">
-            {shownAccounts.map(account => {
-              const visiblePositions = account.positions.filter(position => holdingMarket === 'ALL' || position.market === holdingMarket)
-              return (
+            {(portfolio?.accounts || []).map(account => (
               <div key={account.id} className="card overflow-hidden">
               {/* Account Header */}
               <div
@@ -1953,7 +1847,7 @@ export default function StocksPage() {
               {/* Positions */}
               {expandedAccounts.has(account.id) && (
                 <div className="border-t border-border/30">
-                  {visiblePositions.length === 0 ? (
+                  {account.positions.length === 0 ? (
                     <p className="text-[13px] text-muted-foreground text-center py-8">{stockT('stocksPage.messages.noPositions')}</p>
                   ) : (
                     <>
@@ -1976,7 +1870,7 @@ export default function StocksPage() {
                             </tr>
                           </thead>
                           <tbody>
-                            {visiblePositions.map((pos, i) => {
+                            {account.positions.map((pos, i) => {
                               const stock = stocks.find(s => s.id === pos.stock_id)
                               const badge = marketBadge(pos.market)
                               const isForeign = pos.market === 'HK' || pos.market === 'US'
@@ -2150,7 +2044,7 @@ export default function StocksPage() {
 
                       {/* Mobile Cards */}
                       <div className="md:hidden divide-y divide-border/30">
-                        {visiblePositions.map(pos => {
+                        {account.positions.map(pos => {
                           const stock = stocks.find(s => s.id === pos.stock_id)
                           const badge = marketBadge(pos.market)
                           const changeColor = marketSignTextClass(pos.change_pct)
@@ -2313,7 +2207,7 @@ export default function StocksPage() {
                 </div>
               )}
             </div>
-          )})}
+          ))}
         </div>
         )
       ))}
