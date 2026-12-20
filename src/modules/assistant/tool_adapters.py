@@ -157,19 +157,36 @@ async def fetch_realtime_context(symbol: str, market: str, *, quotes=None) -> st
 async def fetch_technical_context(symbol: str, market: str) -> str:
     """Return a compact technical summary; failures degrade to an empty context."""
     try:
-        from src.modules.market.data_collector import DataCollector
+        from src.platform.marketdata.collectors.kline_collector import KlineCollector
+        from src.platform.marketdata.models import MarketCode
 
-        summary = await asyncio.to_thread(DataCollector().get_kline_summary, symbol, market)
-        if not summary or summary.get("error"):
+        code = MarketCode(market) if market in ("CN", "HK", "US") else MarketCode.CN
+        data = await asyncio.to_thread(KlineCollector(code).get_kline_summary, symbol)
+        if not data or data.get("error"):
             return ""
-        data = summary.get("summary", {})
-        return (
-            f"技术面：趋势 {data.get('trend', '--')}，MACD {data.get('macd_status', '--')}，"
-            f"RSI {data.get('rsi_14', '--')}，支撑位 {data.get('support_level', '--')}，"
-            f"压力位 {data.get('resistance_level', '--')}"
-        )
+
+        def fmt(value) -> str:
+            if value is None or value == "":
+                return "--"
+            return f"{value:.2f}" if isinstance(value, float) else str(value)
+
+        rsi = fmt(data.get("rsi6"))
+        if data.get("rsi_status"):
+            rsi += f"（{data['rsi_status']}）"
+        lines = [
+            f"技术面（日K，截至 {fmt(data.get('asof'))}，收盘 {fmt(data.get('last_close'))}）：",
+            f"趋势 {fmt(data.get('trend'))}，MACD {fmt(data.get('macd_status'))}，RSI6 {rsi}，"
+            f"KDJ {fmt(data.get('kdj_status'))}，布林 {fmt(data.get('boll_status'))}",
+            f"均线 MA5 {fmt(data.get('ma5'))} / MA10 {fmt(data.get('ma10'))} / "
+            f"MA20 {fmt(data.get('ma20'))} / MA60 {fmt(data.get('ma60'))}",
+            f"支撑位 {fmt(data.get('support'))}，压力位 {fmt(data.get('resistance'))}，"
+            f"ATR {fmt(data.get('atr'))}（{fmt(data.get('atr_pct'))}%）",
+            f"5日涨跌 {fmt(data.get('change_5d'))}%，20日涨跌 {fmt(data.get('change_20d'))}%，"
+            f"量比 {fmt(data.get('volume_ratio'))}，K线形态 {fmt(data.get('kline_pattern'))}",
+        ]
+        return "\n".join(lines)
     except Exception as exc:  # noqa: BLE001 - a missing indicator must not fail chat
-        logger.debug("获取技术面失败: %s", exc)
+        logger.warning("获取技术面失败 %s:%s: %s", market, symbol, exc)
         return ""
 
 
