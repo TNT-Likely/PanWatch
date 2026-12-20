@@ -1,6 +1,6 @@
 """MCP Server + PAT 鉴权测试。
 
-全用内存库与 TestClient,不触网:tools/call 只测纯 DB 工具(get_watchlist),
+使用内存库、TestClient 和本地行情夹具，覆盖 tools/call 的 DB 工具和技术面工具，
 覆盖协议握手/发现/调用/鉴权拒绝(缺失/无效/吊销)/JWT 不能进 MCP。
 """
 
@@ -13,6 +13,9 @@ from sqlalchemy.pool import StaticPool
 
 from src.modules.administration.api import mcp as mcp_api
 from src.modules.administration.api import pats as pats_api
+from src.platform.marketdata.collectors.kline_collector import KlineCollector
+from src.platform.marketdata.models import MarketCode
+from src.platform.markets.scope import read_scope, store_preferences
 from src.platform.persistence.database import Base, get_db
 
 
@@ -186,6 +189,71 @@ def test_tools_call_and_audit_log(client_and_session):
         assert logs[0].status == "ok"
     finally:
         db.close()
+
+
+def _call_technical_analysis(client, arguments):
+    token = _create_pat(client)
+    response = client.post(
+        "/mcp",
+        json=_rpc("tools/call", {"name": "get_technical_analysis", "arguments": arguments}),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+    return response.json()["result"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "market"),
+    [
+        ({"symbol": "600519"}, MarketCode.CN),
+        ({"market": " us ", "symbol": "NVDA"}, MarketCode.US),
+    ],
+)
+def test_technical_analysis_uses_normalized_market(client_and_session, monkeypatch, arguments, market):
+    calls = []
+
+    def summary(collector, symbol):
+        calls.append((collector.market, symbol))
+        return {"trend": "多头排列", "rsi6": 40.5}
+
+    monkeypatch.setattr(KlineCollector, "get_kline_summary", summary)
+    client, _ = client_and_session
+    result = _call_technical_analysis(client, arguments)
+
+    assert calls == [(market, arguments["symbol"])]
+    assert result["isError"] is False
+    assert "RSI6 40.50" in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    ("market", "symbol", "error"),
+    [
+        ("XX", "600519", "市场 XX 不可用"),
+        ("US", "NVDA", "市场 US 已关闭"),
+        (None, "600519", "市场代码必须是字符串"),
+    ],
+)
+def test_technical_analysis_rejects_unavailable_market(client_and_session, monkeypatch, market, symbol, error):
+    def unexpected_summary(collector, symbol):
+        pytest.fail(f"Unavailable market reached the collector: {collector.market.value}:{symbol}")
+
+    monkeypatch.setattr(KlineCollector, "get_kline_summary", unexpected_summary)
+    client, TestSession = client_and_session
+    with TestSession() as session:
+        scope = read_scope(session)
+        store_preferences(
+            session,
+            revision=scope.revision,
+            catalog_version=scope.catalog_version,
+            enabled_ids=["CN", "HK"],
+            base_currency=scope.base_currency,
+        )
+        session.commit()
+
+    result = _call_technical_analysis(client, {"market": market, "symbol": symbol})
+
+    assert result["isError"] is True
+    assert error in result["content"][0]["text"]
 
 
 def test_tools_call_unknown_tool(client_and_session):
