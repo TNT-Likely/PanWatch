@@ -115,6 +115,7 @@ describe('dashboard progressive loading', () => {
     // Each result must become visible without waiting for the whole group.
     await act(async () => { diag.resolve(diagnostics); ps.resolve(summary); bn.resolve(benchmark); ov.resolve(overview) })
     expect(screen.getByText('+¥321')).toBeTruthy()
+    expect(screen.queryByText(/CNY/)).toBeNull()
     expect(screen.getAllByText(/\+1.25%/).length).toBeGreaterThan(0)
     expect(screen.getAllByText('机会标的').length).toBeGreaterThan(0)
     expect(dashboardApi.curate).not.toHaveBeenCalled()

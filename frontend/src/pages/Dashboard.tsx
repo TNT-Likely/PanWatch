@@ -54,12 +54,22 @@ function pctChipCls(v?: number | null): string {
   if (v < 0) return 'bg-market-down/10 text-market-down'
   return 'bg-accent text-muted-foreground'
 }
-/** 金额展示:+¥2,175 风格(千分位 + 正负号),脱敏场景外的常规展示用。 */
+const CURRENCY_SYMBOL: Record<string, string> = {
+  CNY: '¥',
+  HKD: 'HK$',
+  USD: '$',
+}
+
+/** 金额展示:+¥2,175 风格(千分位 + 正负号),默认不附加冗长币种代码。 */
 function fmtMoney(v?: number | null, currency?: string): string {
   if (v == null || !isFinite(v)) return '--'
   const sign = v > 0 ? '+' : v < 0 ? '-' : ''
-  if (!currency) return `${sign}¥${formatNumber(Math.abs(v), { maximumFractionDigits: 0 })}`
-  return `${sign}${formatNumber(Math.abs(v), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
+  const formatted = formatNumber(Math.abs(v), { maximumFractionDigits: 0 })
+  if (!currency) return `${sign}¥${formatted}`
+  const symbol = CURRENCY_SYMBOL[currency]
+  return symbol
+    ? `${sign}${symbol}${formatted}`
+    : `${sign}${formatNumber(Math.abs(v), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
 }
 /** 去掉常见 markdown 标记,供简报摘要行取纯文本用。 */
 function stripMarkdown(s: string): string {
