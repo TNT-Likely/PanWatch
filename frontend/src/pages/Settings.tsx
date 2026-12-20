@@ -608,7 +608,9 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
         const thinking = res.has_reasoning_content
           ? configT('configuration:settingsPage.messages.modelTestedThinkingDetected', { tokens: res.reasoning_tokens || 0 })
           : res.thinking_mode === 'off'
-            ? configT('configuration:settingsPage.messages.modelTestedThinkingOff')
+            ? configT(res.thinking_effective === true
+              ? 'configuration:settingsPage.messages.modelTestedThinkingOff'
+              : 'configuration:settingsPage.messages.modelTestedThinkingNotConfirmed')
             : ''
         toast(configT('configuration:settingsPage.messages.modelTestedDetail', { latency: res.latency_ms, thinking }), res.thinking_effective === false ? 'info' : 'success')
       } else {

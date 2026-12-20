@@ -9,7 +9,8 @@ from openai import AsyncOpenAI, BadRequestError
 
 from pan_investment_research import ModelReply
 
-from src.platform.ai.ai_failover import _mark_fail, _mark_ok, classify_ai_error, ERR_FATAL
+from src.platform.ai.ai_failover import ERR_FATAL, ERR_SWITCH, _mark_fail, _mark_ok, classify_ai_error
+from src.platform.ai.errors import classify_ai_service_error
 from src.platform.ai.reasoning import (
     apply_thinking_kwargs,
     candidate_protocols,
@@ -27,6 +28,15 @@ STREAM_IDLE_TIMEOUT_S = 45.0
 
 class ResearchProviderError(RuntimeError):
     """All available candidates failed or returned an unusable protocol response."""
+
+
+def _bad_request_code(error):
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        nested = body.get("error")
+        body = nested if isinstance(nested, dict) else body
+        return str(getattr(error, "code", None) or body.get("code") or "")
+    return str(getattr(error, "code", None) or "")
 
 
 def _responses_input(messages):
@@ -151,7 +161,7 @@ class ResearchModelGateway:
         if "stream_options" in message and "stream_options" in kwargs:
             kwargs.pop("stream_options")
             return True
-        if "stream" in message and kwargs.get("stream"):
+        if re.search(r"\bstream(?:ing)?\b", message) and kwargs.get("stream"):
             kwargs.pop("stream", None)
             kwargs.pop("stream_options", None)
             return True
@@ -266,7 +276,12 @@ class ResearchModelGateway:
                     else:
                         reply, info = self._responses_reply(raw_reply, label) if use_responses else self._reply(raw_reply, label)
                 except Exception as exc:
-                    limit = parse_context_limit(exc) if isinstance(exc, BadRequestError) else None
+                    bad_request = isinstance(exc, BadRequestError)
+                    provider_code = _bad_request_code(exc) if bad_request else ""
+                    if bad_request and (provider_code in {"1300", "1301"} or
+                                        classify_ai_service_error(exc).code == "ai_content_rejected"):
+                        raise
+                    limit = parse_context_limit(exc) if bad_request else None
                     if limit:
                         self.context_limits[identity] = limit
                         available = limit.available_output(limit.input_tokens) if limit.input_tokens is not None else 0
@@ -282,31 +297,46 @@ class ResearchModelGateway:
                             context_retried = True
                             continue
                         break
-                    if isinstance(exc, BadRequestError) and negotiation < 6:
+                    if bad_request and negotiation < 6:
                         if self._adjust_options(kwargs, exc):
                             continue
                         active_proto = protocols[proto_idx]
-                        if active_proto == "openai_reasoning" and kwargs.get("reasoning_effort") == "none" and is_thinking_param_error(exc):
+                        thinking_rejected = active_proto is not None and is_thinking_param_error(exc)
+                        if thinking_rejected and active_proto == "openai_reasoning" and kwargs.get("reasoning_effort") == "none":
+                            remember_protocol(identity[0], client.model, eff_mode, active_proto, rejected=True)
                             kwargs["reasoning_effort"] = "low"
                             continue
-                        if active_proto is not None and is_thinking_param_error(exc):
+                        if thinking_rejected:
                             remember_protocol(identity[0], client.model, eff_mode, active_proto, rejected=True)
                             proto_idx += 1
                             next_proto = protocols[proto_idx] if proto_idx < len(protocols) else None
                             kwargs = apply_thinking_kwargs(kwargs, next_proto, eff_mode, for_responses=use_responses)
                             continue
-                    if classify_ai_error(exc) == ERR_FATAL:
+                    kind = classify_ai_error(exc)
+                    # Zhipu uses 1210 for invalid API parameters without naming a field.
+                    # Fall back to the next model and leave the request and shared cooldown intact.
+                    if kind == ERR_FATAL and provider_code != "1210":
                         raise
-                    _mark_fail(label)
+                    if kind == ERR_SWITCH:
+                        _mark_fail(label)
                     last_error = exc
-                    self.failover_events.append({"role": role, "from": label, "reason": type(exc).__name__})
+                    reason = "HTTP 400 · API parameter error (1210)" if provider_code == "1210" else type(exc).__name__
+                    self.failover_events.append({"role": role, "from": label, "reason": reason})
                     logger.warning("Research candidate failed: role=%s candidate=%s error=%s; trying next candidate",
-                                   role, label, type(exc).__name__)
+                                   role, label, reason)
                     break
                 active_proto = protocols[proto_idx] if proto_idx < len(protocols) else None
-                if eff_mode != "default" and active_proto is not None:
-                    ignored = eff_mode == "off" and info.get("has_reasoning_content", False)
-                    remember_protocol(identity[0], client.model, eff_mode, active_proto, rejected=ignored)
+                request_mode = eff_mode
+                if active_proto is None or (use_responses and active_proto != "openai_reasoning"):
+                    request_mode = "default"
+                elif eff_mode == "off" and (use_responses or kwargs.get("reasoning_effort") == "low"):
+                    request_mode = "low"
+                if eff_mode == "off" and (request_mode != "off" or info.get("has_reasoning_content")):
+                    logger.warning("Research thinking off not confirmed: role=%s candidate=%s request_mode=%s",
+                                   role, label, request_mode)
+                if active_proto is not None and request_mode != "default":
+                    ignored = request_mode == "off" and info.get("has_reasoning_content", False)
+                    remember_protocol(identity[0], client.model, request_mode, active_proto, rejected=ignored)
                 self.reasoning_tokens += int(info.get("reasoning_tokens") or 0)
                 self._last_label_by_role[role] = label
                 _mark_ok(label)

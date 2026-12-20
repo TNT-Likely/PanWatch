@@ -273,10 +273,12 @@ async def test_model(model_id: int, db: Session = Depends(get_db)):
         eff_thinking_mode = getattr(client, "thinking_mode", model.thinking_mode or "default")
         eff_thinking_protocol = getattr(client, "thinking_protocol", model.thinking_protocol or "auto")
         last_protocol = getattr(client, "last_thinking_protocol", None)
+        last_request_mode = getattr(client, "last_requested_thinking_mode", None)
         # 若用户显式要求关闭思考且自动协商的首选协议被服务端 200 静默忽略，顺手探测下一协议
         if (
             eff_thinking_mode == "off"
             and eff_thinking_protocol == "auto"
+            and last_request_mode == "off"
             and info.get("has_reasoning_content")
             and last_protocol is not None
         ):
@@ -288,6 +290,7 @@ async def test_model(model_id: int, db: Session = Depends(get_db)):
             )
             info = getattr(client, "last_reasoning_info", None) or {}
             last_protocol = getattr(client, "last_thinking_protocol", None)
+            last_request_mode = getattr(client, "last_requested_thinking_mode", None)
         latency_ms = int((time.monotonic() - t0) * 1000)
         if not reply.strip():
             raise ValueError("Empty model test response")
@@ -300,7 +303,10 @@ async def test_model(model_id: int, db: Session = Depends(get_db)):
             "effective_protocol": last_protocol,
             "reasoning_tokens": int(info.get("reasoning_tokens") or 0),
             "has_reasoning_content": bool(info.get("has_reasoning_content")),
-            "thinking_effective": (not bool(info.get("has_reasoning_content"))) if eff_thinking_mode == "off" else True,
+            "thinking_effective": (
+                last_request_mode == "off" and not info.get("has_reasoning_content")
+                if eff_thinking_mode == "off" else True
+            ),
         }
     except Exception as exc:
         record_check(db, "model", model.id, identity, False)

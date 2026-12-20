@@ -234,12 +234,34 @@ def build_report(agent_name, research, *, securities=(), evidence=(), scope=(), 
     def group_label(a):
         group = a["id"].split("/")[0]
         return tr("跨股组合", "Portfolio") if group == "portfolio" else tr("研究组 ", "Research group ") + str(int(group) + 1)
+    def issue_questions(artifact):
+        return [question[:300] for issue in artifact["report"].get("issues", [])
+                if (question := str(issue.get("question") or "").strip())][:6]
+    def process_content(artifact):
+        summary = artifact["report"]["summary"]
+        if questions := issue_questions(artifact):
+            heading = tr("提出的问题", "Issues raised")
+            return summary + f"\n\n**{heading}**\n\n" + "\n".join(f"- {text(question)}" for question in questions)
+        return summary
     active_ids = {v["id"] for v in latest.values()}
     process = [{"id": a["id"], "role": a["role"], "group": a["id"].split("/")[0], "epoch": a["epoch"],
                 "verdict": a["report"].get("verdict", "ready"), "kind": a.get("kind", "model"), "active": a["id"] in active_ids,
                 "feedback_roles": list(dict.fromkeys(i.get("respondent") or i["domain"] for i in a["report"].get("issues", []))),
-                "title": f"{roles[a['role']]} · {group_label(a)} · {tr('轮次', 'Round')} {a['epoch'] + 1}", "content": a["report"]["summary"]}
+                "title": f"{roles[a['role']]} · {group_label(a)} · {tr('轮次', 'Round')} {a['epoch'] + 1}",
+                "content": process_content(a)}
                for a in sorted(artifacts, key=lambda a: (a["epoch"], list(roles).index(a["role"]), a["id"]))]
+    gates = []
+    if not fast:
+        for artifact in sorted(latest.values(), key=lambda a: a["id"]):
+            role, report = artifact["role"], artifact["report"]
+            if role not in {"manager", "risk"}:
+                continue
+            verdict = report.get("verdict", "ready")
+            gates.append({
+                "id": artifact["id"], "label": f"{roles[role]} · {group_label(artifact)}", "verdict": verdict,
+                "issues": issue_questions(artifact),
+                "summary": report["summary"][:600] if verdict not in {"ready", "pass"} else "",
+            })
     evidence_rows = []
     snapshots = {}
     for e in sources.values():
@@ -279,5 +301,6 @@ def build_report(agent_name, research, *, securities=(), evidence=(), scope=(), 
     return {"version": 3, "body": "\n\n".join(lines), "action_summary": action_summary, "actions": actions,
             "content": "\n\n".join([lines[0], action_summary, *lines[1:]]), "process": process, "evidence": evidence_rows,
             "runtime": {"completion": completion, "graph": research.get("graph", "research"), "as_of": stamp(as_of),
-                        "stock_count": len(keys), "elapsed_seconds": elapsed_seconds, "group_failures": failures},
+                        "stock_count": len(keys), "elapsed_seconds": elapsed_seconds, "group_failures": failures,
+                        "reason": str(research.get("reason") or "")[:1000], "gates": gates},
             "models": sorted({a["model"] for a in artifacts if a.get("model")}), "usage": research.get("usage", {})}

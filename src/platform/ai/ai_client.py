@@ -59,6 +59,7 @@ class AIClient:
         self.last_usage = None
         self.last_reasoning_info = {"reasoning_tokens": 0, "reasoning_chars": 0, "has_reasoning_content": False}
         self.last_thinking_protocol: str | None = None
+        self.last_requested_thinking_mode: str | None = None
 
     async def _create_completion(self, create_kwargs: dict, *, thinking_override: str | None = None):
         mode = resolve_thinking_mode(self.thinking_mode, thinking_override)
@@ -66,23 +67,26 @@ class AIClient:
         for proto in protocols:
             req = apply_thinking_kwargs(create_kwargs, proto, mode)
             try:
-                return await self.client.chat.completions.create(**req), proto, mode
+                return await self.client.chat.completions.create(**req), proto, mode if proto else "default"
             except BadRequestError as exc:
                 if proto == "openai_reasoning" and req.get("reasoning_effort") == "none" and is_thinking_param_error(exc):
                     try:
                         req_low = {**req, "reasoning_effort": "low"}
-                        return await self.client.chat.completions.create(**req_low), proto, mode
+                        response = await self.client.chat.completions.create(**req_low)
+                        remember_protocol(self.base_url, self.model, mode, proto, rejected=True)
+                        return response, proto, "low"
                     except BadRequestError as exc2:
                         exc = exc2
                 if proto is not None and is_thinking_param_error(exc):
                     remember_protocol(self.base_url, self.model, mode, proto, rejected=True)
                     continue
                 raise
-        return await self.client.chat.completions.create(**create_kwargs), None, mode
+        return await self.client.chat.completions.create(**create_kwargs), None, "default"
 
     def _record_thinking_result(self, proto: str | None, mode: str, info: dict) -> None:
         self.last_reasoning_info = info
         self.last_thinking_protocol = proto
+        self.last_requested_thinking_mode = mode
         if mode != "default" and proto is not None:
             ignored = mode == "off" and info.get("has_reasoning_content", False)
             remember_protocol(self.base_url, self.model, mode, proto, rejected=ignored)

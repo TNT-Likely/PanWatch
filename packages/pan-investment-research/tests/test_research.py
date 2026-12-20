@@ -162,6 +162,7 @@ def test_targeted_counterevidence_replaces_stale_claims():
     last = [p for role, p in model.payloads if role == "manager"][-1]
     assert "0/0/events" not in last["reports"]
     assert "0/1/events" in last["reports"]
+    assert [issue["question"] for issue in last["issues"]] == ["Is this catalyst already stale?"]
     assert result.usage["feedback"] == 1
     patches = [p for role, p in model.payloads if role == "events"]
     assert all(e["domain"] == "events" for e in patches[-1]["input"]["evidence"])
