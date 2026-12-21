@@ -5,7 +5,10 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path, PurePosixPath
 
+from fastapi import HTTPException
+from fastapi.responses import FileResponse
 import uvicorn
 
 from src.platform.persistence.database import init_db, SessionLocal
@@ -1647,20 +1650,64 @@ from src.bootstrap.application import app, application_lifespan  # noqa: E402
 
 app.router.lifespan_context = lifespan
 
+def resolve_static_file(static_root: str | os.PathLike[str], request_path: str) -> Path | None:
+    """Resolve a client-supplied path strictly within ``static_root``.
+
+    Returns the resolved file path when ``request_path`` maps to a regular file
+    inside ``static_root``, ``None`` for valid SPA client routes, and raises
+    HTTP 404 for traversal, absolute, or otherwise invalid paths.
+    """
+    if not request_path:
+        return None
+    if "\x00" in request_path or "\\" in request_path or request_path.startswith("/"):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    if Path(request_path).is_absolute():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    parts = PurePosixPath(request_path).parts
+    if any(part == ".." for part in parts):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    base = Path(static_root).resolve()
+    try:
+        target = (base / request_path).resolve()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Not Found") from exc
+
+    if not target.is_relative_to(base):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    try:
+        if target.is_file():
+            return target
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Not Found") from exc
+
+    return None
+
+
+def register_spa_routes(target_app, static_root: str | os.PathLike[str]) -> None:
+    """Register the SPA static file and fallback route on ``target_app``."""
+    base = Path(static_root).resolve()
+    index_file = base / "index.html"
+
+    # SPA 路由：优先返回静态目录内的安全文件，其余合法前端路由回落到 index.html
+    @target_app.get("/{path:path}")
+    async def serve_spa(path: str):
+        resolved = resolve_static_file(base, path)
+        if resolved is not None:
+            return FileResponse(resolved)
+        resolved_index = index_file.resolve()
+        if not resolved_index.is_relative_to(base) or not resolved_index.is_file():
+            raise HTTPException(status_code=404, detail="Not Found")
+        return FileResponse(resolved_index)
+
+
 # 生产环境静态文件服务
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 if os.path.exists(static_dir):
-    from fastapi.staticfiles import StaticFiles
-    from fastapi.responses import FileResponse
-
-    # SPA 路由：所有非 API 请求返回 index.html
-    @app.get("/{path:path}")
-    async def serve_spa(path: str):
-        file_path = os.path.join(static_dir, path)
-        if os.path.isfile(file_path):
-            return FileResponse(file_path)
-        return FileResponse(os.path.join(static_dir, "index.html"))
-
+    register_spa_routes(app, static_dir)
     logger.info(f"静态文件服务已启用: {static_dir}")
 
 
