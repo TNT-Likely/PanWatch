@@ -36,8 +36,8 @@ export interface SetupUpdate {
   tour_step?: SetupStep | 'done'
   deferred?: boolean
   stock_id?: number
-  skip?: 'alert' | 'notify'
-  unskip?: 'alert' | 'notify'
+  skip?: 'ai' | 'analysis' | 'alert' | 'notify'
+  unskip?: 'ai' | 'analysis' | 'alert' | 'notify'
 }
 export const onboardingApi = {
   status: () => fetchAPI<SetupStatus>('/onboarding'),

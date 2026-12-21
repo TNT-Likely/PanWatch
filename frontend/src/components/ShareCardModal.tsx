@@ -1,6 +1,6 @@
 import { type DeepAnalysisResult } from '@panwatch/api'
 import { suggestionPresentation } from '@panwatch/biz-ui/components/suggestion-action'
-import ShareCardDialog from './ShareCardDialog'
+import ShareCardDialog, { redactShareText, useSharePrivacy } from './ShareCardDialog'
 import { useTranslation } from 'react-i18next'
 import { useMarketColors } from '@/hooks/use-market-colors'
 import type { MarketColorPalette, MarketTone } from '@/lib/market-colors'
@@ -91,13 +91,13 @@ function cleanConclusion(text: string): string {
   return s
 }
 
-export default function ShareCardModal({ open, onClose, result, symbol, date }: ShareCardModalProps) {
+function AnalysisCardBody({ result, symbol, date }: Omit<ShareCardModalProps, 'open' | 'onClose'>) {
   const { t } = useTranslation('configuration')
   const { palette } = useMarketColors()
+  const { privacyMode, hideTickers } = useSharePrivacy()
   const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const tr = (key: string, options?: Record<string, unknown>) => shareT(`p5.share.analysis.${key}`, options)
   const sug = result.raw_data?.suggestion
-  // 评级来源:优先后端五档原值，否则用 action，再叠加中文 action_label 兜底。
   const ratingRaw = mapRatingRaw(sug?.rating_raw)
   const view = suggestionPresentation({ ...sug, rating_raw: ratingRaw || sug?.rating_raw })
   const normalized = view.action
@@ -110,130 +110,59 @@ export default function ShareCardModal({ open, onClose, result, symbol, date }: 
       ? shareT(`p5.share.actions.${normalized}`)
       : shareT('p5.share.actions.watch')
 
-  const stockName = parseStockName(result.title || '', symbol)
+  const stockName = hideTickers ? shareT('p5.share.maskedSymbol') : parseStockName(result.title || '', symbol)
   const confidence = sug?.confidence
   const usage = result.raw_data?.token_usage
-  const usageLabel = usage?.recorded_calls
+  const usageLabel = !privacyMode && usage?.recorded_calls
     ? shareT('bizUi:deepAnalysis.usage.total', { value: usage.total_tokens.toLocaleString() })
       + (usage.complete ? '' : ` · ${shareT('bizUi:deepAnalysis.usage.partial', { recorded: usage.recorded_calls, total: usage.completed_calls })}`)
     : ''
-  const conclusion = cleanConclusion(sug?.signal || sug?.reason || '')
+  const rawConclusion = cleanConclusion(sug?.signal || sug?.reason || '')
+  const conclusion = privacyMode ? redactShareText(rawConclusion) : rawConclusion
   const confPct = Math.max(0, Math.min(100, (confidence ?? 0) * 10))
 
   return (
-    <ShareCardDialog open={open} onClose={onClose} filename={tr('filename', { name: stockName, date })}>
-      {/* Header:股票名+代码 / 日期 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'baseline',
-          justifyContent: 'space-between',
-          gap: 12,
-        }}
-      >
-        <div style={{ fontSize: 24, fontWeight: 800, lineHeight: 1.2, color: '#0f172a' }}>
-          {stockName}
-        </div>
+    <>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+        <div style={{ fontSize: 24, fontWeight: 800, lineHeight: 1.2, color: '#0f172a' }}>{stockName}</div>
         <div style={{ fontSize: 14, color: '#94a3b8', fontWeight: 500, flexShrink: 0 }}>{date}</div>
       </div>
 
-      {/* Hero:大评级 + 置信度条 + 成本 */}
-      <div
-        style={{
-          marginTop: 20,
-          borderRadius: 18,
-          padding: '22px 24px',
-          background: `linear-gradient(135deg, ${visual.gradFrom} 0%, ${visual.gradTo} 100%)`,
-          color: '#ffffff',
-          boxShadow: `0 10px 30px -8px ${visual.color}66`,
-        }}
-      >
+      <div style={{ marginTop: 20, borderRadius: 18, padding: '22px 24px', background: `linear-gradient(135deg, ${visual.gradFrom} 0%, ${visual.gradTo} 100%)`, color: '#ffffff', boxShadow: `0 10px 30px -8px ${visual.color}66` }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <div
-            style={{
-              fontSize: 13,
-              fontWeight: 600,
-              letterSpacing: 1,
-              opacity: 0.92,
-              flexShrink: 0,
-            }}
-          >
-            {tr('conclusion')}
-          </div>
-          <div
-            style={{
-              fontSize: 42,
-              fontWeight: 900,
-              lineHeight: 1,
-              letterSpacing: 2,
-              marginLeft: 'auto',
-            }}
-          >
-            {visualLabel}
-          </div>
+          <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: 1, opacity: 0.92, flexShrink: 0 }}>{tr('conclusion')}</div>
+          <div style={{ fontSize: 42, fontWeight: 900, lineHeight: 1, letterSpacing: 2, marginLeft: 'auto' }}>{visualLabel}</div>
         </div>
-
-        {/* 置信度条 */}
         <div style={{ marginTop: 18 }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              fontSize: 12.5,
-              opacity: 0.92,
-              marginBottom: 6,
-            }}
-          >
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, opacity: 0.92, marginBottom: 6 }}>
             <span>{tr('confidence')}</span>
-            <span style={{ fontWeight: 700 }}>
-              {confidence != null ? confidence.toFixed(1) : '-'} / 10
-            </span>
+            <span style={{ fontWeight: 700 }}>{confidence != null ? confidence.toFixed(1) : '-'} / 10</span>
           </div>
-          <div
-            style={{
-              height: 8,
-              borderRadius: 999,
-              background: 'rgba(255,255,255,0.3)',
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                height: '100%',
-                width: `${confPct}%`,
-                borderRadius: 999,
-                background: '#ffffff',
-              }}
-            />
+          <div style={{ height: 8, borderRadius: 999, background: 'rgba(255,255,255,0.3)', overflow: 'hidden' }}>
+            <div style={{ height: '100%', width: `${confPct}%`, borderRadius: 999, background: '#ffffff' }} />
           </div>
-          <div style={{ marginTop: 10, fontSize: 12, opacity: 0.85 }}>
-            {usageLabel}
-          </div>
+          {usageLabel && <div style={{ marginTop: 10, fontSize: 12, opacity: 0.85 }}>{usageLabel}</div>}
         </div>
       </div>
 
-      {/* 结论段落:最多约 5 行 */}
       {conclusion && (
-        <div
-          style={{
-            marginTop: 22,
-            fontSize: 15.5,
-            lineHeight: 1.7,
-            color: '#334155',
-            display: '-webkit-box',
-            WebkitLineClamp: 5,
-            WebkitBoxOrient: 'vertical',
-            overflow: 'hidden',
-          }}
-        >
+        <div style={{ marginTop: 22, fontSize: 15.5, lineHeight: 1.7, color: '#334155', display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
           {conclusion}
         </div>
       )}
 
-      {/* TA 卡专属副标(9-Agent),置于外壳分割线/页脚之上 */}
-      <div style={{ marginTop: 22, fontSize: 12, color: '#94a3b8', lineHeight: 1.6 }}>
-        {tr('team')}
-      </div>
+      <div style={{ marginTop: 22, fontSize: 12, color: '#94a3b8', lineHeight: 1.6 }}>{tr('team')}</div>
+    </>
+  )
+}
+
+export default function ShareCardModal({ open, onClose, result, symbol, date }: ShareCardModalProps) {
+  const { t } = useTranslation('configuration')
+  const shareT = t as unknown as (key: string, options?: Record<string, unknown>) => string
+  const stockName = parseStockName(result.title || '', symbol)
+  return (
+    <ShareCardDialog open={open} onClose={onClose} filename={shareT('p5.share.analysis.filename', { name: stockName, date })} showHideTickersToggle>
+      <AnalysisCardBody result={result} symbol={symbol} date={date} />
     </ShareCardDialog>
   )
 }

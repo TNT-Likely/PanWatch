@@ -2476,6 +2476,105 @@ def _m151_fractional_position_quantity(conn: Connection) -> None:
     logger.info("positions.quantity 已迁移为浮点列（保留 %s 行）", source_count)
 
 
+def _m152_ai_model_runtime_options(conn: Connection) -> None:
+    """Add explicit proxy, thinking, capability, and failover options for AI services/models."""
+    _add_column_if_missing(
+        conn, "ai_services", "proxy_mode",
+        "ALTER TABLE ai_services ADD COLUMN proxy_mode TEXT NOT NULL DEFAULT 'inherit'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "model_type",
+        "ALTER TABLE ai_models ADD COLUMN model_type TEXT NOT NULL DEFAULT 'chat'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "thinking_mode",
+        "ALTER TABLE ai_models ADD COLUMN thinking_mode TEXT NOT NULL DEFAULT 'default'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "thinking_protocol",
+        "ALTER TABLE ai_models ADD COLUMN thinking_protocol TEXT NOT NULL DEFAULT 'auto'",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "allow_failover",
+        "ALTER TABLE ai_models ADD COLUMN allow_failover INTEGER NOT NULL DEFAULT 1",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "failover_priority",
+        "ALTER TABLE ai_models ADD COLUMN failover_priority INTEGER NOT NULL DEFAULT 100",
+    )
+    _add_column_if_missing(
+        conn, "ai_models", "request_timeout_seconds",
+        "ALTER TABLE ai_models ADD COLUMN request_timeout_seconds INTEGER",
+    )
+
+
+def _m153_research_history_lookup_indexes(conn: Connection) -> None:
+    """Add composite indexes to speed up prior_plan history/run lookups."""
+    if _has_table(conn, "analysis_history"):
+        _create_index_if_missing(
+            conn,
+            "ix_analysis_history_agent_updated",
+            "CREATE INDEX ix_analysis_history_agent_updated ON analysis_history (agent_name, updated_at)",
+        )
+    if _has_table(conn, "research_runs"):
+        _create_index_if_missing(
+            conn,
+            "ix_research_runs_agent_finished",
+            "CREATE INDEX ix_research_runs_agent_finished ON research_runs (agent_name, finished_at)",
+        )
+
+
+def _m154_account_cash_currency(conn: Connection) -> None:
+    _add_column_if_missing(
+        conn, "accounts", "cash_currency",
+        "ALTER TABLE accounts ADD COLUMN cash_currency VARCHAR(3) NOT NULL DEFAULT 'CNY'",
+    )
+
+
+def _m155_analysis_history_market(conn: Connection) -> None:
+    """Replace the old symbol-only uniqueness key without discarding saved history."""
+    columns = [row[1] for row in conn.execute(text("PRAGMA table_info(analysis_history)"))]
+    if not columns or "stock_market" in columns:
+        return
+    ddl = conn.execute(text(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='analysis_history'",
+    )).scalar_one()
+    new_ddl = re.sub(
+        r'(?i)\bCREATE TABLE\s+"?analysis_history"?\s*\(',
+        "CREATE TABLE analysis_history_with_market (stock_market VARCHAR NOT NULL DEFAULT '', ",
+        ddl, count=1,
+    )
+    new_ddl, n = re.subn(
+        r"(?i)(?:CONSTRAINT\s+uq_agent_stock_date\s+)?UNIQUE\s*\(\s*agent_name\s*,\s*stock_symbol\s*,\s*analysis_date\s*\)",
+        "CONSTRAINT uq_agent_stock_market_date UNIQUE (agent_name, stock_symbol, stock_market, analysis_date)",
+        new_ddl,
+    )
+    if n != 1 or "CREATE TABLE analysis_history_with_market" not in new_ddl:
+        raise RuntimeError("Unrecognized analysis_history unique key")
+    indexes = list(conn.execute(text(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='analysis_history' AND sql IS NOT NULL",
+    )).scalars())
+    conn.execute(text(new_ddl))
+    fields = ", ".join(f'"{name}"' for name in columns)
+    conn.execute(text(f"""
+        INSERT INTO analysis_history_with_market ({fields}, stock_market)
+        SELECT {fields},
+               CASE WHEN agent_name = 'tradingagents' AND json_valid(raw_data) THEN COALESCE(
+                   NULLIF(json_extract(raw_data, '$.stock_market'), ''),
+                   (SELECT min(key) FROM json_each(raw_data, '$.market_revisions')
+                    WHERE typeof(key) = 'text' HAVING count(*) = 1),
+                   (SELECT min(market) FROM stocks WHERE symbol = analysis_history.stock_symbol
+                    HAVING count(DISTINCT market) = 1),
+                   ''
+               ) ELSE '' END
+        FROM analysis_history
+    """))
+    conn.execute(text("DROP TABLE analysis_history"))
+    conn.execute(text("ALTER TABLE analysis_history_with_market RENAME TO analysis_history"))
+    for index in indexes:
+        conn.execute(text(index))
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2528,6 +2627,10 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(149, "mobile_assistant_conversations", _m149_mobile_assistant_conversations),
     Migration(150, "mobile_assistant_reminder_approvals", _m150_mobile_assistant_approvals),
     Migration(151, "fractional_position_quantity", _m151_fractional_position_quantity),
+    Migration(152, "ai_model_runtime_options", _m152_ai_model_runtime_options),
+    Migration(153, "research_history_lookup_indexes", _m153_research_history_lookup_indexes),
+    Migration(154, "account_cash_currency", _m154_account_cash_currency),
+    Migration(155, "analysis_history_market", _m155_analysis_history_market),
 )
 
 

@@ -17,10 +17,10 @@ import logging
 from src.modules.strategy.factor_eval import evaluate_factor_ic
 from src.modules.strategy.factor_weights import (
     CALIBRATABLE_FACTORS,
-    MARKETS,
     PENALTY_FACTORS,
     get_factor_weights,
 )
+from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.scheduling.timezone import utc_now
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import FactorWeight, FactorWeightHistory
@@ -71,10 +71,13 @@ def calibrate_factor_weights(
     own = db is None
     db = db or SessionLocal()
     try:
+        scope = active_scope(db)
+        market = require_enabled(scope, market)
         ic_result = evaluate_factor_ic(
             days=days, horizon=horizon, min_samples=min_samples, market=market, db=db
         )
         factors = ic_result.get("factors", {})
+        require_current_scope(db, scope)
         get_factor_weights(market, db=db)  # 确保 5 个因子行存在
 
         lo, hi = float(clamp[0]), float(clamp[1])
@@ -145,7 +148,7 @@ def calibrate_all_markets(*, db=None, **kwargs) -> dict[str, dict]:
     own = db is None
     db = db or SessionLocal()
     try:
-        return {m: calibrate_factor_weights(m, db=db, **kwargs) for m in MARKETS}
+        return {m: calibrate_factor_weights(m, db=db, **kwargs) for m in active_scope(db).enabled_ids}
     finally:
         if own:
             db.close()

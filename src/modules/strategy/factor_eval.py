@@ -14,6 +14,7 @@ import logging
 from datetime import date, timedelta
 from statistics import fmean, stdev
 
+from src.platform.markets.scope import active_scope
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import StrategyFactorSnapshot, StrategyOutcome
 
@@ -98,6 +99,7 @@ def evaluate_factor_ic(
                 StrategyOutcome.meta["horizon_unit"].as_string() == "trading_days",
                 StrategyOutcome.outcome_status.in_(("evaluated", "hit_target", "hit_stop")),
                 StrategyOutcome.outcome_return_pct.isnot(None),
+                StrategyFactorSnapshot.stock_market.in_(active_scope(db).enabled_ids),
                 StrategyFactorSnapshot.snapshot_date >= cutoff,
                 StrategyFactorSnapshot.snapshot_date <= horizon_cutoff,
             )

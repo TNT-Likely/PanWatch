@@ -76,7 +76,7 @@ def test_batch_quotes_overlap_deduplicate_and_preserve_partial_results(monkeypat
     from src.modules.market.api import quotes
     barrier = threading.Barrier(3)
     calls = []
-    def collect(symbols, market):
+    def collect(symbols, market, *, on_partial):
         calls.append((market, symbols))
         barrier.wait(timeout=5)
         if market == "HK":
@@ -89,6 +89,46 @@ def test_batch_quotes_overlap_deduplicate_and_preserve_partial_results(monkeypat
     assert sorted(calls) == [("CN", ["X"]), ("HK", ["X"]), ("US", ["X"])]
     with pytest.raises(ValueError):
         quotes.QuoteBatchRequest(items=[{"symbol": "X", "market": "CN"}] * 501)
+
+
+def test_batch_quotes_return_primary_results_when_fallback_exceeds_budget(monkeypatch):
+    from marketdata import MarketData, Quote, SourceConfig
+    from marketdata.defaults import StaticConfigProvider
+    from src.modules.market.api import quotes
+    from src.platform.marketdata import marketdata_client
+
+    finished = threading.Event()
+    seen = []
+
+    def fetch_primary(symbols, _config):
+        seen.append([symbol.code for symbol in symbols])
+        return [Quote(symbol="AAPL", market="US", current_price=42)]
+
+    def fetch_fallback(symbols, _config):
+        seen.append([symbol.code for symbol in symbols])
+        finished.wait(timeout=3)
+        return []
+
+    data = MarketData(config=StaticConfigProvider({"quote": [
+        SourceConfig(vendor="primary", priority=1), SourceConfig(vendor="fallback", priority=2),
+    ]}))
+    data._quote_engine.vendors = {
+        "primary": SimpleNamespace(fetch=fetch_primary, supports_markets={"US"}),
+        "fallback": SimpleNamespace(fetch=fetch_fallback, supports_markets={"US"}),
+    }
+    monkeypatch.setattr(marketdata_client, "get_market_data", lambda: data)
+    monkeypatch.setattr(quotes, "_BATCH_TIMEOUT_SECONDS", 0.25)
+
+    async def load():
+        try:
+            return await quotes.get_quotes_batch(quotes.QuoteBatchRequest(
+                items=[{"symbol": symbol, "market": "US"} for symbol in ("AAPL", "MISSING")],
+            ))
+        finally:
+            finished.set()
+
+    assert [row["current_price"] for row in asyncio.run(load())] == [42, None]
+    assert seen == [["AAPL", "MISSING"], ["MISSING"]]
 
 
 def test_real_tier_client_accepts_explicit_key_without_ambient_credentials(monkeypatch):

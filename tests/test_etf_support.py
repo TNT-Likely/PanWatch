@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from src.platform.marketdata import stock_list
+from src.platform.markets.registry import get_market
 from src.platform.persistence.database import Base, get_db
 from src.platform.persistence.models import Stock
 from src.modules.market.api import stocks, price_alerts
@@ -73,7 +74,8 @@ def test_etf_catalog_fetches_all_pages_and_marks_type(monkeypatch):
         return httpx.Response(200, json={"data": {"total": 101, "diff": [{"f12": "510300" if page == 1 else "159915", "f14": "ETF"}]}})
     client_class = httpx.Client
     monkeypatch.setattr(stock_list.httpx, "Client", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
-    result = stock_list._fetch_etf_from_eastmoney()
+    option = next(item for item in stock_list._catalog_options(get_market("CN")) if item.asset_type == "etf")
+    result = stock_list._fetch_eastmoney_catalog("CN", option)
     assert {r["symbol"] for r in result} == {"510300", "159915"}
     assert all(r["asset_type"] == "etf" and r["market"] == "CN" for r in result)
     assert {r["pn"] for r in requests} == {"1", "2"}
@@ -84,20 +86,20 @@ def test_refresh_retains_failed_etf_catalog_but_removes_delisted_stocks(catalog,
     stock_list._save_cache([
         {"symbol": "510300", "name": "ETF", "market": "CN", "asset_type": "etf"},
         {"symbol": "600999", "name": "Delisted", "market": "CN"},
-    ])
-    for fn, item in [
-        ("_fetch_from_eastmoney", {"symbol": "600519", "name": "茅台", "market": "CN"}),
-        ("_fetch_hk_from_eastmoney", {"symbol": "00700", "name": "腾讯", "market": "HK"}),
-        ("_fetch_us_from_eastmoney", {"symbol": "SPY", "name": "SPDR ETF", "market": "US"}),
-        ("_fetch_bj_from_eastmoney", {"symbol": "920001", "name": "北交所", "market": "CN"}),
-    ]:
-        monkeypatch.setattr(stock_list, fn, lambda item=item: [item])
-    monkeypatch.setattr(stock_list, "_fetch_etf_from_eastmoney", lambda: [])
+    ], expiry={})
+    def fetch(market, option):
+        if option.asset_type == "etf":
+            return []
+        symbol = "920001" if option.fs == "m:0+t:81" else {"CN": "600519", "HK": "00700", "US": "SPY"}[market]
+        return [{"symbol": symbol, "name": symbol, "market": market}]
+    monkeypatch.setattr(stock_list, "_fetch_eastmoney_catalog", fetch)
     monkeypatch.setattr(stock_list, "_fetch_etf_from_sina", lambda: [])
     result = stock_list.refresh_stock_list()
     assert {r["symbol"] for r in result} == {"600519", "00700", "SPY", "920001", "510300"}
-    assert json.loads(catalog.read_text())["ttl"] == 300
-    monkeypatch.setattr(stock_list, "_realtime_search", lambda *args: [])
+    expiry = json.loads(catalog.read_text())["expiry"]
+    assert expiry["CN"] - time.time() == pytest.approx(300, abs=2)
+    assert expiry["HK"] - time.time() == pytest.approx(stock_list.CACHE_TTL, abs=2)
+    monkeypatch.setattr(stock_list, "_realtime_search", lambda *args, **kwargs: [])
     assert stock_list.search_stocks("510300", "CN")[0]["asset_type"] == "etf"
 
 
@@ -106,20 +108,20 @@ def test_old_catalog_refreshes_once_and_remains_available_offline(catalog, monke
     catalog.write_text(json.dumps({"ts": time.time(), "stocks": old}))
     assert stock_list._load_cache() is None
     calls = []
-    monkeypatch.setattr(stock_list, "refresh_stock_list", lambda: calls.append(True) or [])
-    monkeypatch.setattr(stock_list, "_realtime_search", lambda *args: [])
+    monkeypatch.setattr(stock_list, "refresh_stock_list", lambda **kwargs: calls.append(True) or old)
+    monkeypatch.setattr(stock_list, "_realtime_search", lambda *args, **kwargs: [])
     assert stock_list.search_stocks("510300")[0]["asset_type"] == "etf"
     assert calls == [True]
-    stock_list._save_cache(old)
-    assert stock_list.get_stock_list() == old
+    stock_list._save_cache(old, expiry={code: time.time() + 60 for code in ("CN", "HK", "US")})
+    assert stock_list.get_stock_list() == [{**old[0], "asset_type": "etf"}]
     assert calls == [True]
 
 
 def test_live_etf_search_does_not_wait_for_a_cold_bulk_catalog(monkeypatch):
     result = {"symbol": "SPY", "name": "SPDR ETF", "market": "US", "asset_type": "etf"}
-    monkeypatch.setattr(stock_list, "_realtime_search", lambda *args: [result])
+    monkeypatch.setattr(stock_list, "_realtime_search", lambda *args, **kwargs: [result])
     monkeypatch.setattr(stock_list, "_load_cache", lambda **kwargs: None)
-    monkeypatch.setattr(stock_list, "get_stock_list", lambda: pytest.fail("live search waited for bulk refresh"))
+    monkeypatch.setattr(stock_list, "get_stock_list", lambda **kwargs: pytest.fail("live search waited for bulk refresh"))
     assert stock_list.search_stocks("SPY", "US") == [result]
 
 
@@ -138,7 +140,7 @@ def test_sina_etf_fallback_fetches_all_pages(monkeypatch):
 
 
 @pytest.fixture
-def api(monkeypatch):
+def api(monkeypatch, portfolio_fx):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
@@ -147,8 +149,6 @@ def api(monkeypatch):
     app.include_router(accounts.router)
     app.include_router(price_alerts.router, prefix="/price-alerts")
     app.dependency_overrides[get_db] = lambda: session
-    monkeypatch.setattr(accounts, "get_hkd_cny_rate", lambda: 0.9)
-    monkeypatch.setattr(accounts, "get_usd_cny_rate", lambda: 7.0)
     yield TestClient(app), session
     session.close()
     engine.dispose()

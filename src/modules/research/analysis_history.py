@@ -84,6 +84,8 @@ def save_analysis(
     raw_data: dict | None = None,
     analysis_date: date | None = None,
     db_session=None,
+    *,
+    stock_market: str = "",
 ) -> bool:
     """
     保存分析结果
@@ -116,6 +118,7 @@ def save_analysis(
         existing = db.query(AnalysisHistory).filter(
             AnalysisHistory.agent_name == agent_name,
             AnalysisHistory.stock_symbol == stock_symbol,
+            AnalysisHistory.stock_market == stock_market,
             AnalysisHistory.analysis_date == date_str,
         ).first()
 
@@ -131,6 +134,7 @@ def save_analysis(
             record = AnalysisHistory(
                 agent_name=agent_name,
                 stock_symbol=stock_symbol,
+                stock_market=stock_market,
                 analysis_date=date_str,
                 title=title,
                 content=content,
@@ -158,6 +162,8 @@ def get_analysis(
     agent_name: str,
     stock_symbol: str,
     analysis_date: date | None = None,
+    *,
+    stock_market: str = "",
 ) -> AnalysisHistory | None:
     """
     获取分析结果
@@ -180,6 +186,7 @@ def get_analysis(
         return db.query(AnalysisHistory).filter(
             AnalysisHistory.agent_name == agent_name,
             AnalysisHistory.stock_symbol == stock_symbol,
+            AnalysisHistory.stock_market == stock_market,
             AnalysisHistory.analysis_date == date_str,
         ).first()
     finally:
@@ -190,6 +197,8 @@ def get_latest_analysis(
     agent_name: str,
     stock_symbol: str,
     before_date: date | None = None,
+    *,
+    stock_market: str | None = None,
 ) -> AnalysisHistory | None:
     """
     获取最近的分析结果（用于获取昨日/历史分析）
@@ -209,11 +218,14 @@ def get_latest_analysis(
 
     db = SessionLocal()
     try:
-        return db.query(AnalysisHistory).filter(
+        query = db.query(AnalysisHistory).filter(
             AnalysisHistory.agent_name == agent_name,
             AnalysisHistory.stock_symbol == stock_symbol,
             AnalysisHistory.analysis_date < date_str,
-        ).order_by(AnalysisHistory.analysis_date.desc()).first()
+        )
+        if stock_market is not None:
+            query = query.filter(AnalysisHistory.stock_market == stock_market)
+        return query.order_by(AnalysisHistory.analysis_date.desc()).first()
     finally:
         db.close()
 
@@ -252,6 +264,8 @@ def get_latest_ta_verdict_row(
     symbol: str,
     within_days: int = 14,
     today: date | None = None,
+    *,
+    market: str | None = None,
 ) -> AnalysisHistory | None:
     """获取某标的最近一次 TradingAgents 深度分析记录(含当日)。
 
@@ -270,7 +284,7 @@ def get_latest_ta_verdict_row(
         today = date.today()
     # +1 天以包含今天(get_latest_analysis 是严格小于)
     return get_latest_analysis(
-        TA_AGENT_NAME, symbol, before_date=today + timedelta(days=1)
+        TA_AGENT_NAME, symbol, before_date=today + timedelta(days=1), stock_market=market,
     )
 
 
@@ -302,6 +316,8 @@ def get_latest_ta_verdict(
     symbol: str,
     within_days: int = 14,
     today: date | None = None,
+    *,
+    market: str | None = None,
 ) -> dict | None:
     """抽取某标的最近一次 TA 深度结论的紧凑版本(供盘前/盘后做高权重先验)。
 
@@ -316,7 +332,7 @@ def get_latest_ta_verdict(
     if today is None:
         today = date.today()
     try:
-        row = get_latest_ta_verdict_row(symbol, within_days=within_days, today=today)
+        row = get_latest_ta_verdict_row(symbol, within_days=within_days, today=today, market=market)
         if row is None:
             return None
 

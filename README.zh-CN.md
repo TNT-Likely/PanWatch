@@ -88,13 +88,27 @@
 | **机会发现** | 查看排序后的候选及其入场位、目标价和风险信息。 |
 | **模拟盘** | 模拟按信号建仓和平仓，查看净值和绩效。 |
 | **消息推送** | 通过 Telegram、企业微信、钉钉、飞书、Bark 或 Webhook 接收报告和提醒。 |
+| **MCP 与 AI Agent** | 内置 Streamable HTTP `/mcp` 端点，支持按需分级 PAT（`mcp:read` / `mcp:write`）、内置投研 Prompts、审计日志与官方 Agent Skill，一键接入 Claude Code / Cursor / OpenClaw / Cherry Studio。 |
 | **移动端** | 将 PWA 添加到主屏幕，在手机上使用同一套工作台。 |
 
 A 股、港股和美股的股票与场内 ETF 共用搜索、自选、持仓、价格提醒、行情和 K 线流程。可按代码或名称搜索，例如 `510300`、`159915`、`02800`、`SPY`。标的类型会随自选保存；数据源名称未标明 ETF 的基金，可在选中后将类型设为 **ETF**。
 
 ETF 深度分析使用基金上下文，不套用上市公司的财报。基金成分、净值、费用和跟踪误差暂未接入结构化数据。模拟盘沿用既有市场规则与成本模型，尚未模拟 ETF 专属 T+0 例外和费率。
 
-参阅 [MCP 指南](docs/mcp.md)，了解如何连接客户端和查询行情数据。
+## 接入 AI Agent（MCP 与官方 Skill）
+
+把你的自托管 PanWatch 实例直接接入 **Claude Code、Cursor、OpenClaw、Cherry Studio** 等 MCP 客户端，作为有状态的个人持仓与盯盘底座：
+
+```bash
+# 1. 在独立的「MCP 接入」页面（/mcp-access）创建令牌（默认只读；按需开启 mcp:write 管理提醒与持仓）
+claude mcp add --transport http panwatch http://localhost:8000/mcp \
+  --header "Authorization: Bearer pwmcp_你的令牌"
+
+# 2. （可选）安装官方 Agent Skill，自动启用休市防幻觉、标的消歧与批量导入预览护栏
+npx skills add TNT-Likely/PanWatch --skill panwatch
+```
+
+完整配置、24 个只读工具、10 个受控写工具与 4 个内置 Prompts 详见 [MCP 与 Skill 接入指南](docs/mcp.zh-CN.md)。
 
 ## 快速开始
 
@@ -383,6 +397,8 @@ PanWatch 完全免费开源。如果它节省了你的时间或改善了工作�
 ## 贡献
 
 欢迎提交 Issue 和 PR！环境配置、验证、多语言、自定义 Agent 和数据源开发请参考[贡献指南](CONTRIBUTING.zh-CN.md)。
+
+想新增市场时，可按[市场接入指南](docs/market-plugins.zh-CN.md)从 YAML 模板开始。
 社区交流（Telegram）：[t.me/panwatch](https://t.me/panwatch)
 
 ## License

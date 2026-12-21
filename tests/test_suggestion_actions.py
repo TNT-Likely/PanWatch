@@ -113,7 +113,7 @@ def test_backfill_preserves_canonical_direction_and_confidence(pool, monkeypatch
 
     monkeypatch.setattr(operations, 'SessionLocal', pool)
     with pool() as db:
-        db.add(AnalysisHistory(agent_name='tradingagents', stock_symbol='601238',
+        db.add(AnalysisHistory(agent_name='tradingagents', stock_symbol='601238', stock_market='CN',
             analysis_date=date.today().isoformat(), content='Historical report', raw_data={
                 'suggestion': {'action': 'buy', 'action_label': '增持', 'confidence': 7.5},
             }))

@@ -20,12 +20,15 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.modules.automation.agent_runs import new_tradingagents_trace
 from src.modules.research.signals.actions import ACTION_LABELS, normalize_suggestion
 from src.modules.automation.agent_prediction_evaluation import classify_prediction_hit
 from src.platform.marketdata.collectors.kline_collector import KlineCollector
 from src.platform.marketdata.models import MarketCode
+from src.platform.markets.scope import read_scope
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import (
     AgentConfig,
@@ -72,24 +75,24 @@ def _read_auto_trigger_config(db: Session) -> dict | None:
     }
 
 
-def _within_cooldown(db: Session, stock_symbol: str, cooldown_hours: int) -> bool:
+def _within_cooldown(db: Session, stock_symbol: str, cooldown_hours: int, market: str | None) -> bool:
     """检查最近 N 小时内是否已为该股触发过 TA 分析(任何来源)。"""
     cutoff = datetime.utcnow() - timedelta(hours=cooldown_hours)
-    recent = (
-        db.query(AnalysisHistory)
-        .filter(
-            AnalysisHistory.agent_name == "tradingagents",
-            AnalysisHistory.stock_symbol == stock_symbol,
-            AnalysisHistory.created_at >= cutoff,
-        )
-        .first()
+    query = db.query(AnalysisHistory).filter(
+        AnalysisHistory.agent_name == "tradingagents",
+        AnalysisHistory.stock_symbol == stock_symbol,
+        AnalysisHistory.created_at >= cutoff,
     )
-    return recent is not None
+    if market is not None:
+        query = query.filter(AnalysisHistory.stock_market == market)
+    return query.first() is not None
 
 
 def should_auto_trigger(
     stock_symbol: str,
     change_pct: float | None,
+    *,
+    market: str | None = None,
 ) -> tuple[bool, str]:
     """判断是否应该触发 TA 深度分析。
 
@@ -108,7 +111,7 @@ def should_auto_trigger(
         if abs(change_pct) < cfg["change_pct_threshold"]:
             return False, f"涨跌幅 {change_pct:+.2f}% 未达阈值 {cfg['change_pct_threshold']}%"
 
-        if _within_cooldown(db, stock_symbol, cfg["cooldown_hours"]):
+        if _within_cooldown(db, stock_symbol, cfg["cooldown_hours"], market):
             return False, f"冷却中(最近 {cfg['cooldown_hours']}h 已触发过)"
 
         return True, f"涨跌幅 {change_pct:+.2f}% 达阈值 {cfg['change_pct_threshold']}%"
@@ -126,8 +129,6 @@ def fire_and_forget_trigger(stock: Any, source_agent: str = "intraday_monitor") 
     Returns:
         trace_id 或 None(触发失败)
     """
-    import time as _time
-
     try:
         from server import trigger_agent_for_stock
     except ImportError:
@@ -138,7 +139,7 @@ def fire_and_forget_trigger(stock: Any, source_agent: str = "intraday_monitor") 
     if not symbol:
         return None
 
-    trace_id = f"auto-{source_agent}-{symbol}-{int(_time.time() * 1000)}"
+    trace_id = new_tradingagents_trace(symbol, stock.market)
 
     async def _run():
         try:
@@ -187,7 +188,7 @@ def try_auto_trigger(stock: Any, source_agent: str = "intraday_monitor") -> str 
     symbol = getattr(stock, "symbol", "") or ""
     change_pct = getattr(stock, "change_pct", None)
 
-    ok, reason = should_auto_trigger(symbol, change_pct)
+    ok, reason = should_auto_trigger(symbol, change_pct, market=stock.market)
     if not ok:
         logger.debug(f"[auto_trigger] 不触发 {symbol}: {reason}")
         return None
@@ -213,6 +214,8 @@ def backfill_tradingagents_suggestions(days: int = 7) -> dict:
     db = SessionLocal()
     checked = written = skipped = 0
     try:
+        db.execute(text("BEGIN IMMEDIATE"))
+        scope = read_scope(db)
         records = (
             db.query(AnalysisHistory)
             .filter(
@@ -224,7 +227,11 @@ def backfill_tradingagents_suggestions(days: int = 7) -> dict:
 
         for r in records:
             checked += 1
+            market = r.stock_market
             raw = r.raw_data or {}
+            if not market or scope.revisions_for({market}) != raw.get("market_revisions", {market: ""}):
+                skipped += 1
+                continue
             sug = normalize_suggestion(raw.get("suggestion") or {}, agent_name="tradingagents")
             action = (sug.get("action") or "hold").lower()
             action_label = sug.get("action_label") or "持有"
@@ -236,6 +243,7 @@ def backfill_tradingagents_suggestions(days: int = 7) -> dict:
                 db.query(StockSuggestion)
                 .filter(
                     StockSuggestion.stock_symbol == r.stock_symbol,
+                    StockSuggestion.stock_market == market,
                     StockSuggestion.agent_name == "tradingagents",
                     StockSuggestion.action == action,
                 )
@@ -245,25 +253,15 @@ def backfill_tradingagents_suggestions(days: int = 7) -> dict:
                 skipped += 1
                 continue
 
-            # 推断 market(分析记录里没存,从 stock_symbol 简单推断)
             symbol = r.stock_symbol
-            if symbol.isdigit() and len(symbol) == 6:
-                market = "CN"
-            elif symbol.isalpha():
-                market = "US"
-            elif symbol.isdigit() and len(symbol) == 5:
-                market = "HK"
-            else:
-                market = "CN"
 
             # 从 AnalysisHistory record 拿股票名(如果存在)
             stock_name = ""
             try:
                 from src.platform.persistence.models import Stock
-                stk = db.query(Stock).filter(Stock.symbol == symbol).first()
+                stk = db.query(Stock).filter(Stock.symbol == symbol, Stock.market == market).first()
                 if stk:
                     stock_name = stk.name or ""
-                    market = stk.market or market
             except Exception:
                 pass
 
@@ -286,11 +284,13 @@ def backfill_tradingagents_suggestions(days: int = 7) -> dict:
                     "confidence": confidence,
                     "backfilled_at": str(date.today()),
                 },
+                db_session=db,
             )
             if ok:
                 written += 1
             else:
                 skipped += 1
+        db.commit()
 
         logger.info(
             f"[TA backfill] 检查 {checked} 条历史记录,写入 {written} 条建议,跳过 {skipped} 条"
@@ -375,11 +375,15 @@ def build_history_comparison(
 
     db = SessionLocal()
     try:
+        code = market.strip().upper()
+        if not read_scope(db).contains(code):
+            return {"items": [], "stats": _empty_stats()}
         records = (
             db.query(AnalysisHistory)
             .filter(
                 AnalysisHistory.agent_name == "tradingagents",
                 AnalysisHistory.stock_symbol == symbol,
+                AnalysisHistory.stock_market == code,
                 AnalysisHistory.analysis_date >= cutoff_date,
             )
             .order_by(AnalysisHistory.analysis_date.desc())

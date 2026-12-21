@@ -4,7 +4,6 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from math import isfinite
-from typing import Literal
 
 from marketdata.cache import TTLCache
 from pydantic import BaseModel, FiniteFloat
@@ -13,12 +12,13 @@ from sqlalchemy.orm import Session
 
 from src.modules.mobile.schemas import WatchlistSymbol
 from src.modules.mobile.symbol_facts import QuoteSnapshot, quote_snapshot
+from src.platform.markets.registry import get_market
+from src.platform.markets.scope import active_scope
 from src.platform.marketdata.instruments import AssetType
 from src.platform.marketdata.marketdata_client import get_market_data, md_quote_rows
 from src.platform.persistence.models import PriceAlertRule, Stock
 
 
-_CURRENCIES = {"CN": "CNY", "HK": "HKD", "US": "USD"}
 _HISTORY_SESSIONS = 14
 PAGE_SIZE = 6
 _trend_cache = TTLCache(default_ttl_sec=600, max_size=512)
@@ -27,7 +27,7 @@ _trend_cache = TTLCache(default_ttl_sec=600, max_size=512)
 class WatchlistObservation(BaseModel):
     target: WatchlistSymbol
     asset_type: AssetType | None
-    currency: Literal["CNY", "HKD", "USD"] | None
+    currency: str | None
     quote: QuoteSnapshot | None
     enabled_alerts: int | None
 
@@ -51,7 +51,8 @@ class WatchlistTrend(BaseModel):
 
 
 def _watchlist(db: Session) -> list[tuple[WatchlistSymbol, AssetType | None]]:
-    rows = db.execute(select(Stock.symbol, Stock.name, Stock.market, Stock.asset_type).order_by(Stock.sort_order, Stock.id))
+    rows = db.execute(select(Stock.symbol, Stock.name, Stock.market, Stock.asset_type).where(
+        Stock.market.in_(active_scope(db).enabled_ids)).order_by(Stock.sort_order, Stock.id))
     by_key = {}
     for symbol, name, market, asset_type in rows:
         target = WatchlistSymbol(symbol=symbol, name=name, market=market)
@@ -75,7 +76,7 @@ def load_watchlist_overview(db: Session, *, offset: int, limit: int, read_alerts
     page = targets[offset:offset + limit]
     by_market = defaultdict(list)
     for target, _ in page:
-        if target.market in _CURRENCIES:
+        if get_market(target.market):
             by_market[target.market].append(target.symbol)
     quotes = {market: _quotes(market, symbols) for market, symbols in by_market.items()}
     counts = {}
@@ -95,7 +96,7 @@ def load_watchlist_overview(db: Session, *, offset: int, limit: int, read_alerts
     return WatchlistOverview(
         items=[
             WatchlistObservation(
-                target=target, asset_type=asset_type, currency=_CURRENCIES.get(target.market),
+                target=target, asset_type=asset_type, currency=get_market(target.market).currency,
                 quote=quotes.get(target.market, {}).get(target.symbol),
                 enabled_alerts=counts.get((target.market, target.symbol), 0) if read_alerts else None,
             )
@@ -113,7 +114,7 @@ def _trend(target: WatchlistSymbol) -> WatchlistTrend:
     if cached is None:
         closes = {}
         vendor = None
-        if target.market in _CURRENCIES:
+        if get_market(target.market):
             try:
                 bars, vendor = get_market_data().klines_with_vendor(
                     target.symbol, market=target.market, days=_HISTORY_SESSIONS,

@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 
 from marketdata.cache import TTLCache
 from marketdata.http import record_error
 from marketdata.ports import ConfigProvider, MetricsSink
 from marketdata.symbol import Market, Symbol
-from marketdata.types import Request, Response
+from marketdata.types import Quote, Request, Response
 from marketdata.vendors.base import Vendor
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,8 @@ class Engine:
         self.cache = cache
         self.default_ttl = default_ttl
 
-    def fetch(self, req: Request, *, cache_ttl_sec: float | None = None, min_count: int = 1) -> Response:
+    def fetch(self, req: Request, *, cache_ttl_sec: float | None = None, min_count: int = 1,
+              on_partial_quotes: Callable[[list[Quote]], None] | None = None) -> Response:
         key = req.cache_key(self.datatype)
         cached = self.cache.get(key)
         if cached is not None:
@@ -43,19 +45,28 @@ class Engine:
 
         last_err = ""
         best: Response | None = None
+        quote_results: dict[str, Quote] = {}
+        quote_order = tuple(dict.fromkeys(req.symbols))
+        ttl = cache_ttl_sec if cache_ttl_sec is not None else self.default_ttl
         for src in sources:
             if not src.enabled:
                 continue
             vendor = self.vendors.get(src.vendor)
             if vendor is None:
                 continue
-            if vendor.supports_markets and market not in vendor.supports_markets:
+            supports = getattr(vendor, "supports", None)
+            if supports:
+                if not supports(market, src.protocol):
+                    continue
+            elif vendor.supports_markets and market not in vendor.supports_markets:
                 continue
 
             t0 = time.monotonic()
             try:
                 call_config = {**(src.config or {}), "days": req.limit, **dict(req.extra)}
-                data = vendor.fetch(syms, call_config)
+                call_config["market_protocol"] = src.protocol
+                pending = [s for s in syms if s.code not in quote_results] if quote_results else syms
+                data = vendor.fetch(pending, call_config)
             except Exception as e:
                 latency = int((time.monotonic() - t0) * 1000)
                 self.metrics.record(vendor=src.vendor, datatype=self.datatype, market=market,
@@ -69,9 +80,18 @@ class Engine:
             if data or (min_count == 0 and data is not None):
                 self.metrics.record(vendor=src.vendor, datatype=self.datatype, market=market,
                                     ok=True, count=len(data), latency_ms=latency)
+                if self.datatype == "quote" and data and all(isinstance(q, Quote) for q in data):
+                    for quote in data:
+                        if quote.market == market and quote.symbol in quote_order:
+                            quote.source = quote.source or src.vendor
+                            quote_results.setdefault(quote.symbol, quote)
+                    if on_partial_quotes is not None and quote_results:
+                        on_partial_quotes(list(quote_results.values()))
+                    if len(quote_results) < len(quote_order):
+                        continue
+                    break
                 resp = Response(ok=True, data=data, vendor=src.vendor, latency_ms=latency)
                 if len(data) >= min_count:
-                    ttl = cache_ttl_sec if cache_ttl_sec is not None else self.default_ttl
                     self.cache.set(key, resp, ttl_sec=ttl)
                     return resp
                 # 非空但不足:记为候选,继续试更优
@@ -82,8 +102,10 @@ class Engine:
                                     ok=False, count=0, latency_ms=latency, error="empty")
                 last_err = "empty"
 
+        if quote_results:
+            best = Response(ok=True, data=[quote_results[code] for code in quote_order if code in quote_results],
+                            vendor=next(iter(quote_results.values())).source)
         if best is not None:
-            ttl = cache_ttl_sec if cache_ttl_sec is not None else self.default_ttl
             self.cache.set(key, best, ttl_sec=ttl)
             return best
         return Response(ok=False, data=None, error=last_err or "no enabled provider")

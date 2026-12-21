@@ -65,6 +65,7 @@ async def prepare(agent, context, run_id, *, deadline, group_size, concurrency):
     missed = {}
     context._missed_premarket = missed
     market_snapshots = {}
+    prior_cache: dict[tuple[str, str], dict[str, dict]] = {}
     collected = await asyncio.gather(*(collect(stocks) for stocks in batches))
     for stocks, (scoped, data, collection_error, collected_at) in zip(batches, collected, strict=True):
         if data.get("skip_reason"):
@@ -130,7 +131,7 @@ async def prepare(agent, context, run_id, *, deadline, group_size, concurrency):
                     source="PanWatch captured indices", observed_at=captured, available_at=captured, content={"indices": indices}))
             snapshots[stock_key] = to_jsonable(symbol_context)
             if agent.name == "daily_report":
-                prior = await optional(lambda: prior_plan(stock_key, observed, context.config.settings.app_timezone), None)
+                prior = await optional(lambda: prior_plan(stock_key, observed, context.config.settings.app_timezone, _cache=prior_cache), None)
                 if prior:
                     evidence.append(Evidence(id=f"{stock_key}/prior-plan", stock_key=stock_key, domain="market",
                         source="saved premarket plan", observed_at=observed, available_at=observed, content={"prior_plan": prior}))
@@ -176,7 +177,8 @@ async def prepare(agent, context, run_id, *, deadline, group_size, concurrency):
         # Keep an all-late poll auditable as skipped for its original session.
         securities = [Security(key=key) for key in missed]
     snapshot = to_jsonable(context.portfolio)
-    portfolio = {"accounts": [{"available_funds": account.get("available_funds")} for account in snapshot.get("accounts", [])],
+    portfolio = {"accounts": [{"available_funds": account.get("available_funds"), "cash_currency": account.get("cash_currency")}
+                              for account in snapshot.get("accounts", [])],
                  "buying_power_verified": snapshot.get("buying_power_verified")}
     portfolio["research_rules"] = {"stop_loss_warning": getattr(agent, "stop_loss_warning", -5), "take_profit_warning": getattr(agent, "take_profit_warning", 10)}
     portfolio["validation_scope"] = "Provided account snapshot only; currency and settlement buying power unverified"
@@ -195,9 +197,10 @@ def _preview(value):
     return value
 
 
-async def prior_plan(key, cutoff, app_timezone):
+async def prior_plan(key, cutoff, app_timezone, *, _cache: dict | None = None):
     """Read a plan available by the cutoff on the security's own exchange date."""
-    from sqlalchemy import func, select
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
     from zoneinfo import ZoneInfo
     from src.platform.persistence.models import AnalysisHistory
     from src.platform.scheduling.trading_calendar import premarket_plan_window
@@ -209,45 +212,74 @@ async def prior_plan(key, cutoff, app_timezone):
     if close is None:
         return None
     day = close.date().isoformat()
+    cache_key = (market, day)
+    if _cache is not None and cache_key in _cache:
+        plan = _cache[cache_key].get(key)
+        return {"analysis_date": day, **{name: plan[name] for name in ("outlook", "action", "triggers", "invalidations") if name in plan}} if isinstance(plan, dict) else None
+
     start, opening = premarket_plan_window(market, close)
-    # Older portfolio histories used the application date of the last update.
+    window_floor = start - timedelta(days=2)
     app_zone = ZoneInfo(app_timezone)
 
-    def read(db):
-        # Another market's report can replace the portfolio history row for this date.
-        # Committed research deliveries retain the original plan and its availability.
-        proposal = ResearchDelivery.payload["raw_data"]["suggestions"][key]
-        target_day = ResearchDelivery.payload["raw_data"]["market_dates"][market].as_string()
-        as_of = func.julianday(ResearchRun.as_of)
-        rows = db.execute(select(ResearchRun.as_of, target_day, proposal).select_from(ResearchRun)
-            .join(ResearchDelivery, ResearchRun.id == ResearchDelivery.run_id).where(
-            ResearchRun.agent_name == "premarket_outlook", ResearchDelivery.status == "committed",
-            as_of <= func.julianday(cutoff), ResearchRun.finished_at <= cutoff,
-            (target_day == day) | (target_day.is_(None) & as_of.between(func.julianday(start), func.julianday(opening))),
-            proposal["action"].as_string().is_not(None)).order_by(ResearchRun.finished_at.desc(), ResearchRun.id.desc()))
-        for timestamp, exchange_date, plan in rows:
-            # SQLite julianday rounds to milliseconds. Preserve the final pre-open microseconds.
-            captured = datetime.fromisoformat(timestamp)
-            if captured.tzinfo is None:
-                captured = captured.replace(tzinfo=timezone.utc)
-            if captured <= cutoff and (exchange_date == day or start <= captured < opening):
-                return plan
+    def read_market_plans() -> dict[str, dict]:
+        found: dict[str, dict] = {}
+        with Session(bind=repository.engine, expire_on_commit=False) as db:
+            delivery_rows = db.execute(
+                select(ResearchRun.as_of, ResearchDelivery.payload)
+                .select_from(ResearchRun)
+                .join(ResearchDelivery, ResearchRun.id == ResearchDelivery.run_id)
+                .where(
+                    ResearchRun.agent_name == "premarket_outlook",
+                    ResearchDelivery.status == "committed",
+                    ResearchRun.finished_at <= cutoff,
+                    ResearchRun.finished_at >= window_floor,
+                )
+                .order_by(ResearchRun.finished_at.desc(), ResearchRun.id.desc())
+                .limit(20)
+            ).all()
+            for timestamp, payload in delivery_rows:
+                raw = (payload or {}).get("raw_data") if isinstance(payload, dict) else None
+                if not isinstance(raw, dict):
+                    continue
+                captured = datetime.fromisoformat(timestamp)
+                if captured.tzinfo is None:
+                    captured = captured.replace(tzinfo=timezone.utc)
+                exchange_date = (raw.get("market_dates") or {}).get(market)
+                if captured > cutoff or not (exchange_date == day or (exchange_date is None and start <= captured < opening)):
+                    continue
+                for sym_key, plan in (raw.get("suggestions") or {}).items():
+                    if sym_key not in found and isinstance(plan, dict) and plan.get("action"):
+                        found[sym_key] = plan
 
-        proposal = AnalysisHistory.raw_data["suggestions"][key]
-        recorded_day = AnalysisHistory.raw_data["market_dates"][market].as_string()
-        rows = db.execute(select(AnalysisHistory.analysis_date, AnalysisHistory.updated_at, recorded_day, proposal).where(
-            AnalysisHistory.agent_name == "premarket_outlook", AnalysisHistory.created_at <= cutoff,
-            AnalysisHistory.updated_at <= cutoff, proposal["action"].as_string().is_not(None),
-            (recorded_day == day) | (recorded_day.is_(None)
-                                    & (AnalysisHistory.updated_at >= start) & (AnalysisHistory.updated_at < opening)),
-        ).order_by(AnalysisHistory.updated_at.desc(), AnalysisHistory.id.desc()))
-        for stored_date, updated_at, exchange_date, suggestion in rows:
-            legacy_date = updated_at.replace(tzinfo=timezone.utc).astimezone(app_zone).date().isoformat()
-            if exchange_date == day or stored_date in {day, legacy_date}:
-                return suggestion
-        return None
+            history_rows = db.execute(
+                select(AnalysisHistory.analysis_date, AnalysisHistory.updated_at, AnalysisHistory.raw_data)
+                .where(
+                    AnalysisHistory.agent_name == "premarket_outlook",
+                    AnalysisHistory.created_at <= cutoff,
+                    AnalysisHistory.updated_at <= cutoff,
+                    AnalysisHistory.updated_at >= window_floor,
+                )
+                .order_by(AnalysisHistory.updated_at.desc(), AnalysisHistory.id.desc())
+                .limit(20)
+            ).all()
+            for stored_date, updated_at, raw in history_rows:
+                if not isinstance(raw, dict):
+                    continue
+                exchange_date = (raw.get("market_dates") or {}).get(market)
+                upd_utc = updated_at.replace(tzinfo=timezone.utc) if updated_at.tzinfo is None else updated_at.astimezone(timezone.utc)
+                legacy_date = upd_utc.astimezone(app_zone).date().isoformat()
+                in_window = exchange_date == day or (exchange_date is None and start <= upd_utc < opening)
+                if not in_window or not (exchange_date == day or stored_date in {day, legacy_date}):
+                    continue
+                for sym_key, suggestion in (raw.get("suggestions") or {}).items():
+                    if sym_key not in found and isinstance(suggestion, dict) and suggestion.get("action"):
+                        found[sym_key] = suggestion
+        return found
 
-    plan = await run_db_operation(repository.engine, read)
+    market_plans = await asyncio.to_thread(read_market_plans)
+    if _cache is not None:
+        _cache[cache_key] = market_plans
+    plan = market_plans.get(key)
     if isinstance(plan, dict):
         return {"analysis_date": day, **{name: plan[name] for name in ("outlook", "action", "triggers", "invalidations") if name in plan}}
     return None

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
 from src.platform.persistence.database import get_db
-from src.platform.persistence.models import AgentConfig, AgentRun, LogEntry
+from src.platform.persistence.models import AgentConfig, AgentRun, AnalysisHistory, LogEntry
 from src.modules.automation.scheduling_policy import schedule_phase, schedule_plans, request_scheduler_reload
 from src.platform.scheduling.schedule_parser import parse_schedule, preview_schedule
 from src.platform.scheduling.schedule_parser import count_runs_within
@@ -23,7 +23,9 @@ from src.modules.automation.agent_catalog import (
     AGENT_KIND_WORKFLOW,
     infer_agent_kind,
 )
-from src.modules.automation.agent_runs import ACTIVE_RUN_TTL_SEC, _as_utc
+from src.modules.automation.agent_runs import (
+    ACTIVE_RUN_TTL_SEC, _as_utc, find_active_tradingagents_trace, tradingagents_instrument_trace,
+)
 from src.modules.research.orchestration.models import ResearchRun
 
 logger = logging.getLogger(__name__)
@@ -445,6 +447,7 @@ def find_running_for_stock(
     stock_symbol: str = Query(..., description="股票代码"),
     lookback_minutes: int = Query(default=30, ge=1, le=120),
     db: Session = Depends(get_db),
+    market: str | None = None,
 ):
     """查找某只股票最近 N 分钟内是否有 TradingAgents 运行任务。
 
@@ -464,9 +467,7 @@ def find_running_for_stock(
         {"trace_id": str|None, "status": "running"|"success"|"failed"|"none"}
     """
     # 先读持久化生命周期记录：采集阶段没有 ta_progress 时也能恢复。
-    from src.modules.automation.agent_runs import find_active_tradingagents_trace
-
-    active_trace = find_active_tradingagents_trace(db, stock_symbol)
+    active_trace = find_active_tradingagents_trace(db, stock_symbol, market)
     if active_trace:
         return {
             "trace_id": active_trace,
@@ -482,7 +483,7 @@ def find_running_for_stock(
             LogEntry.event == "ta_progress",
             LogEntry.agent_name == "tradingagents",
             LogEntry.timestamp >= cutoff,
-            LogEntry.trace_id.like(f"%-{stock_symbol}-%"),
+            tradingagents_instrument_trace(LogEntry.trace_id, stock_symbol, market),
         )
         .order_by(LogEntry.timestamp.desc())
         .first()
@@ -523,24 +524,32 @@ def find_running_for_stock(
     }
 
 
+def _tradingagents_history(db: Session, stock_symbol: str, market: str | None):
+    query = db.query(AnalysisHistory).filter(
+        AnalysisHistory.agent_name == "tradingagents",
+        AnalysisHistory.stock_symbol == stock_symbol,
+    )
+    if market:
+        return query.filter(AnalysisHistory.stock_market == market.strip().upper())
+    markets = query.with_entities(AnalysisHistory.stock_market).distinct().limit(2).all()
+    if len(markets) > 1:
+        raise api_error(422, "market_required", "该代码属于多个市场，请指定市场")
+    return query
+
+
 @router.get("/tradingagents/latest")
 def get_tradingagents_latest(
     stock_symbol: str = Query(..., description="股票代码,如 300418"),
     db: Session = Depends(get_db),
+    market: str | None = None,
 ):
     """获取某只股票最近一次 TradingAgents 深度分析的完整结果(含 raw_data)。
 
     /history 端点 cherry-pick 字段不含 raw_data,这里专门为深度分析弹窗
     暴露完整字段(suggestion / debate_history / analyst_reports / cost_usd 等)。
     """
-    from src.platform.persistence.models import AnalysisHistory
-
     record = (
-        db.query(AnalysisHistory)
-        .filter(
-            AnalysisHistory.agent_name == "tradingagents",
-            AnalysisHistory.stock_symbol == stock_symbol,
-        )
+        _tradingagents_history(db, stock_symbol, market)
         .order_by(
             AnalysisHistory.analysis_date.desc(),
             AnalysisHistory.updated_at.desc(),
@@ -555,6 +564,7 @@ def get_tradingagents_latest(
         "id": record.id,
         "agent_name": record.agent_name,
         "stock_symbol": record.stock_symbol,
+        "stock_market": record.stock_market,
         "analysis_date": record.analysis_date,
         "title": record.title or "",
         "content": record.content,
@@ -569,17 +579,12 @@ def get_tradingagents_analysis(
     stock_symbol: str = Query(..., description="股票代码"),
     analysis_date: str = Query(..., description="分析日期 YYYY-MM-DD"),
     db: Session = Depends(get_db),
+    market: str | None = None,
 ):
     """按 symbol + date 查某次 TradingAgents 深度分析完整结果(详细阅读页用)。"""
-    from src.platform.persistence.models import AnalysisHistory
-
     record = (
-        db.query(AnalysisHistory)
-        .filter(
-            AnalysisHistory.agent_name == "tradingagents",
-            AnalysisHistory.stock_symbol == stock_symbol,
-            AnalysisHistory.analysis_date == analysis_date,
-        )
+        _tradingagents_history(db, stock_symbol, market)
+        .filter(AnalysisHistory.analysis_date == analysis_date)
         .order_by(AnalysisHistory.updated_at.desc(), AnalysisHistory.id.desc())
         .first()
     )
@@ -590,6 +595,7 @@ def get_tradingagents_analysis(
         "id": record.id,
         "agent_name": record.agent_name,
         "stock_symbol": record.stock_symbol,
+        "stock_market": record.stock_market,
         "analysis_date": record.analysis_date,
         "title": record.title or "",
         "content": record.content,
@@ -604,6 +610,7 @@ def export_tradingagents_analysis_pdf(
     stock_symbol: str = Query(..., description="股票代码"),
     analysis_date: str = Query(..., description="分析日期 YYYY-MM-DD"),
     db: Session = Depends(get_db),
+    market: str | None = None,
 ):
     """把某次 TradingAgents 深度分析报告导出为 PDF 文件(后台直出,不依赖 Chromium)。
 
@@ -614,15 +621,9 @@ def export_tradingagents_analysis_pdf(
     from fastapi.responses import Response
 
     from src.modules.reporting.pdf_export import assemble_report_markdown, render_analysis_pdf
-    from src.platform.persistence.models import AnalysisHistory
-
     record = (
-        db.query(AnalysisHistory)
-        .filter(
-            AnalysisHistory.agent_name == "tradingagents",
-            AnalysisHistory.stock_symbol == stock_symbol,
-            AnalysisHistory.analysis_date == analysis_date,
-        )
+        _tradingagents_history(db, stock_symbol, market)
+        .filter(AnalysisHistory.analysis_date == analysis_date)
         .order_by(AnalysisHistory.updated_at.desc(), AnalysisHistory.id.desc())
         .first()
     )
@@ -693,7 +694,8 @@ def get_run_progress(trace_id: str, db: Session = Depends(get_db)):
         # A provider/tool reply is not a validated role result. Only explicit
         # completion events advance the graph; preserve failure/review states.
         stages = [{"name": role, "status": "done" if event.get("status") in {"done", "skipped"}
-                   else event["status"] if event.get("status") in {"failed", "review"} else "running"}
+                   else event["status"] if event.get("status") in {"failed", "review"} else "running",
+                   **{key: event[key] for key in ("verdict", "issues", "reason") if key in event}}
                   for role, event in progress.items()]
         active = [s["name"] for s in stages if s["status"] == "running"]
         lifecycle = db.query(AgentRun).filter(AgentRun.trace_id == trace_id).order_by(AgentRun.id.desc()).first()
@@ -703,9 +705,10 @@ def get_run_progress(trace_id: str, db: Session = Depends(get_db)):
         if status == "running" and datetime.now(timezone.utc) - _as_utc(research.created_at) > timedelta(seconds=ACTIVE_RUN_TTL_SEC):
             status = "stale"
         ended = _as_utc(research.finished_at) or datetime.now(timezone.utc)
+        payload = research.payload or {}
         return {"trace_id": trace_id, "engine": research.engine, "status": status,
-                "completion": (research.payload or {}).get("completion"), "research_reason": (research.payload or {}).get("reason"),
-                "result_status": (research.payload or {}).get("status"), "current_stage": active[-1] if active and status == "running" else "completed",
+                "completion": payload.get("completion"), "research_reason": payload.get("reason", payload.get("error")),
+                "result_status": payload.get("status"), "current_stage": active[-1] if active and status == "running" else "completed",
                 "stages": stages, "completed_stages": [s["name"] for s in stages if s["status"] == "done"],
                 "usage": (research.payload or {}).get("usage") or next((e["usage"] for e in reversed(list(progress.values())) if e.get("usage")), {}), "run": {"status": status, "result": lifecycle.result if lifecycle else "", "error": lifecycle.error if lifecycle else ""},
                 "elapsed_sec": max(0, (ended - _as_utc(research.created_at)).total_seconds()), "total_cost_usd": None}
@@ -822,7 +825,7 @@ def get_run_progress(trace_id: str, db: Session = Depends(get_db)):
 PROGRESS_SSE_POLL_SEC = 1.0
 PROGRESS_SSE_MAX_DURATION_SEC = 30 * 60
 PROGRESS_SSE_NOT_FOUND_GRACE_SEC = 60  # trigger 刚发出时日志可能尚未写入
-PROGRESS_TERMINAL_STATUSES = ("success", "failed", "stale")
+PROGRESS_TERMINAL_STATUSES = ("success", "failed", "skipped", "stale")
 
 
 @router.get("/runs/{trace_id}/progress/stream")
@@ -981,7 +984,7 @@ async def intraday_snapshot(db: Session = Depends(get_db)):
     rows = []
     for batch in batches:
         for market, quote in batch:
-            positions = portfolio.get_positions_for_stock(quote.symbol)
+            positions = portfolio.get_positions_for_stock(quote.symbol, market)
             cost = positions[0].cost_price if positions else None
             change = quote.change_pct or 0
             rows.append({
@@ -994,6 +997,6 @@ async def intraday_snapshot(db: Session = Depends(get_db)):
                 "pnl_pct": (quote.current_price - cost) / cost * 100 if cost and quote.current_price else None,
                 "trading_style": positions[0].trading_style if positions else None,
             })
-    payload = {"stocks": rows, "available_funds": portfolio.total_available_funds}
+    payload = {"stocks": rows, "available_funds": portfolio.total_available_funds, "available_funds_currency": "CNY"}
     _set_snapshot_cache(key, payload)
     return payload

@@ -6,7 +6,10 @@ from typing import List
 from sqlalchemy.orm import Session
 
 from src.platform.marketdata.models import MarketCode
-from src.platform.marketdata.marketdata_client import md_quote_rows
+from src.platform.marketdata.marketdata_client import md_news, md_quote_rows
+from src.platform.markets.registry import get_market
+from src.platform.markets.resolver import normalize_symbol
+from src.platform.markets.scope import MarketScope, MarketScopeError, active_scope, require_enabled
 from src.platform.marketdata.collectors.kline_collector import KlineCollector
 from src.modules.automation.suggestion_pool import get_latest_suggestions
 from src.modules.assistant.tool_adapters import (
@@ -21,12 +24,12 @@ from src.platform.persistence.models import Stock
 from src.web.errors import ai_api_error, api_error
 import asyncio
 import logging
-import time
 
 logger = logging.getLogger(__name__)
 
 # 公告解读缓存(公告不变,长 TTL)
 _ANN_CACHE = TTLCache(default_ttl_sec=21600)  # 6h
+_KLINE_CACHE = TTLCache(default_ttl_sec=60)
 
 router = APIRouter()
 
@@ -42,64 +45,74 @@ class InsightsBatchRequest(BaseModel):
 
 def _parse_market(market: str) -> MarketCode:
     try:
-        return MarketCode(market)
+        return MarketCode(market.strip().upper())
     except ValueError:
         raise api_error(400, "market_unsupported", f"不支持的市场: {market}")
 
 
+def _scoped_symbol(symbol: str, market: str, scope: MarketScope) -> str:
+    code = _parse_market(market).value
+    require_enabled(scope, code)
+    try:
+        return normalize_symbol(symbol, code)
+    except ValueError as exc:
+        raise api_error(422, "symbol_invalid", f"证券代码 {symbol} 无效") from exc
+
+
+def _check_scope(scope: MarketScope, db: Session) -> None:
+    current = active_scope(db)
+    if (current.revision, current.catalog_version) != (scope.revision, scope.catalog_version):
+        raise MarketScopeError(409, "market_settings_conflict", "市场设置已更新，请重新执行")
+
+
 @router.post("/batch")
-def insights_batch(payload: InsightsBatchRequest):
+def insights_batch(payload: InsightsBatchRequest, db: Session = Depends(get_db)):
     """聚合返回行情 + K线摘要 + 最新建议"""
     if not payload.items:
         return []
 
+    scope = active_scope(db)
+    items = [
+        InsightItem(symbol=_scoped_symbol(it.symbol, it.market, scope), market=_parse_market(it.market).value)
+        for it in payload.items
+    ]
+
     # 1) 批量行情（按市场）
     market_items: dict[MarketCode, list[str]] = {}
-    for it in payload.items:
+    for it in items:
         market_code = _parse_market(it.market)
         market_items.setdefault(market_code, []).append(it.symbol)
 
     quotes_by_market: dict[MarketCode, dict[str, dict]] = {}
     for market_code, symbols in market_items.items():
         try:
-            items = md_quote_rows(symbols, market_code.value)
+            quotes = md_quote_rows(symbols, market_code.value)
         except Exception:
-            items = []
-        quotes_by_market[market_code] = {item["symbol"]: item for item in items}
+            quotes = []
+        quotes_by_market[market_code] = {quote["symbol"]: quote for quote in quotes}
 
-    # 2) K线摘要（逐只，带 60s 简易缓存）
+    # 2) K线摘要
     kline_by_symbol: dict[str, dict] = {}
-    now = time.time()
-    TTL = 60.0
-    # module-level cache
-    global _KLINE_CACHE
-    try:
-        _KLINE_CACHE
-    except NameError:
-        _KLINE_CACHE = {}
-    for it in payload.items:
+    for it in items:
         market_code = _parse_market(it.market)
-        cache_key = f"{market_code.value}:{it.symbol}"
-        cached = _KLINE_CACHE.get(cache_key)
-        summary = None
-        if cached and (now - cached[0] < TTL):
-            summary = cached[1]
-        else:
+        key = f"{market_code.value}:{it.symbol}"
+        cache_key = f"{scope.revision}:{scope.catalog_version}:{key}"
+        summary = _KLINE_CACHE.get(cache_key)
+        if summary is None:
             try:
-                collector = KlineCollector(market_code)
-                summary = collector.get_kline_summary(it.symbol)
+                summary = KlineCollector(market_code).get_kline_summary(it.symbol)
             except Exception:
                 summary = {}
-            _KLINE_CACHE[cache_key] = (now, summary)
-        kline_by_symbol[cache_key] = summary
+            _KLINE_CACHE.set(cache_key, summary)
+        kline_by_symbol[key] = summary
 
     # 3) 最新建议（建议池）
-    stock_keys = [(it.symbol, _parse_market(it.market).value) for it in payload.items]
+    stock_keys = [(it.symbol, _parse_market(it.market).value) for it in items]
     latest_sugs = get_latest_suggestions(stock_keys=stock_keys, include_expired=False)
 
     # 4) 合并返回
     results = []
-    for it in payload.items:
+    for it in items:
         market_code = _parse_market(it.market)
         quote = quotes_by_market.get(market_code, {}).get(it.symbol)
         results.append({
@@ -119,6 +132,7 @@ def insights_batch(payload: InsightsBatchRequest):
             "suggestion": latest_sugs.get(f"{market_code.value}:{it.symbol}"),
         })
 
+    _check_scope(scope, db)
     return results
 
 
@@ -147,7 +161,7 @@ def _parse_verdict(text: str) -> str:
 async def _fetch_fundamental_context(symbol: str, market: str, *, quotes=None) -> str:
     """基本面摘要:PE / 换手率 / 市值 / 今日振幅(取自实时行情,失败返回空)。"""
     try:
-        mc = MarketCode(market) if market in ("CN", "HK", "US") else MarketCode.CN
+        mc = MarketCode(market)
         rows = quotes if quotes is not None else await asyncio.to_thread(md_quote_rows, [symbol], mc.value)
         if not rows:
             return ""
@@ -174,14 +188,9 @@ async def _fetch_message_context(db: Session, symbol: str, market: str) -> str:
     """消息面摘要:近 3 天新闻/公告标题 + 本地最近 AI 建议/分析(失败降级为空)。"""
     parts: list[str] = []
     try:
-        from src.platform.marketdata.collectors.news_collector import NewsCollector
-
-        stock = db.query(Stock).filter(Stock.symbol == symbol).first()
+        stock = db.query(Stock).filter(Stock.symbol == symbol, Stock.market == market).first()
         name = stock.name if stock else symbol
-        collector = NewsCollector.from_database()
-        items = await collector.fetch_all(
-            symbols=[symbol], since_hours=72, symbol_names={symbol: name}
-        )
+        items = await asyncio.to_thread(md_news, [symbol], 72, {symbol: name}, market=market)
         items = sorted(items, key=lambda x: x.publish_time, reverse=True)[:5]
         if items:
             lines = [
@@ -204,6 +213,8 @@ async def _fetch_message_context(db: Session, symbol: str, market: str) -> str:
 @router.post("/add-position-eval")
 async def add_position_eval(req: AddPositionEvalRequest, db: Session = Depends(get_db)):
     """加仓快速评估:按服务端口径算摊薄成本 + 让 AI 给 适合/谨慎/不适合 结论。"""
+    scope = active_scope(db)
+    symbol = _scoped_symbol(req.symbol, req.market, scope)
     market = _parse_market(req.market).value
     cur_q = max(0.0, float(req.current_quantity or 0))
     cur_c = max(0.0, float(req.current_cost or 0))
@@ -222,17 +233,17 @@ async def add_position_eval(req: AddPositionEvalRequest, db: Session = Depends(g
     # 上下文:实时行情 + 基本面 + 技术面 + 消息面(新闻/公告/本地观点)
     async def quote_contexts():
         try:
-            rows = await asyncio.to_thread(md_quote_rows, [req.symbol], market)
+            rows = await asyncio.to_thread(md_quote_rows, [symbol], market)
         except Exception:
             rows = []
         return await asyncio.gather(
-            fetch_realtime_context(req.symbol, market, quotes=rows),
-            _fetch_fundamental_context(req.symbol, market, quotes=rows),
+            fetch_realtime_context(symbol, market, quotes=rows),
+            _fetch_fundamental_context(symbol, market, quotes=rows),
         )
     (realtime, fundamental), technical, message = await asyncio.gather(
         quote_contexts(),
-        fetch_technical_context(req.symbol, market),
-        _fetch_message_context(db, req.symbol, market),
+        fetch_technical_context(symbol, market),
+        _fetch_message_context(db, symbol, market),
     )
 
     holding_line = (
@@ -242,7 +253,7 @@ async def add_position_eval(req: AddPositionEvalRequest, db: Session = Depends(g
     )
     dilute_line = f",较现成本摊薄 {dilute_abs:.3f}({dilute_pct:.2f}%)" if is_add else ""
     user_content = (
-        f"标的 {market}:{req.symbol}\n"
+        f"标的 {market}:{symbol}\n"
         f"{holding_line}\n"
         f"拟{action} {add_q:.0f} 股 @ {add_p:.3f}\n"
         f"{action}后成本(单价) {new_cost:.3f}{dilute_line}\n"
@@ -261,6 +272,7 @@ async def add_position_eval(req: AddPositionEvalRequest, db: Session = Depends(g
         "风险: (一句话最大风险)"
     )
 
+    _check_scope(scope, db)
     try:
         client = get_configured_failover_client(db, req.model_id)
         content = await client.chat(system_prompt, user_content, temperature=0.3)
@@ -268,8 +280,9 @@ async def add_position_eval(req: AddPositionEvalRequest, db: Session = Depends(g
         logger.warning("AI 加仓评估失败: %s", exc)
         raise ai_api_error(exc) from exc
 
+    _check_scope(scope, db)
     return {
-        "symbol": req.symbol,
+        "symbol": symbol,
         "market": market,
         "action": action,
         "new_cost": round(new_cost, 4),
@@ -294,14 +307,10 @@ def _parse_tone(text: str) -> str:
     return "中性"
 
 
-async def _fetch_recent_announcements(symbol: str, name: str, limit: int = 5) -> list[dict]:
+async def _fetch_recent_announcements(symbol: str, name: str, limit: int = 5, *, market: str) -> list[dict]:
     """取近 7 天公告/新闻(优先东财公告),失败返回 []。"""
     try:
-        from src.platform.marketdata.collectors.news_collector import NewsCollector
-
-        items = await NewsCollector.from_database().fetch_all(
-            symbols=[symbol], since_hours=168, symbol_names={symbol: name}
-        )
+        items = await asyncio.to_thread(md_news, [symbol], 168, {symbol: name}, market=market)
         anns = [it for it in items if it.source == "eastmoney"] or items
         anns = sorted(anns, key=lambda x: x.publish_time, reverse=True)[:limit]
         return [
@@ -326,17 +335,23 @@ class AnnouncementEvalRequest(BaseModel):
 @router.post("/announcement-eval")
 async def announcement_eval(req: AnnouncementEvalRequest, db: Session = Depends(get_db)):
     """近期公告 → AI 逐条判利好/利空/中性 + 一句话。降级:无全文则用标题。"""
+    scope = active_scope(db)
+    symbol = _scoped_symbol(req.symbol, req.market, scope)
     market = _parse_market(req.market).value
-    cache_key = f"{market}:{req.symbol}"
+    definition = get_market(market)
+    if not definition or not definition.sources.get("news"):
+        return {"symbol": symbol, "market": market, "items": []}
+    cache_key = f"{scope.revision}:{scope.catalog_version}:{market}:{symbol}"
     cached = _ANN_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    stock = db.query(Stock).filter(Stock.symbol == req.symbol).first()
-    name = stock.name if stock else req.symbol
-    anns = await _fetch_recent_announcements(req.symbol, name)
+    stock = db.query(Stock).filter(Stock.symbol == symbol, Stock.market == market).first()
+    name = stock.name if stock else symbol
+    anns = await _fetch_recent_announcements(symbol, name, market=market)
+    _check_scope(scope, db)
     if not anns:
-        result = {"symbol": req.symbol, "market": market, "items": []}
+        result = {"symbol": symbol, "market": market, "items": []}
         _ANN_CACHE.set(cache_key, result, ttl_sec=600)  # 无数据短缓存
         return result
 
@@ -349,7 +364,7 @@ async def announcement_eval(req: AnnouncementEvalRequest, db: Session = Depends(
         "你是 A股公告解读助手。对每条公告判断对股价的影响倾向(利好/利空/中性)并给一句话理由,"
         "只依据给定信息、不臆造。严格逐条一行,格式: 序号|利好或利空或中性|一句话"
     )
-    user_content = f"标的 {name}({market}:{req.symbol}) 近期公告:\n{listing}"
+    user_content = f"标的 {name}({market}:{symbol}) 近期公告:\n{listing}"
     try:
         content = await get_configured_failover_client(db, req.model_id).chat(
             system_prompt, user_content, temperature=0.2
@@ -369,6 +384,7 @@ async def announcement_eval(req: AnnouncementEvalRequest, db: Session = Depends(
     for i, a in enumerate(top):
         tone, note = tone_map.get(i, ("中性", ""))
         items.append({"title": a["title"], "time": a["time"], "tone": tone, "summary": note})
-    result = {"symbol": req.symbol, "market": market, "items": items}
+    result = {"symbol": symbol, "market": market, "items": items}
+    _check_scope(scope, db)
     _ANN_CACHE.set(cache_key, result)
     return result

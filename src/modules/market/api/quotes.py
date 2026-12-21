@@ -1,9 +1,11 @@
 import asyncio
 import logging
+from threading import Lock
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
+from src.platform.markets.scope import active_scope, require_enabled
 from src.platform.marketdata.marketdata_client import md_quote_rows
 from src.platform.marketdata.models import MarketCode
 from src.platform.marketdata.quote_display import daily_quote_fields
@@ -11,6 +13,7 @@ from src.web.errors import api_error
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+_BATCH_TIMEOUT_SECONDS = 15
 
 
 class QuoteItem(BaseModel):
@@ -75,8 +78,9 @@ def _quote_to_response(symbol: str, market: MarketCode, quote: dict | None) -> d
 @router.get("/{symbol}")
 async def get_quote(symbol: str, market: str = "CN"):
     """获取单只股票实时行情"""
-    market_code = _parse_market(market)
+    market_code = _parse_market(require_enabled(active_scope(), market))
     rows = await asyncio.to_thread(md_quote_rows, [symbol], market_code.value)
+    require_enabled(active_scope(), market_code.value)
     if not rows:
         raise api_error(404, "quote_not_found", "行情不存在")
     quote_map = {item.get("symbol"): item for item in rows}
@@ -92,29 +96,45 @@ async def get_quotes_batch(payload: QuoteBatchRequest):
     if not payload.items:
         return []
 
+    scope = active_scope()
     market_items: dict[MarketCode, list[str]] = {}
     for item in payload.items:
         market_code = _parse_market(item.market)
-        market_items.setdefault(market_code, []).append(item.symbol)
+        if scope.contains(market_code.value):
+            market_items.setdefault(market_code, []).append(item.symbol)
 
     quotes_by_market: dict[MarketCode, dict[str, dict]] = {}
     async def load(market_code, symbols):
+        partial: list[dict] = []
+        partial_lock = Lock()
+
+        def publish_partial(rows: list[dict]) -> None:
+            nonlocal partial
+            with partial_lock:
+                partial = rows
+
         try:
             return market_code, await asyncio.wait_for(
-                asyncio.to_thread(md_quote_rows, list(dict.fromkeys(symbols)), market_code.value),
-                timeout=15,
+                asyncio.to_thread(md_quote_rows, list(dict.fromkeys(symbols)), market_code.value,
+                                  on_partial=publish_partial),
+                timeout=_BATCH_TIMEOUT_SECONDS,
             )
         except Exception:
             logger.warning("Batch quotes unavailable for market %s", market_code.value, exc_info=True)
-            return market_code, []
+            with partial_lock:
+                return market_code, partial
 
     for market_code, rows in await asyncio.gather(*(load(market, symbols) for market, symbols in market_items.items())):
         quotes_by_market[market_code] = {item.get("symbol"): item for item in rows}
 
+    scope = active_scope()
     results = []
     for item in payload.items:
         market_code = _parse_market(item.market)
         quote = quotes_by_market.get(market_code, {}).get(item.symbol)
-        results.append(_quote_to_response(item.symbol, market_code, quote))
+        row = _quote_to_response(item.symbol, market_code, quote if scope.contains(market_code.value) else None)
+        if not scope.contains(market_code.value):
+            row["error_code"] = "market_disabled"
+        results.append(row)
 
     return results

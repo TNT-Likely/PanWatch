@@ -371,6 +371,38 @@ def test_market_research_tools_use_marketdata_contracts(monkeypatch):
     engine.dispose()
 
 
+def test_assistant_market_tools_read_current_scope_before_fetching(monkeypatch):
+    from src.platform.markets.scope import read_scope, store_preferences
+
+    engine, session = _session()
+    registry = assistant_tools.build_panwatch_tool_registry(session)
+    before = read_scope(session)
+    store_preferences(session, revision=before.revision, catalog_version=before.catalog_version,
+                      enabled_ids=["US"], base_currency="CNY")
+    session.commit()
+    fetched = []
+
+    async def hot_stocks(*, market, **_kwargs):
+        fetched.append(market)
+        return []
+
+    monkeypatch.setattr(assistant_tools, "_discovery_collector", lambda: SimpleNamespace(fetch_hot_stocks=hot_stocks))
+    for name, arguments in [
+        ("get_hot_stocks", {"market": "CN"}),
+        ("get_hot_boards", {}),
+        ("get_board_stocks", {"board_code": "BK0500"}),
+        ("get_dragon_tiger", {"date": "2026-09-15"}),
+    ]:
+        result = asyncio.run(registry.execute(name, _request(), arguments))
+        assert result.error_code == "market_disabled"
+
+    result = asyncio.run(registry.execute("get_hot_stocks", _request(), {}))
+    assert result.ok and result.data["market"] == "US"
+    assert fetched == ["US"]
+    session.close()
+    engine.dispose()
+
+
 def test_kline_summary_tool_returns_compact_summary(monkeypatch):
     class _Collector:
         def __init__(self, _market):

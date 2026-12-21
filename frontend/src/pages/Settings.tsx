@@ -1,10 +1,10 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
+import { MarketSettingsSection } from '@/components/MarketSettingsSection'
 import { useState, useEffect, useRef } from 'react'
 import { Check, Eye, EyeOff, Plus, Pencil, Trash2, Star, Send, Cpu, Play, Download, Upload, Radar, AlertTriangle, Palette } from 'lucide-react'
-import { fetchAPI, type AIService, type AIModel, type NotifyChannel } from '@panwatch/api'
+import { fetchAPI, type AIService, type AIModel, type NotifyChannel, type AIProxyMode, type AIModelType, type AIThinkingMode, type AIThinkingProtocol, type FailoverChainItem } from '@panwatch/api'
 import { useAvatar, saveAvatar, fileToAvatarDataUrl } from '@/hooks/use-avatar'
 import { buildTemplateImportFeedback, type TemplateImportSummary } from '@/lib/template-import-feedback'
-import PatSection from '@/components/PatSection'
 import MobileConnectionSection from '@/components/MobileConnectionSection'
 import { useGuidedTour } from '@/components/onboarding/GuidedTour'
 import { UserAvatar } from '@/components/UserAvatar'
@@ -88,12 +88,19 @@ interface ServiceForm {
   name: string
   base_url: string
   api_key: string
+  proxy_mode: AIProxyMode
 }
 
 interface ModelForm {
   name: string
   service_id: number | null
   model: string
+  model_type: AIModelType
+  thinking_mode: AIThinkingMode
+  thinking_protocol: AIThinkingProtocol
+  allow_failover: boolean
+  failover_priority: string
+  request_timeout_seconds: string
 }
 
 interface ChannelForm {
@@ -178,8 +185,18 @@ const CHANNEL_TYPE_FIELDS: Record<string, ChannelTypeDef> = {
   },
 }
 
-const emptyServiceForm: ServiceForm = { name: '', base_url: '', api_key: '' }
-const emptyModelForm: ModelForm = { name: '', service_id: null, model: '' }
+const emptyServiceForm: ServiceForm = { name: '', base_url: '', api_key: '', proxy_mode: 'inherit' }
+const emptyModelForm: ModelForm = {
+  name: '',
+  service_id: null,
+  model: '',
+  model_type: 'chat',
+  thinking_mode: 'default',
+  thinking_protocol: 'auto',
+  allow_failover: true,
+  failover_priority: '100',
+  request_timeout_seconds: '',
+}
 const emptyChannelForm: ChannelForm = { name: '', type: 'telegram', config: {} }
 
 export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () => void }) {
@@ -190,6 +207,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
   const { preference: marketColorPreference, setPreference: setMarketColorPreference } = useMarketColors()
   const [settings, setSettings] = useState<Setting[]>([])
   const [services, setServices] = useState<AIService[]>([])
+  const [failoverChain, setFailoverChain] = useState<FailoverChainItem[]>([])
   const [channels, setChannels] = useState<NotifyChannel[]>([])
   const [version, setVersion] = useState<string>('')
   const [loading, setLoading] = useState(true)
@@ -262,6 +280,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
     const results = await Promise.allSettled([
       fetchAPI<Setting[]>('/settings').then(publish(setSettings)).finally(() => { if (current()) setLoading(false) }),
       fetchAPI<AIService[]>('/providers/services').then(publish(setServices)),
+      fetchAPI<{ chain: FailoverChainItem[] }>('/providers/failover-preview?purpose=research').then(publish(data => setFailoverChain(data?.chain || []))),
       fetchAPI<NotifyChannel[]>('/channels').then(publish(setChannels)),
       fetchAPI<{ version: string }>('/settings/version').then(publish(data => setVersion(data.version))),
       fetchAPI<AgentsHealth>('/agents/health').then(publish(setHealth)),
@@ -395,7 +414,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
   // Service CRUD
   const openServiceDialog = (svc?: AIService) => {
     if (svc) {
-      setServiceForm({ name: svc.name, base_url: svc.base_url, api_key: svc.api_key })
+      setServiceForm({ name: svc.name, base_url: svc.base_url, api_key: svc.api_key, proxy_mode: svc.proxy_mode || 'inherit' })
       setEditServiceId(svc.id)
     } else {
       setServiceForm(emptyServiceForm)
@@ -510,7 +529,17 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
   // Model CRUD
   const openModelDialog = (serviceId?: number, model?: AIModel) => {
     if (model) {
-      setModelForm({ name: model.name, service_id: model.service_id, model: model.model })
+      setModelForm({
+        name: model.name,
+        service_id: model.service_id,
+        model: model.model,
+        model_type: model.model_type || 'chat',
+        thinking_mode: model.thinking_mode || 'default',
+        thinking_protocol: model.thinking_protocol || 'auto',
+        allow_failover: model.allow_failover ?? true,
+        failover_priority: String(model.failover_priority ?? 100),
+        request_timeout_seconds: model.request_timeout_seconds != null ? String(model.request_timeout_seconds) : '',
+      })
       setEditModelId(model.id)
     } else {
       setModelForm({ ...emptyModelForm, service_id: serviceId ?? null })
@@ -521,10 +550,22 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
 
   const saveModel = async () => {
     try {
+      const timeoutVal = modelForm.request_timeout_seconds.trim()
+      const payload = {
+        name: modelForm.name,
+        service_id: modelForm.service_id,
+        model: modelForm.model,
+        model_type: modelForm.model_type,
+        thinking_mode: modelForm.thinking_mode,
+        thinking_protocol: modelForm.thinking_protocol,
+        allow_failover: modelForm.model_type === 'chat' ? modelForm.allow_failover : false,
+        failover_priority: Math.max(1, Math.min(9999, Number(modelForm.failover_priority) || 100)),
+        request_timeout_seconds: timeoutVal ? Math.max(15, Math.min(300, Number(timeoutVal))) : null,
+      }
       if (editModelId) {
-        await fetchAPI(`/providers/models/${editModelId}`, { method: 'PUT', body: JSON.stringify(modelForm) })
+        await fetchAPI(`/providers/models/${editModelId}`, { method: 'PUT', body: JSON.stringify(payload) })
       } else {
-        await fetchAPI('/providers/models', { method: 'POST', body: JSON.stringify(modelForm) })
+        await fetchAPI('/providers/models', { method: 'POST', body: JSON.stringify(payload) })
       }
       setModelDialogOpen(false)
       load()
@@ -556,8 +597,26 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
   const testModel = async (id: number) => {
     setTestingModel(id)
     try {
-      await fetchAPI(`/providers/models/${id}/test`, { method: 'POST', timeoutMs: 60000 })
-      toast(configT('configuration:settingsPage.messages.modelTested'), 'success')
+      const res = await fetchAPI<{
+        ok: boolean
+        latency_ms?: number
+        thinking_mode?: string
+        reasoning_tokens?: number
+        has_reasoning_content?: boolean
+        thinking_effective?: boolean
+      }>(`/providers/models/${id}/test`, { method: 'POST', timeoutMs: 60000 })
+      if (res?.latency_ms != null) {
+        const thinking = res.has_reasoning_content
+          ? configT('configuration:settingsPage.messages.modelTestedThinkingDetected', { tokens: res.reasoning_tokens || 0 })
+          : res.thinking_mode === 'off'
+            ? configT(res.thinking_effective === true
+              ? 'configuration:settingsPage.messages.modelTestedThinkingOff'
+              : 'configuration:settingsPage.messages.modelTestedThinkingNotConfirmed')
+            : ''
+        toast(configT('configuration:settingsPage.messages.modelTestedDetail', { latency: res.latency_ms, thinking }), res.thinking_effective === false ? 'info' : 'success')
+      } else {
+        toast(configT('configuration:settingsPage.messages.modelTested'), 'success')
+      }
     } catch (e) {
       toast(e instanceof Error ? e.message : configT('configuration:settingsPage.messages.testFailed'), 'error')
     } finally {
@@ -683,9 +742,9 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
     { id: 'sec-mobile', label: configT('configuration:mobile.title') },
     { id: 'sec-ai', label: configT('configuration:settingsPage.nav.ai'), hint: `${services.length} ${configT('configuration:settingsPage.hero.providers')} / ${allModels.length} ${configT('configuration:settingsPage.hero.models')}` },
     { id: 'sec-notify', label: configT('configuration:settingsPage.nav.notifications'), hint: `${enabledChannels.length}/${channels.length} ${configT('configuration:settingsPage.hero.channelsEnabled')}` },
+    { id: 'sec-markets', label: configT('configuration:marketPreferences.title') },
     { id: 'sec-system', label: configT('configuration:settingsPage.nav.system'), hint: health?.timezone ? `TZ ${health.timezone}` : undefined },
     { id: 'sec-appearance', label: configT('configuration:settingsPage.nav.appearance') },
-    { id: 'sec-pat', label: configT('configuration:settingsPage.nav.pat') },
   ]
 
   const scrollTo = (id: string) => {
@@ -809,12 +868,31 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
             <p className="text-[13px] text-muted-foreground text-center py-6">{configT('configuration:settingsPage.ai.empty')}</p>
           ) : (
             <div className="space-y-4">
+              {failoverChain.length > 0 && (
+                <div className="rounded-lg border border-border/60 bg-background/60 px-3 py-2 text-[11px]">
+                  <span className="font-medium text-muted-foreground mr-2">{configT('configuration:settingsPage.ai.failoverChain')}</span>
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    {failoverChain.map((item, idx) => (
+                      <span key={item.id} className="inline-flex items-center gap-1">
+                        {idx > 0 && <span className="text-muted-foreground">→</span>}
+                        <span className="rounded bg-accent px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                          {item.is_primary ? `${configT('configuration:settingsPage.ai.failoverPrimary')}: ` : `#${idx} `}{item.label}
+                        </span>
+                      </span>
+                    ))}
+                  </span>
+                </div>
+              )}
               {services.map(svc => (
                 <div key={svc.id} className="rounded-xl bg-accent/30 overflow-hidden">
                   {/* Service header */}
                   <div className="flex items-center justify-between p-3.5">
                     <div className="min-w-0">
-                      <span className="text-[13px] font-medium text-foreground">{svc.name}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-medium text-foreground">{svc.name}</span>
+                        {svc.proxy_mode === 'direct' && <span className="rounded bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">{configT('configuration:settingsPage.ai.proxyDirect')}</span>}
+                        {svc.proxy_mode === 'proxy' && <span className="rounded bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">{configT('configuration:settingsPage.ai.proxyProxy')}</span>}
+                      </div>
                       <p className="text-[11px] text-muted-foreground mt-0.5 truncate font-mono">{svc.base_url}</p>
                     </div>
                     <div className="flex items-center gap-1 flex-shrink-0">
@@ -842,11 +920,26 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
                     <div className="px-3.5 pb-3.5 space-y-1.5">
                       {svc.models.map(m => (
                         <div key={m.id} className="flex items-center justify-between px-3 py-2 rounded-lg bg-background/60">
-                          <div className="flex items-center gap-2">
-                            {m.is_default && <Star className="w-3 h-3 text-amber-500" />}
-                            <Cpu className="w-3 h-3 text-muted-foreground" />
-                            <span className="text-[12px] font-medium text-foreground">{m.name}</span>
-                            <span className="text-[11px] text-muted-foreground font-mono">{m.model}</span>
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            {m.is_default && <Star className="w-3 h-3 text-amber-500 shrink-0" />}
+                            <Cpu className="w-3 h-3 text-muted-foreground shrink-0" />
+                            <span className="text-[12px] font-medium text-foreground truncate">{m.name}</span>
+                            <span className="text-[11px] text-muted-foreground font-mono truncate">{m.model}</span>
+                            {m.thinking_mode && m.thinking_mode !== 'default' && (
+                              <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+                                {configT(`configuration:settingsPage.ai.thinkingBadges.${m.thinking_mode}`)}
+                              </span>
+                            )}
+                            {m.model_type && m.model_type !== 'chat' && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-400">
+                                {configT(`configuration:settingsPage.ai.typeBadges.${m.model_type}`)}
+                              </span>
+                            )}
+                            {m.allow_failover === false && (
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                {configT('configuration:settingsPage.ai.noFailoverBadge')}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-0.5">
                             <Button
@@ -944,6 +1037,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
           )}
         </section>
 
+        <MarketSettingsSection />
         {/* General Settings */}
         {settings.length > 0 && (
           <section id="sec-system" className="card p-4 md:p-6 lg:col-span-12">
@@ -1073,9 +1167,6 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
         </section>
 
         <MobileConnectionSection onOpen={onConnectPhone} />
-
-        {/* MCP 访问令牌 */}
-        <PatSection className="lg:col-span-7" />
 
       </div>
 
@@ -1237,6 +1328,17 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
                 </Button>
               </div>
             </div>
+            <div>
+              <Label htmlFor="service-proxy-mode">{configT('configuration:settingsPage.dialogs.proxyMode')}</Label>
+              <Select value={serviceForm.proxy_mode} onValueChange={val => setServiceForm({ ...serviceForm, proxy_mode: val as AIProxyMode })}>
+                <SelectTrigger id="service-proxy-mode" aria-label={configT('configuration:settingsPage.dialogs.proxyMode')}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="inherit">{configT('configuration:settingsPage.dialogs.proxyInherit')}</SelectItem>
+                  <SelectItem value="direct">{configT('configuration:settingsPage.dialogs.proxyDirect')}</SelectItem>
+                  <SelectItem value="proxy">{configT('configuration:settingsPage.dialogs.proxyForce')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={() => setServiceDialogOpen(false)}>{configT('configuration:settingsPage.dialogs.cancel')}</Button>
               <Button onClick={saveService} disabled={!serviceForm.name || !serviceForm.base_url}>
@@ -1249,7 +1351,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
 
       {/* Model Dialog */}
       <Dialog open={modelDialogOpen} onOpenChange={setModelDialogOpen}>
-        <DialogContent data-tour="model-form">
+        <DialogContent data-tour="model-form" className="max-h-[85dvh] overflow-y-auto scrollbar">
           <DialogHeader>
             <DialogTitle>{editModelId ? configT('configuration:settingsPage.dialogs.modelEdit') : configT('configuration:settingsPage.dialogs.modelAdd')}</DialogTitle>
             <DialogDescription>{configT('configuration:settingsPage.dialogs.modelDescription')}</DialogDescription>
@@ -1262,7 +1364,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
                 value={modelForm.service_id?.toString() ?? ''}
                 onValueChange={val => setModelForm({ ...modelForm, service_id: val ? parseInt(val) : null })}
               >
-                <SelectTrigger>
+                <SelectTrigger aria-label={configT('configuration:settingsPage.dialogs.provider')}>
                   <SelectValue placeholder={configT('configuration:settingsPage.dialogs.providerSelect')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -1290,6 +1392,62 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
                 className="font-mono"
               />
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="model-thinking-mode">{configT('configuration:settingsPage.dialogs.thinkingMode')}</Label>
+                <Select value={modelForm.thinking_mode} onValueChange={val => setModelForm({ ...modelForm, thinking_mode: val as AIThinkingMode })}>
+                  <SelectTrigger id="model-thinking-mode" aria-label={configT('configuration:settingsPage.dialogs.thinkingMode')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">{configT('configuration:settingsPage.dialogs.thinkingDefault')}</SelectItem>
+                    <SelectItem value="off">{configT('configuration:settingsPage.dialogs.thinkingOff')}</SelectItem>
+                    <SelectItem value="low">{configT('configuration:settingsPage.dialogs.thinkingLow')}</SelectItem>
+                    <SelectItem value="on">{configT('configuration:settingsPage.dialogs.thinkingOn')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="model-type">{configT('configuration:settingsPage.dialogs.modelType')}</Label>
+                <Select value={modelForm.model_type} onValueChange={val => setModelForm({ ...modelForm, model_type: val as AIModelType, allow_failover: val === 'chat' ? modelForm.allow_failover : false })}>
+                  <SelectTrigger id="model-type" aria-label={configT('configuration:settingsPage.dialogs.modelType')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="chat">{configT('configuration:settingsPage.dialogs.modelTypeChat')}</SelectItem>
+                    <SelectItem value="vision">{configT('configuration:settingsPage.dialogs.modelTypeVision')}</SelectItem>
+                    <SelectItem value="specialized">{configT('configuration:settingsPage.dialogs.modelTypeSpecialized')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/60 px-3 py-2">
+              <Label htmlFor="model-allow-failover">{configT('configuration:settingsPage.dialogs.allowFailover')}</Label>
+              <Switch id="model-allow-failover" disabled={modelForm.model_type !== 'chat'} checked={modelForm.model_type === 'chat' && modelForm.allow_failover} onCheckedChange={checked => setModelForm({ ...modelForm, allow_failover: checked })} />
+            </div>
+            {modelForm.model_type === 'chat' && modelForm.allow_failover && (
+              <div>
+                <Label htmlFor="model-failover-priority">{configT('configuration:settingsPage.dialogs.failoverPriority')}</Label>
+                <Input id="model-failover-priority" type="number" min={1} max={9999} value={modelForm.failover_priority} onChange={e => setModelForm({ ...modelForm, failover_priority: e.target.value })} />
+              </div>
+            )}
+            <details className="rounded-lg border border-border/60 p-3">
+              <summary className="cursor-pointer text-xs font-medium text-muted-foreground">{configT('configuration:settingsPage.dialogs.modelAdvanced')}</summary>
+              <div className="mt-3 space-y-3">
+                <div>
+                  <Label htmlFor="model-thinking-protocol">{configT('configuration:settingsPage.dialogs.thinkingProtocol')}</Label>
+                  <Select value={modelForm.thinking_protocol} onValueChange={val => setModelForm({ ...modelForm, thinking_protocol: val as AIThinkingProtocol })}>
+                    <SelectTrigger id="model-thinking-protocol" aria-label={configT('configuration:settingsPage.dialogs.thinkingProtocol')}><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{configT('configuration:settingsPage.dialogs.protocolAuto')}</SelectItem>
+                      <SelectItem value="enable_thinking">{configT('configuration:settingsPage.dialogs.protocolEnableThinking')}</SelectItem>
+                      <SelectItem value="openai_reasoning">{configT('configuration:settingsPage.dialogs.protocolOpenaiReasoning')}</SelectItem>
+                      <SelectItem value="zhipu_thinking">{configT('configuration:settingsPage.dialogs.protocolZhipuThinking')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="model-request-timeout">{configT('configuration:settingsPage.dialogs.requestTimeout')}</Label>
+                  <Input id="model-request-timeout" type="number" min={15} max={300} placeholder="120" value={modelForm.request_timeout_seconds} onChange={e => setModelForm({ ...modelForm, request_timeout_seconds: e.target.value })} />
+                </div>
+              </div>
+            </details>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={() => setModelDialogOpen(false)}>{configT('configuration:settingsPage.dialogs.cancel')}</Button>
               <Button onClick={saveModel} disabled={!modelForm.model || !modelForm.service_id}>

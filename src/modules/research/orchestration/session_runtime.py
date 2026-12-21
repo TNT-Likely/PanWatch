@@ -94,6 +94,7 @@ async def run_groups(prepared, policy, model, budget, *, publish_event, complete
     return ResearchResult(
         run_id=prepared.run_id, graph=policy.graph, status=status, completion=completion,
         recommendations=recommendations, artifacts=[a for result in results for a in result.artifacts],
-        reason=next((result.reason for result in results if result.completion not in {"complete", "skipped"}), ""),
+        reason=next((result.reason for result in results if result.completion not in {"complete", "skipped"}
+                     and result.reason), ""),
         group_failures=failures, usage=budget.snapshot(),
     )

@@ -1,12 +1,30 @@
 """Serializable research inputs and artifacts, independent of any application."""
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, FiniteFloat, model_validator
 
 Role = Literal["gate", "execution", "technical", "flow", "events", "bull", "bear", "manager", "strategy", "risk", "decision"]
 Action = Literal["buy", "add", "reduce", "sell", "hold", "watch", "avoid"]
+
+
+def _summary_prose(value: Any) -> str:
+    if isinstance(value, dict):
+        return "\n".join(f"{key}: {part}" for key, item in value.items() if (part := _summary_prose(item)))
+    if isinstance(value, list):
+        return "；".join(part for item in value if (part := _summary_prose(item)))
+    return "" if value is None else str(value).strip()
+
+
+def _flatten_summary(value: Any) -> Any:
+    # Only prose fields can accept structured summaries. Evidence and verdicts retain their own contracts.
+    if isinstance(value, (dict, list, str)):
+        return _summary_prose(value)
+    return value
+
+
+_Summary = Annotated[str, BeforeValidator(_flatten_summary)]
 
 
 class Contract(BaseModel):
@@ -116,7 +134,7 @@ class Recommendation(Contract):
 
 class SessionNote(Contract):
     stock_key: str
-    summary: str = Field(min_length=1)
+    summary: _Summary = Field(min_length=1)
     upside: str = ""
     downside: str = ""
     prior_verdict: Literal["confirmed", "refuted", "mixed", "unresolved", "no_prior"] = "no_prior"
@@ -124,7 +142,7 @@ class SessionNote(Contract):
 
 
 class RoleReport(Contract):
-    summary: str = Field(min_length=1)
+    summary: _Summary = Field(min_length=1)
     claims: list[Claim] = Field(default_factory=list)
     accepted_claim_ids: list[str] = Field(default_factory=list)
     issues: list[Issue] = Field(default_factory=list)
@@ -171,7 +189,8 @@ class ResearchPolicy(Contract):
     max_tools: int = Field(default=6, ge=0, le=30)
     max_tool_rounds: int = Field(default=1, ge=0, le=2)
     concurrency: int = Field(default=3, ge=1, le=6)
-    deadline_seconds: float = Field(default=600, gt=0, le=600)
+    deadline_seconds: float = Field(default=600, gt=0, le=900)
+    thinking_mode: Literal["model_default", "off", "low", "on"] = "model_default"
     max_output_tokens: int = Field(default=16000, ge=128)
     max_input_chars: int = Field(default=250000, ge=1000, le=250000)
     max_total_tokens: int = Field(default=800000, ge=1000, le=1000000)

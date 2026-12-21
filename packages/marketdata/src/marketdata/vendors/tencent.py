@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -30,13 +31,15 @@ def _to_float(value: str | None) -> float | None:
         return None
 
 
-def _parse_line(line: str, market: str) -> Quote | None:
+def _parse_line(line: str, market: str, *, layout: str | None = None,
+                timezone: str | None = None) -> Quote | None:
+    layout = layout or {"CN": "cn_equity", "HK": "hk_equity", "US": "us_equity"}.get(market)
     if '=""' in line or not line.strip():
         return None
     try:
         _, value = line.split('="', 1)
         parts = value.rstrip('";').split("~")
-        if len(parts) < 35:
+        if len(parts) < 36:
             return None
 
         turnover = 0.0
@@ -46,8 +49,11 @@ def _parse_line(line: str, market: str) -> Quote | None:
                 turnover = _to_float(tp[2]) or 0.0
 
         symbol = parts[2]
-        if "." in symbol and not symbol.startswith("."):
-            symbol = symbol.split(".")[0]
+        if layout == "us_equity":
+            for suffix in (".OQ", ".N", ".AM"):
+                if symbol.endswith(suffix):
+                    symbol = symbol.removesuffix(suffix)
+                    break
 
         turnover_rate = _to_float(parts[38]) if len(parts) > 39 else None
         pe_ratio = _to_float(parts[39]) if len(parts) > 39 else None
@@ -59,12 +65,12 @@ def _parse_line(line: str, market: str) -> Quote | None:
         source_timestamp = None
         # CN/HK source field 30 contains the exchange-local quote date/time.
         # US field 30 also carries the session date, but no UTC offset.
-        if market == "US":
+        if layout == "us_equity":
             try:
                 quote_date = date.fromisoformat(parts[30].split(" ", 1)[0])
             except ValueError:
                 pass
-        if market in ("CN", "HK"):
+        if layout in ("cn_equity", "hk_equity"):
             for fmt, length in (("%Y%m%d", 8), ("%Y/%m/%d", 10), ("%Y-%m-%d", 10)):
                 try:
                     quote_date = datetime.strptime(parts[30][:length], fmt).date()
@@ -72,11 +78,11 @@ def _parse_line(line: str, market: str) -> Quote | None:
                 except ValueError:
                     continue
 
-        if market in ("CN", "HK"):
+        if layout in ("cn_equity", "hk_equity"):
             for fmt in ("%Y%m%d%H%M%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
                 try:
                     source_timestamp = datetime.strptime(parts[30], fmt).replace(
-                        tzinfo=ZoneInfo("Asia/Shanghai" if market == "CN" else "Asia/Hong_Kong")
+                        tzinfo=ZoneInfo(timezone or ("Asia/Shanghai" if layout == "cn_equity" else "Asia/Hong_Kong"))
                     )
                     break
                 except ValueError:
@@ -137,12 +143,14 @@ def fetch_raw(tencent_symbols: list[str]) -> list[dict]:
     """
     out: list[dict] = []
     for line in _fetch_lines(tencent_symbols):
-        prefix = line.strip().split("=", 1)[0].removeprefix("v_")[:2].lower()
+        vendor_symbol = line.strip().split("=", 1)[0].removeprefix("v_")
+        prefix = vendor_symbol[:2].lower()
         market = {"sh": "CN", "sz": "CN", "hk": "HK", "us": "US"}.get(prefix, "")
         q = _parse_line(line, market)
         if q and q.current_price > 0:
             out.append({
                 "symbol": q.symbol,
+                "vendor_symbol": vendor_symbol,
                 "name": q.name,
                 "current_price": q.current_price,
                 "change_pct": q.change_pct,
@@ -161,14 +169,26 @@ class TencentQuoteVendor(QuoteVendor):
     name = "tencent"
     supports_markets = {"CN", "HK", "US"}
 
+    def supports(self, market: str, protocol: dict) -> bool:
+        return super().supports(market, protocol) or bool(
+            protocol.get("prefix") and protocol.get("layout") in {"cn_equity", "hk_equity", "us_equity"}
+        )
+
     def fetch(self, symbols: list[Symbol], config: dict) -> list[Quote]:
         if not symbols:
             return []
         market = symbols[0].market.value
-        codes = [s.to_tencent() for s in symbols]
+        protocol = config.get("market_protocol", {})
+        prefix = protocol.get("prefix")
+        encoded = {f"{prefix}{s.code}" if prefix else s.to_tencent(): s.code for s in symbols}
+        requested = {s.code.upper(): s.code for s in symbols}
         out: list[Quote] = []
-        for line in _fetch_lines(codes):
-            q = _parse_line(line, market)
-            if q and q.current_price > 0:
-                out.append(q)
+        for line in _fetch_lines(list(encoded)):
+            q = _parse_line(line, market, layout=protocol.get("layout"), timezone=protocol.get("timezone"))
+            response_code = line.strip().split("=", 1)[0].removeprefix("v_")
+            symbol = encoded.get(response_code)
+            if symbol is None and q:
+                symbol = requested.get(q.symbol.upper())
+            if q and symbol and q.current_price > 0:
+                out.append(replace(q, symbol=symbol))
         return out

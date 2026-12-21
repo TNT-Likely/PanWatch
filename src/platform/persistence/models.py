@@ -27,6 +27,7 @@ class AIService(Base):
     name = Column(String, nullable=False)  # "OpenAI", "智谱", "DeepSeek"
     base_url = Column(String, nullable=False)
     api_key = Column(String, default="")
+    proxy_mode = Column(String, nullable=False, default="inherit", server_default="inherit")
     created_at = Column(DateTime, server_default=func.now())
 
     models = relationship(
@@ -46,6 +47,12 @@ class AIModel(Base):
     )
     model = Column(String, nullable=False)  # 实际模型标识，如 "glm-4-flash"
     is_default = Column(Boolean, default=False)
+    model_type = Column(String, nullable=False, default="chat", server_default="chat")
+    thinking_mode = Column(String, nullable=False, default="default", server_default="default")
+    thinking_protocol = Column(String, nullable=False, default="auto", server_default="auto")
+    allow_failover = Column(Boolean, nullable=False, default=True, server_default=text("1"))
+    failover_priority = Column(Integer, nullable=False, default=100, server_default="100")
+    request_timeout_seconds = Column(Integer, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     service = relationship("AIService", back_populates="models")
@@ -71,6 +78,7 @@ class Account(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String, nullable=False)  # 账户名称，如 "招商证券"、"华泰证券"
     available_funds = Column(Float, default=0)  # 可用资金
+    cash_currency = Column(String(3), nullable=False, default="CNY", server_default="CNY")
     enabled = Column(Boolean, default=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
@@ -290,13 +298,14 @@ class AnalysisHistory(Base):
     __tablename__ = "analysis_history"
     __table_args__ = (
         UniqueConstraint(
-            "agent_name", "stock_symbol", "analysis_date", name="uq_agent_stock_date"
+            "agent_name", "stock_symbol", "stock_market", "analysis_date", name="uq_agent_stock_market_date"
         ),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     agent_name = Column(String, nullable=False)  # "daily_report" / "premarket_outlook"
     stock_symbol = Column(String, nullable=False)  # 股票代码，"*" 表示全部
+    stock_market = Column(String, nullable=False, default="", server_default="")
     analysis_date = Column(String, nullable=False)  # 分析日期 "YYYY-MM-DD"
     title = Column(String, default="")  # 分析标题
     content = Column(String, nullable=False)  # AI 分析结果

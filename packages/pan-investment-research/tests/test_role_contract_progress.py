@@ -92,3 +92,99 @@ def test_monetary_range_guidance_distinguishes_lower_commitment_and_upper_capaci
     events, risk = instructions('events', 'postmarket'), instructions('risk', 'postmarket')
     assert 'maximum authorization' in events and 'upper bound, never the lower bound' in events
     assert "range's lower commitment from its upper authorization" in risk
+
+
+@pytest.mark.parametrize(("verdict", "issues", "completion", "risk_calls"), [
+    ("ready", [], "complete", 1),
+    (None, [], "degraded", 2),
+    ("revise", [], "degraded", 2),
+    ("ready", [{"stock_key": "CN:600519", "domain": "technical", "question": "Unverified price level"}], "degraded", 2),
+    ("reject", [{"stock_key": "CN:600519", "domain": "technical", "question": "Unsupported plan"}], "risk_rejected", 1),
+])
+def test_risk_requires_explicit_approval_and_preserves_unapproved_draft(verdict, issues, completion, risk_calls):
+    class RiskModel(Model):
+        async def complete(self, *, role, schema, **kwargs):
+            reply = await super().complete(role=role, schema=schema, **kwargs)
+            if role == "risk":
+                assert "verdict" in schema["required"]
+                assert "default" not in schema["properties"]["verdict"]
+                report = json.loads(reply.content)
+                report.pop("verdict")
+                if verdict is not None:
+                    report["verdict"] = verdict
+                report["issues"] = issues
+                reply.content = json.dumps(report)
+            return reply
+
+    model, events = RiskModel(), Events()
+    result = asyncio.run(InvestmentResearch().run(prepared(), model=model, events=events, finalize_plan=True))
+    assert result.completion == completion, result.reason
+    assert model.calls["risk"] == risk_calls
+    risk_event = next(e for e in reversed(events.items) if e["role"] == "risk")
+    assert risk_event.get("verdict") == verdict
+    assert risk_event.get("issues", []) == [i["question"] for i in issues]
+    if completion == "complete":
+        assert risk_event["status"] == "done"
+        assert any(a.role == "execution" for a in result.artifacts)
+    else:
+        assert result.status == "review" and result.reason
+        assert risk_event["status"] == ("done" if completion == "risk_rejected" else "review")
+        assert not any(a.role in {"decision", "execution"} for a in result.artifacts)
+        assert result.recommendations and all(
+            r.review_required and r.execution_status == "blocked" and r.quantity is None for r in result.recommendations
+        )
+        if verdict is not None:
+            risk_artifact = next(a for a in result.artifacts if a.role == "risk")
+            assert risk_artifact.report.verdict == verdict
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_manager_reconsiders_unresolved_objections_once(persistent):
+    class ObjectingManager(Model):
+        async def complete(self, *, role, messages, **kwargs):
+            reply = await super().complete(role=role, messages=messages, **kwargs)
+            if role != "manager":
+                return reply
+            if self.calls[role] == 2:
+                assert "Reconsider the prior verdict" in messages[-1]["content"]
+            if persistent or self.calls[role] == 1:
+                report = json.loads(reply.content)
+                report.update(verdict="reject", issues=[
+                    {"stock_key": "CN:600519", "domain": "events", "question": "Catalyst timing is disputed"}
+                ])
+                reply.content = json.dumps(report)
+            return reply
+
+    model, events = ObjectingManager(), Events()
+    policy = ResearchPolicy(max_feedback=0)
+    result = asyncio.run(InvestmentResearch().run(prepared(), model=model, events=events, policy=policy))
+    assert model.calls["manager"] == 2 and result.usage["feedback"] == 0
+    manager_event = next(e for e in reversed(events.items) if e["role"] == "manager")
+    if persistent:
+        assert result.completion == "degraded" and not result.recommendations
+        assert model.calls["strategy"] == 0
+        assert manager_event["status"] == "review" and manager_event["verdict"] == "reject"
+        assert manager_event["issues"] == ["Catalyst timing is disputed"]
+    else:
+        assert result.completion == "complete", result.reason
+        assert model.calls["strategy"] == 1 and manager_event["status"] == "done"
+
+
+def test_research_accepts_structured_prose_without_repairing_the_report():
+    class StructuredSummary(Model):
+        async def complete(self, *, role, **kwargs):
+            reply = await super().complete(role=role, **kwargs)
+            report = json.loads(reply.content)
+            report["summary"] = {"Finding": ["Price rose", "Volume fell"], "Evidence": {"Limit": "Reported data"}, "Empty": [None, ""]}
+            if report.get("session_notes"):
+                report["session_notes"][0]["summary"] = {"Focus": "Retest support"}
+            reply.content = json.dumps(report)
+            return reply
+
+    model = StructuredSummary()
+    result = asyncio.run(InvestmentResearch().run(prepared(), model=model))
+    assert result.completion == "complete", result.reason
+    assert max(model.calls.values()) == 1
+    strategy = next(a.report for a in result.artifacts if a.role == "strategy")
+    assert strategy.summary == "Finding: Price rose；Volume fell\nEvidence: Limit: Reported data"
+    assert strategy.session_notes[0].summary == "Focus: Retest support"

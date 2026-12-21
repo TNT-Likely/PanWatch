@@ -14,11 +14,13 @@ from src.modules.automation.base import AgentContext, PortfolioInfo
 from src.modules.automation.daily_report import DailyReportAgent
 from src.modules.automation.premarket_outlook import PremarketOutlookAgent
 from src.modules.automation.intraday_monitor import IntradayMonitorAgent
+from src.modules.market.api.markets import SettingsUpdate, put_market_settings
 from src.modules.research.orchestration import entry, evidence, repository, service
 from src.modules.research.orchestration.models import ResearchRun, ResearchArtifact, ResearchDelivery, ResearchOutbox
 from src.platform.persistence.database import Base
 from src.platform.persistence.models import AgentConfig, StockSuggestion, AgentPredictionOutcome, AnalysisHistory
 from src.platform.marketdata.models import MarketCode, StockData
+from src.platform.markets.scope import read_scope
 from src.platform.runtime.config import AppConfig, Settings, StockConfig
 from src.platform.notifications.notify_policy import NotifyPolicy
 
@@ -233,10 +235,154 @@ def test_concurrent_outbox_claims_allow_one_delivery_per_scope(host):
     engine, _ = host
     with Session(engine) as db, db.begin():
         for run_id in ("first", "second"):
+            db.add(ResearchRun(id=run_id, trace_id=run_id, agent_name="daily_report", scope_hash="shared",
+                               engine="langgraph", as_of=FIXTURE_AS_OF.isoformat(), status="completed",
+                               payload={"market_revisions": {"CN": ""}}))
             db.add(ResearchOutbox(run_id=run_id, channel_key="qa", policy_scope="shared", ttl_minutes=30, status="pending"))
     async def claim_both():
         return await asyncio.gather(repository.claim("first", "qa"), repository.claim("second", "qa"))
     assert sorted(asyncio.run(claim_both())) == [False, True]
+
+
+def _change_markets(engine, enabled_ids, *, base_currency="CNY"):
+    with Session(engine) as db:
+        current = read_scope(db)
+        put_market_settings(SettingsUpdate(revision=current.revision, catalog_version=current.catalog_version,
+                                          enabled_ids=enabled_ids, base_currency=base_currency), db)
+
+
+@pytest.mark.parametrize("transition", ["target_closed", "closed_and_reopened", "unrelated_closed"])
+def test_inflight_report_only_commits_for_unchanged_target_markets(host, monkeypatch, transition):
+    engine, _ = host
+    agent = DailyReportAgent()
+    configure(engine, agent.name)
+    monkeypatch.setattr(agent, "collect", collected)
+    run_groups = service.run_groups
+
+    async def switch_before_commit(*args, **kwargs):
+        result = await run_groups(*args, **kwargs)
+        assert result.completion == "complete"
+        if transition == "unrelated_closed":
+            _change_markets(engine, ["CN", "US"], base_currency="USD")
+        else:
+            _change_markets(engine, ["HK", "US"])
+            if transition == "closed_and_reopened":
+                _change_markets(engine, ["CN", "HK", "US"])
+        return result
+
+    monkeypatch.setattr(service, "run_groups", switch_before_commit)
+    context = make_context()
+    context.suppress_notify = False
+    context.notifier.notify_with_result.return_value = {"success": True}
+    result = asyncio.run(agent.run(context))
+    with Session(engine) as db:
+        if transition == "unrelated_closed":
+            assert result.raw_data["completion"] == "complete"
+            assert db.scalars(select(StockSuggestion)).one().stock_market == "CN"
+            assert db.scalars(select(ResearchOutbox)).one().status == "sent"
+            context.notifier.notify_with_result.assert_awaited_once()
+        else:
+            assert result.raw_data["research_reason"] == "market_scope_changed"
+            assert result.raw_data["skipped"] is True
+            assert db.scalars(select(ResearchRun)).one().payload["completion"] == "skipped"
+            for model in (AnalysisHistory, ResearchArtifact, ResearchDelivery, StockSuggestion,
+                          AgentPredictionOutcome, ResearchOutbox):
+                assert db.scalars(select(model)).first() is None
+            context.notifier.notify_with_result.assert_not_awaited()
+
+
+def test_pending_research_notification_is_not_sent_after_close_and_reopen(host, monkeypatch):
+    engine, _ = host
+    agent = DailyReportAgent()
+    configure(engine, agent.name)
+    monkeypatch.setattr(agent, "collect", collected)
+    deliver = service.deliver
+
+    async def close_and_reopen_before_delivery(*args):
+        _change_markets(engine, ["HK", "US"])
+        _change_markets(engine, ["CN", "HK", "US"])
+        await deliver(*args)
+
+    monkeypatch.setattr(service, "deliver", close_and_reopen_before_delivery)
+    context = make_context()
+    context.suppress_notify = False
+    result = asyncio.run(agent.run(context))
+    assert result.raw_data["notified"] is False
+    context.notifier.notify_with_result.assert_not_awaited()
+    with Session(engine) as db:
+        assert db.scalars(select(ResearchDelivery)).one().status == "committed"
+        notice = db.scalars(select(ResearchOutbox)).one()
+        assert (notice.status, notice.error) == ("suppressed", "market_scope_changed")
+
+
+def test_run_spanning_a_closed_market_is_skipped_as_a_whole(host, monkeypatch):
+    engine, _ = host
+    agent = DailyReportAgent()
+    configure(engine, agent.name)
+    monkeypatch.setattr(agent, "collect", collected)
+    run_groups = service.run_groups
+
+    async def close_hong_kong_before_commit(*args, **kwargs):
+        result = await run_groups(*args, **kwargs)
+        _change_markets(engine, ["CN", "US"])
+        return result
+
+    monkeypatch.setattr(service, "run_groups", close_hong_kong_before_commit)
+    context = make_context(keys=((MarketCode.CN, "600519"), (MarketCode.HK, "00700")))
+    context.suppress_notify = False
+    result = asyncio.run(agent.run(context))
+    assert result.raw_data["research_reason"] == "market_scope_changed"
+    context.notifier.notify_with_result.assert_not_awaited()
+    with Session(engine) as db:
+        for model in (AnalysisHistory, StockSuggestion, ResearchDelivery, ResearchOutbox):
+            assert db.scalars(select(model)).first() is None
+
+
+def test_interrupted_scheduled_run_resumes_only_in_an_unchanged_scope(host):
+    engine, _ = host
+    with Session(engine) as db, db.begin():
+        # A worker stopped while its lease was held; a later schedule takes the run over.
+        db.add(ResearchRun(id="interrupted", trace_id="sch-daily", agent_name="daily_report", scope_hash="shared",
+                           engine="langgraph", as_of=FIXTURE_AS_OF.isoformat(), status="running", lease_owner="gone",
+                           lease_until=0, payload={"signature": "signature", "groups": {}, "market_revisions": {"CN": ""}}))
+
+    async def start():
+        return await repository.start("fresh", "sch-daily", "daily_report", "shared", "langgraph",
+                                      markets={"CN"}, owner="worker", signature="signature", lease_seconds=60)
+
+    resumed = asyncio.run(start())
+    assert resumed["run_id"] == "interrupted" and resumed["checkpoint"]["groups"] == {}
+    _change_markets(engine, ["HK", "US"])
+    _change_markets(engine, ["CN", "HK", "US"])
+    # The stored checkpoint predates the switch and is neither resumed nor trusted.
+    assert asyncio.run(start()) is None
+    with Session(engine) as db:
+        closed = dict(read_scope(db).closed_revisions)
+        assert db.get(ResearchRun, "fresh").payload["market_revisions"] == {"CN": closed["CN"]}
+
+
+def test_delivery_queued_before_market_revisions_needs_an_untouched_market(host):
+    engine, _ = host
+
+    def queue(run_id):
+        # Rows written before market revisions existed record their targets only in the report.
+        with Session(engine) as db, db.begin():
+            db.add(ResearchRun(id=run_id, trace_id=run_id, agent_name="daily_report", scope_hash=run_id,
+                               engine="langgraph", as_of=FIXTURE_AS_OF.isoformat(), status="completed",
+                               payload={"status": "ready", "completion": "complete"}))
+            db.add(ResearchDelivery(run_id=run_id, payload_hash="digest", status="committed", payload={
+                "title": "Report", "content": "Content", "raw_data": {"scope": ["CN:600519"], "notified": False}}))
+            db.add(ResearchOutbox(run_id=run_id, channel_key="qa", policy_scope=run_id, ttl_minutes=30, status="pending"))
+
+    queue("before-upgrade")
+    assert asyncio.run(repository.claim("before-upgrade", "qa")) is True
+    _change_markets(engine, ["HK", "US"])
+    _change_markets(engine, ["CN", "HK", "US"])
+    queue("after-switch")
+    assert asyncio.run(repository.claim("after-switch", "qa")) is False
+    with Session(engine) as db:
+        notice = db.get(ResearchOutbox, ("after-switch", "qa"))
+        assert (notice.status, notice.error) == ("suppressed", "market_scope_changed")
 
 
 def test_cancellation_marks_run_without_business_writes(host, monkeypatch):
@@ -261,13 +407,13 @@ def test_gateway_meters_each_fallback_and_disables_sdk_retries(with_tools):
     response = SimpleNamespace(model="actual-model", usage=SimpleNamespace(prompt_tokens=12, completion_tokens=4),
         choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{}', tool_calls=[]))])
     succeeded = AsyncMock(return_value=response)
-    def candidate(create, name):
+    def candidate(create, name, thinking_mode="default"):
         sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         def with_options(**kwargs):
             options.append(kwargs)
             return sdk
-        return SimpleNamespace(model=name, client=SimpleNamespace(with_options=with_options))
-    primary, secondary = candidate(failed, "failed-model"), candidate(succeeded, "glm-5.3-flash")
+        return SimpleNamespace(model=name, thinking_mode=thinking_mode, client=SimpleNamespace(with_options=with_options))
+    primary, secondary = candidate(failed, "glm-5.3-flash", "default"), candidate(succeeded, "any-model", "low")
     client = SimpleNamespace(_iter_candidates=lambda: [(primary, "qa-primary"), (secondary, "qa-secondary")])
     async def permit():
         sent.append("permit")
@@ -398,6 +544,8 @@ def test_bullish_buy_survives_review_and_zero_cash_through_storage_and_readback(
 
 @pytest.mark.parametrize("after_strategy", [False, True])
 def test_incomplete_research_keeps_history_but_never_publishes_fake_watch_predictions(host, monkeypatch, after_strategy):
+    from src.modules.automation.api.agents import get_run_progress
+
     engine, _ = host
     agent = DailyReportAgent()
     configure(engine, agent.name, **({} if after_strategy else {"max_attempts": 1}))
@@ -411,6 +559,8 @@ def test_incomplete_research_keeps_history_but_never_publishes_fake_watch_predic
     assert "已交付降级报告" in result.content and "行情：100.00" in result.content
     if after_strategy:
         assert result.raw_data["drafts"][0]["outlook"] == "bullish"
+        assert any(gate["verdict"] == "reject" and gate["summary"]
+                   for gate in result.raw_data["research_report"]["runtime"]["gates"])
     else:
         assert result.raw_data["drafts"] == []
         assert "尚无有效投研结论" in result.content
@@ -418,7 +568,13 @@ def test_incomplete_research_keeps_history_but_never_publishes_fake_watch_predic
         assert not db.scalars(select(StockSuggestion)).all()
         assert not db.scalars(select(AgentPredictionOutcome)).all()
         assert len(db.scalars(select(AnalysisHistory)).all()) == 1
-        assert db.scalars(select(ResearchRun)).one().payload["completion"] != "complete"
+        run = db.scalars(select(ResearchRun)).one()
+        assert run.payload["completion"] != "complete"
+        if after_strategy:
+            progress = get_run_progress(run.trace_id, db)
+            assert progress["completion"] == "degraded"
+            assert progress["research_reason"]
+            assert any(stage["name"] == "risk" and stage.get("verdict") == "reject" for stage in progress["stages"])
 
 
 @pytest.mark.parametrize("persistent", [False, True])

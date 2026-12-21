@@ -4,8 +4,13 @@ import asyncio
 import re
 import unicodedata
 from dataclasses import asdict, is_dataclass
+from datetime import date, datetime, time
 
 from sqlalchemy.orm import Session
+
+from src.platform.markets.registry import get_registry
+from src.platform.markets.scope import MarketScopeError, active_scope, require_enabled
+
 
 _SYMBOL_RE = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,31}")
 
@@ -89,7 +94,8 @@ def _resolve_market(value: str | None) -> str | None:
         return None
     # NFKC 把全角“Ａ”“（沪）”折成半角，券商导出里两种写法都常见。
     text = unicodedata.normalize("NFKC", str(value)).strip().replace(" ", "")
-    found = _MARKET_ALIASES.get(text.upper()) or _MARKET_ALIASES.get(text)
+    definition = get_registry().resolve_alias(text)
+    found = _MARKET_ALIASES.get(text.upper()) or _MARKET_ALIASES.get(text) or (definition.id if definition else None)
     if not found:
         raise McpToolError(f"不支持的市场: {value}")
     return found
@@ -126,8 +132,17 @@ def normalize_instrument(
     return code, resolved
 
 
-def _instrument_from_args(args: dict, *, default_market: str | None = None) -> tuple[str, str]:
-    return normalize_instrument(args.get("symbol"), args.get("market"), default_market=default_market)
+def require_tool_market(db: Session, market: str) -> None:
+    try:
+        require_enabled(active_scope(db), market)
+    except MarketScopeError as exc:
+        raise McpToolError(str(exc)) from exc
+
+
+def _instrument_from_args(db: Session, args: dict, *, default_market: str | None = None) -> tuple[str, str]:
+    symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market=default_market)
+    require_tool_market(db, market)
+    return symbol, market
 
 
 def fetch_capital_flow(symbol: str, market: str):
@@ -149,6 +164,44 @@ def fetch_announcements(symbol: str, market: str, since_days: int):
     from src.platform.marketdata.marketdata_client import get_market_data
 
     return get_market_data().events([symbol], market=market, since_days=since_days)
+
+
+def fetch_klines(symbol: str, market: str, days: int, min_count: int = 1):
+    """Call the product daily-kline engine. Returns (bars, vendor). Tests patch this function."""
+    from src.platform.marketdata.marketdata_client import get_market_data
+
+    return get_market_data().klines_with_vendor(symbol, market=market, days=days, min_count=min_count)
+
+
+def _session_close(market: str, day: date) -> time | None:
+    """Close time of the day's last session. Published early closes (half days) are honored."""
+    from src.platform.marketdata.models import MARKETS
+    from src.platform.scheduling.trading_calendar import trading_sessions
+
+    sessions = trading_sessions(market, day)
+    if sessions:
+        return sessions[-1].end
+    # 休市或该年交易所日历尚未发布:退回常规收盘时间
+    return max((s.end for s in MARKETS[market].sessions), default=None)
+
+
+def _market_now(market: str, now: datetime | None = None):
+    """Current time in the market's own timezone, plus the close time of today's last session."""
+    from src.platform.marketdata.models import MARKETS
+
+    now = now or datetime.now(MARKETS[market].get_tz())
+    return now, _session_close(market, now.date())
+
+
+def _bar_completed(bar_date: str, now, close) -> bool:
+    """A daily bar is final once its date is before today, or today after the last session ends."""
+    today = now.date().isoformat()
+    day = str(bar_date)[:10]
+    if day < today:
+        return True
+    if day > today:
+        return False
+    return close is not None and now.time() >= close
 
 
 def fetch_northbound():
@@ -183,7 +236,7 @@ def _flow_payload(item) -> dict:
 
 
 async def get_capital_flow(_db: Session, args: dict) -> dict:
-    symbol, market = _instrument_from_args(args, default_market="CN")
+    symbol, market = _instrument_from_args(_db, args, default_market="CN")
     if market != "CN":
         raise McpToolError("资金流向数据源目前只覆盖 CN，未请求其他市场。")
     try:
@@ -201,7 +254,7 @@ async def get_capital_flow(_db: Session, args: dict) -> dict:
 
 
 async def get_stock_news(_db: Session, args: dict) -> dict:
-    symbol, market = _instrument_from_args(args, default_market="CN")
+    symbol, market = _instrument_from_args(_db, args, default_market="CN")
     limit = _bounded_int(args.get("limit"), "limit", 8, 1, 20)
     since_hours = _bounded_int(args.get("since_hours"), "since_hours", 168, 1, 720)
     try:
@@ -232,7 +285,7 @@ async def get_stock_news(_db: Session, args: dict) -> dict:
 
 
 async def get_stock_announcements(_db: Session, args: dict) -> dict:
-    symbol, market = _instrument_from_args(args, default_market="CN")
+    symbol, market = _instrument_from_args(_db, args, default_market="CN")
     if market != "CN":
         raise McpToolError("公告事件源目前只覆盖 CN。HK/US 可查新闻，不能当作监管公告。")
     since_days = _bounded_int(args.get("since_days"), "since_days", 30, 1, 365)
@@ -266,6 +319,7 @@ async def get_stock_announcements(_db: Session, args: dict) -> dict:
 
 
 async def get_northbound_flow(_db: Session, _args: dict) -> dict:
+    require_tool_market(_db, "CN")
     try:
         rows = await asyncio.to_thread(fetch_northbound)
     except Exception as exc:
@@ -287,7 +341,68 @@ async def get_northbound_flow(_db: Session, _args: dict) -> dict:
     }
 
 
+async def get_kline(_db: Session, args: dict) -> dict:
+    symbol, market = _instrument_from_args(_db, args, default_market="CN")
+    limit = _bounded_int(args.get("limit"), "limit", 1, 1, 250)
+    include_unfinished = bool(args.get("include_unfinished", False))
+    try:
+        # 多取几根:末根若是盘中未定稿,剔除后仍够 limit
+        # 至多只有当日这一根未定稿,所以向引擎要 limit + 1 根:主源只回盘中K线或根数不够时,
+        # 引擎会继续试备用源,而不是先收下主源、再被下面的定稿过滤剔除
+        bars, vendor = await asyncio.to_thread(fetch_klines, symbol, market, limit + 5, limit + 1)
+    except Exception as exc:
+        raise McpToolError("K线数据暂时不可用") from exc
+    bars = sorted(list(bars or []), key=lambda b: str(b.date))
+    if not bars:
+        raise McpToolError(f"未获取到 {market}:{symbol} 的日K线")
+    now, close = _market_now(market)
+    items = []
+    for bar in bars:
+        completed = _bar_completed(bar.date, now, close)
+        if not completed and not include_unfinished:
+            continue
+        items.append(
+            {
+                "date": str(bar.date)[:10],
+                "open": bar.open,
+                "high": bar.high,
+                "low": bar.low,
+                "close": bar.close,
+                "volume": bar.volume,
+                "completed": completed,
+            }
+        )
+    items = items[-limit:]
+    if not items:
+        raise McpToolError(f"{market}:{symbol} 暂无已完成的日K线")
+    last = items[-1]
+    return {
+        "_summary": (
+            f"{market}:{symbol} 日K {len(items)} 根，最新 {last['date']} 收盘 {last['close']}"
+            f"{'' if last['completed'] else '（盘中未定稿）'}，数据源 {vendor or '未知'}。"
+        ),
+        "symbol": symbol,
+        "market": market,
+        "timeframe": "day",
+        "source": vendor or None,
+        "market_time": now.isoformat(),
+        "items": items,
+    }
+
+
 MARKET_READ_TOOLS = (
+    (
+        get_kline,
+        "读取日K线（OHLCV），返回交易日期、数据源（source）和每根是否已收盘定稿（completed）。"
+        "默认只返回已完成的K线、limit=1 即最近一根；include_unfinished=true 时包含盘中未定稿的当日K线。",
+        {
+            "symbol": _SYMBOL_PROP,
+            "market": {**_MARKET_PROP, "default": "CN"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 250, "default": 1},
+            "include_unfinished": {"type": "boolean", "default": False},
+        },
+        ["symbol"],
+    ),
     (
         get_capital_flow,
         "读取产品已有的个股资金流向（主力/超大单/大单/中单/小单）。当前数据源只覆盖 CN，不会为其他市场另接数据源。",

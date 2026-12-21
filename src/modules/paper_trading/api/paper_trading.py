@@ -27,6 +27,7 @@ from src.modules.paper_trading.paper_settlement import (
 from src.modules.portfolio.portfolio_diagnostics import diagnose_paper_portfolio
 from src.modules.strategy.quant_adapters import available_backends
 from src.platform.persistence.database import get_db
+from src.platform.markets.scope import active_scope, require_current_scope
 from src.platform.persistence.models import (
     AppSettings,
     NotifyChannel,
@@ -403,7 +404,8 @@ def list_positions(status: str = "open", market: str | None = None, db: Session 
     if market in ALL_MARKETS:
         query = query.filter(PaperTradingPosition.stock_market == market)
     rows = query.order_by(PaperTradingPosition.opened_at.desc()).all()
-    return [_position_response(p) for p in rows]
+    scope = active_scope(db)
+    return [{**_position_response(p), "market_paused": not scope.contains(p.stock_market)} for p in rows]
 
 
 @router.get("/trades")
@@ -481,6 +483,8 @@ def _toggle_account(body: ToggleBody, db: Session):
 def reset_account():
     result = ENGINE.reset_account()
     if not result.get("ok"):
+        if result.get("error_code"):
+            raise api_error(409, result["error_code"], result["error"])
         raise api_error(500, "paper_trading_reset_failed", "模拟盘重置失败")
     return {"ok": True}
 
@@ -507,7 +511,11 @@ def _update_settings(body: UpdateSettingsBody, db: Session):
         raise api_error(404, "paper_trading_account_not_found", "模拟盘账户不存在")
 
     if body.market_allocations is not None:
+        scope = require_current_scope(db, active_scope(db))
         alloc = normalize_allocations(body.market_allocations)
+        previous = market_allocations_or_default(acc)
+        for market in set(previous).difference(scope.enabled_ids):
+            alloc[market] = previous[market]
         total = sum(alloc.values())
         if total > 1.0 + 1e-9:
             raise api_error(
@@ -519,8 +527,10 @@ def _update_settings(body: UpdateSettingsBody, db: Session):
         # 同步派生 excluded_markets（比例 0 即排除），兼容旧读取
         acc.excluded_markets = [m for m in ALL_MARKETS if alloc.get(m, 0.0) <= 0]
     elif body.excluded_markets is not None:
-        valid = {"CN", "HK", "US"}
-        acc.excluded_markets = [m for m in body.excluded_markets if m in valid]
+        scope = require_current_scope(db, active_scope(db))
+        active = set(ALL_MARKETS).intersection(scope.enabled_ids)
+        retained = set(acc.excluded_markets or []).difference(active)
+        acc.excluded_markets = sorted(retained | active.intersection(body.excluded_markets))
 
     if body.initial_capital is not None and body.initial_capital > 0:
         delta = body.initial_capital - (acc.initial_capital or 0.0)

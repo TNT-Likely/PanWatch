@@ -1,0 +1,27 @@
+schema: 1
+id: HK
+names: {zh-CN: 港股, en-US: Hong Kong}
+aliases: [香港, H股, HKEX]
+timezone: Asia/Hong_Kong
+currency: HKD
+order: 20
+default_enabled: true
+venues: [HKEX]
+asset_types: [stock, etf]
+symbol: {normalizer: digits, width: 5, prefixes: [HK], suffixes: [".HK"]}
+calendar: {id: hk, sessions: [["09:30", "12:00"], ["13:00", "16:00"]]}
+indices:
+  - {symbol: HSI, names: {zh-CN: 恒生指数, en-US: Hang Seng Index}, vendor_symbols: {tencent: hkHSI, eastmoney: "100.HSI"}}
+benchmark: HSI
+paper: {policy: hk_cash, default_allocation: 0.30}
+sources:
+  catalog:
+    - provider: eastmoney
+      options: {fs: "m:128+t:3,m:128+t:4,m:128+t:1,m:128+t:2", search_classes: [HK, HKStock], search_labels: [港]}
+  quote: [{provider: tencent}, {provider: sina}, {provider: yfinance}]
+  kline: [{provider: tencent}, {provider: eastmoney}, {provider: yahoo}]
+  capital_flow: [{provider: eastmoney}]
+  fundamentals: [{provider: eastmoney}]
+samples:
+  - {input: "700.HK", symbol: "00700", asset_type: stock}
+  - {input: "HK02800", symbol: "02800", asset_type: etf}

@@ -14,7 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.modules.mobile.schemas import MobileResponse, WatchlistSymbol
-from src.modules.mobile.screening import catalog_symbols
+from src.modules.mobile.screening import Market, catalog_symbols
+from src.platform.markets.registry import get_market
+from src.platform.markets.scope import active_scope, require_enabled
 from src.platform.marketdata.collectors.kline_collector import _calculate_macd, _calculate_rsi
 from src.platform.marketdata.marketdata_client import get_market_data, md_quote_rows
 from src.platform.marketdata.quote_display import assistant_quote_fields, quote_observed_at
@@ -24,8 +26,6 @@ from src.web.errors import api_error
 
 DB = Annotated[Session, Depends(get_db)]
 Interval = Literal["1d", "1w", "1m"]
-Market = Literal["CN", "HK", "US"]
-_CURRENCIES = {"CN": "CNY", "HK": "HKD", "US": "USD"}
 _HISTORY_SESSIONS = 360
 
 
@@ -63,7 +63,7 @@ class DailyTechnicals(BaseModel):
 
 class SymbolFacts(BaseModel):
     target: WatchlistSymbol
-    currency: Literal["CNY", "HKD", "USD"]
+    currency: str
     quote: QuoteSnapshot | None
     interval: Interval
     bars_source: str | None
@@ -111,6 +111,7 @@ def _quote(target: WatchlistSymbol) -> QuoteSnapshot | None:
 
 
 def load_symbol_facts(db: Session, market: Market, symbol: str, interval: Interval, aggregate_klines) -> SymbolFacts:
+    require_enabled(active_scope(db), market)
     stock = db.scalar(select(Stock).where(Stock.market == market, Stock.symbol == symbol).order_by(Stock.id).limit(1))
     target = (
         WatchlistSymbol.model_validate(stock, from_attributes=True)
@@ -133,7 +134,7 @@ def load_symbol_facts(db: Session, market: Market, symbol: str, interval: Interv
     points = [Point.model_validate(bar, from_attributes=True) for bar in aggregate_klines(daily, interval)[-60:]]
     average = fmean(bar.close for bar in daily[-20:]) if len(daily) >= 20 else None
     return SymbolFacts(
-        target=target, currency=_CURRENCIES[market],
+        target=target, currency=get_market(market).currency,
         quote=quote, interval=interval, bars_source=vendor or None, bars=points, sma20_daily=average,
         technicals_daily=_daily_technicals(daily),
     )

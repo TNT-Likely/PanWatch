@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { useLocalStorage } from '@/lib/utils'
 import { useTranslation } from 'react-i18next'
 import { marketSignTextClass } from '@/lib/market-colors'
+import { useMarketOptions } from '@/components/MarketCatalog'
 
 interface Props {
   monitorStocks: DashboardMonitorStock[]
@@ -27,12 +28,14 @@ export default function DiscoveryPanel({ monitorStocks, portfolioSummary: portfo
   const { t } = useTranslation('configuration')
   const discoveryT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const tr = useCallback((key: string, options?: Record<string, unknown>) => discoveryT(`p4.components.discovery.${key}`, options), [discoveryT])
-  const marketLabel = useCallback((market: string) => discoveryT(`stocksPage.markets.${({ CN: 'cn', HK: 'hk', US: 'us' } as Record<string, string>)[market] || market}`), [discoveryT])
+  const markets = useMarketOptions()
+  const marketLabel = useCallback((market: string) => markets.find(item => item.id === market)?.label ?? market, [markets])
   const navigate = useNavigate()
   const [watchlist, setWatchlist] = useState<DashboardWatchStock[] | null>(null)
 
   const [discoverTab, setDiscoverTab] = useLocalStorage<'boards' | 'stocks'>('panwatch_dashboard_discoverTab', 'boards')
-  const [discoverMarket, setDiscoverMarket] = useLocalStorage<'CN' | 'HK' | 'US'>('panwatch_dashboard_discoverMarket', 'CN')
+  const [savedDiscoverMarket, setDiscoverMarket] = useLocalStorage('panwatch_dashboard_discoverMarket', '')
+  const discoverMarket = markets.find(item => item.id === savedDiscoverMarket)?.id ?? markets[0]?.id ?? ''
   const [stocksMode, setStocksMode] = useLocalStorage<'turnover' | 'gainers' | 'for_you'>('panwatch_dashboard_stocksMode', 'for_you')
   const [boardsMode, setBoardsMode] = useLocalStorage<'gainers' | 'turnover'>('panwatch_dashboard_boardsMode', 'gainers')
   const [hotStocks, setHotStocks] = useState<HotStockItem[]>([])
@@ -195,14 +198,12 @@ export default function DiscoveryPanel({ monitorStocks, portfolioSummary: portfo
             <Button variant="outline" size="sm" onClick={() => navigate('/opportunities')} className="h-7 text-[12px]">
               {tr('openOpportunities')}
             </Button>
-            <Select value={discoverMarket} onValueChange={(v) => setDiscoverMarket(v as 'CN' | 'HK' | 'US')}>
-              <SelectTrigger className="h-7 w-[90px] text-[12px]">
+            <Select value={discoverMarket} onValueChange={setDiscoverMarket}>
+              <SelectTrigger aria-label={discoveryT('marketPreferences.filterMarket')} className="h-7 w-[90px] text-[12px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="CN">{marketLabel('CN')}</SelectItem>
-                <SelectItem value="HK">{marketLabel('HK')}</SelectItem>
-                <SelectItem value="US">{marketLabel('US')}</SelectItem>
+                {markets.map(item => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}
               </SelectContent>
             </Select>
             <Button

@@ -90,13 +90,27 @@ The screenshots below use the English interface; Simplified Chinese is available
 | **Opportunities** | Review ranked candidates with entry levels, targets, and risk context. |
 | **Paper trading** | Simulate signal-based entries and exits, then track equity and performance. |
 | **Notifications** | Deliver reports and alerts through Telegram, WeCom, DingTalk, Feishu, Bark, or webhooks. |
+| **MCP & AI Agents** | Connect Claude Code, Cursor, OpenClaw, or Cherry Studio to `/mcp` with scoped PATs (`mcp:read` / `mcp:write`), built-in Prompts, audit logs, and an official Agent Skill. |
 | **Mobile** | Install the PWA on your home screen and use the same workspace on your phone. |
 
 Stock and listed ETF search, watchlists, holdings, price alerts, quotes and candlesticks share the same workflow across mainland China, Hong Kong and US markets. Search by code or name (for example, `510300`, `159915`, `02800` or `SPY`). The asset type is saved with each instrument; select **ETF** for funds whose provider name does not identify them as ETFs.
 
 ETF deep analysis uses fund-specific context and does not substitute company financial statements. Fund holdings, NAV, fees and tracking error are not yet supplied as structured data. Paper trading continues to use its existing market rules and cost model; ETF-specific T+0 exceptions and fee schedules are not modeled.
 
-See the [MCP guide](docs/mcp.md) for connecting a client and querying market data.
+## Connect AI Agents (MCP & Skill)
+
+Use PanWatch as a stateful personal investment backend for **Claude Code, Cursor, OpenClaw, Cherry Studio**, or any Streamable HTTP MCP client:
+
+```bash
+# 1. Create a PAT in the MCP page (/mcp-access) (read-only by default; opt in to mcp:write for alerts/holdings)
+claude mcp add --transport http panwatch http://localhost:8000/mcp \
+  --header "Authorization: Bearer pwmcp_YOUR_TOKEN"
+
+# 2. (Optional) Install the official PanWatch Agent Skill for freshness checks & preview-first workflows
+npx skills add TNT-Likely/PanWatch --skill panwatch
+```
+
+See the full [MCP & Agent Skill guide](docs/mcp.md) (24 read tools, 10 opt-in write tools, 4 built-in MCP Prompts, and client snippets).
 
 ## Quick Start
 
@@ -388,6 +402,8 @@ Address: `TKBV69B2AoU67p3vDhnJUbMJtZ1DxuUF5C`
 ## Contributing
 
 Issues and pull requests are welcome. See the [contribution guide](CONTRIBUTING.md) for setup, validation, internationalization, custom agents, and market-data sources.
+
+Follow the [market integration guide](docs/market-plugins.md) to add a market from a YAML template.
 
 Community chat (Telegram): [t.me/panwatch](https://t.me/panwatch)
 

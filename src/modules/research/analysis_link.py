@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import quote, urlencode
 
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import AppSettings
@@ -35,7 +36,7 @@ def get_base_url() -> str:
         return ""
 
 
-def analysis_detail_url(symbol: str, date: str, base_url: str = "") -> str:
+def analysis_detail_url(symbol: str, date: str, base_url: str = "", *, market: str = "") -> str:
     """深度分析详情页 URL: {base}/analysis/{symbol}/{date}。
 
     base_url 未配置(空)时返回空串 —— 调用方据此决定是否拼接链接。
@@ -44,14 +45,15 @@ def analysis_detail_url(symbol: str, date: str, base_url: str = "") -> str:
         base_url = get_base_url()
     if not base_url:
         return ""
-    return f"{base_url}/analysis/{symbol}/{date}"
+    path = f"{base_url}/analysis/{quote(symbol, safe='')}/{quote(date, safe='')}"
+    return f"{path}?{urlencode({'market': market})}" if market else path
 
 
 def analysis_detail_markdown(
-    symbol: str, date: str, label: str = "📊 查看完整分析详情", base_url: str = ""
+    symbol: str, date: str, label: str = "📊 查看完整分析详情", base_url: str = "", *, market: str = "",
 ) -> str:
     """Markdown 链接 [label](url);无 base_url 时返回空串。"""
-    url = analysis_detail_url(symbol, date, base_url)
+    url = analysis_detail_url(symbol, date, base_url, market=market)
     if not url:
         return ""
     return f"[{label}]({url})"

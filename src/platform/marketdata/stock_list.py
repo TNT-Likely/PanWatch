@@ -3,17 +3,22 @@
 清单可被 API、任务调度和业务模块共同使用，因此属于市场数据平台，而不是
 HTTP 层。缓存遵循 DATA_DIR；未配置时沿用项目根目录的 data/。
 """
-import json
-import os
-import time
-import logging
 import concurrent.futures
+import json
+import logging
+import os
+import tempfile
 import threading
+import time
+from collections.abc import Collection
 from pathlib import Path
 
 import httpx
 
 from src.platform.marketdata.instruments import infer_asset_type
+from src.platform.markets.registry import get_market, get_registry, installed_markets, normalize_with_rules
+from src.platform.markets.resolver import normalize_symbol, resolve_symbol
+from src.platform.markets.schema import CatalogOptions
 from src.platform.runtime.paths import get_data_dir
 
 logger = logging.getLogger(__name__)
@@ -21,58 +26,18 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA_DIR = get_data_dir()
 CACHE_FILE = DATA_DIR / "stock_list_cache.json"
-CACHE_TTL = 86400 * 7  # 7 days
-CACHE_VERSION = 2  # Include listed ETFs; refresh pre-ETF catalogs once.
+CACHE_TTL = 86400 * 7
+CACHE_VERSION = 3
+_CACHE_WRITE_LOCK = threading.Lock()
 
-# 东方财富 A 股（使用 push2delay 域名，避免重定向）
 EASTMONEY_URL = "http://80.push2delay.eastmoney.com/api/qt/clist/get"
-EASTMONEY_PARAMS = {
-    "po": "1",
-    "np": "1",
-    "fltt": "2",
-    "invt": "2",
-    "fid": "f12",
-    "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
-    "fields": "f12,f14",
-}
-
-# 东方财富港股参数
-EASTMONEY_HK_PARAMS = {
-    "po": "1",
-    "np": "1",
-    "fltt": "2",
-    "invt": "2",
-    "fid": "f12",
-    "fs": "m:128+t:3,m:128+t:4,m:128+t:1,m:128+t:2",  # 港股主板、创业板等
-    "fields": "f12,f14",
-}
-
-# 东方财富美股参数
-EASTMONEY_US_PARAMS = {
-    "po": "1",
-    "np": "1",
-    "fltt": "2",
-    "invt": "2",
-    "fid": "f12",
-    "fs": "m:105,m:106,m:107",  # 美股 NYSE, NASDAQ, AMEX
-    "fields": "f12,f14",
-}
-
-# 东方财富北交所参数（北证A股）
-EASTMONEY_BJ_PARAMS = {
-    "po": "1",
-    "np": "1",
-    "fltt": "2",
-    "invt": "2",
-    "fid": "f12",
-    "fs": "m:0+t:81",  # 北交所
-    "fields": "f12,f14",
-}
+EASTMONEY_PARAMS = {"po": "1", "np": "1", "fltt": "2", "invt": "2", "fid": "f12", "fields": "f12,f14"}
 PAGE_SIZE = 100
 
-EASTMONEY_ETF_PARAMS = {
-    **EASTMONEY_PARAMS,
-    "fs": "b:MK0021,b:MK0022,b:MK0023,b:MK0024,b:MK0827",
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://quote.eastmoney.com/",
 }
 
 
@@ -101,185 +66,81 @@ def _akshare_fallback():
         return future
 
 
-def _load_cache(*, allow_stale: bool = False) -> list[dict] | None:
-    if not os.path.exists(CACHE_FILE):
-        return None
+def _market_ids(market="", enabled_ids=None) -> frozenset[str]:
+    return frozenset(
+        definition.id for definition in installed_markets()
+        if definition.sources.get("catalog") and (not market or market == definition.id)
+        and (enabled_ids is None or definition.id in enabled_ids)
+    )
+
+
+def _read_cache() -> dict:
     try:
-        with open(CACHE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if allow_stale or (
-            data.get("version") == CACHE_VERSION
-            and time.time() - data.get("ts", 0) < data.get("ttl", CACHE_TTL)
-        ):
-            return data["stocks"]
-    except (json.JSONDecodeError, KeyError):
-        pass
-    return None
+        return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
-def _save_cache(stocks: list[dict], *, ttl: int = CACHE_TTL):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"version": CACHE_VERSION, "ts": time.time(), "ttl": ttl, "stocks": stocks}, f, ensure_ascii=False)
+def _load_cache(*, allow_stale: bool = False, enabled_ids: Collection[str] | None = None) -> list[dict] | None:
+    data = _read_cache()
+    markets = _market_ids(enabled_ids=enabled_ids)
+    if not allow_stale and (
+        data.get("version") != CACHE_VERSION or data.get("registry") != get_registry().version
+        or any(data.get("expiry", {}).get(code, 0) <= time.time() for code in markets)
+    ):
+        return None
+    return [item for item in data.get("stocks", []) if item["market"] in markets]
 
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-    "Accept": "application/json, text/plain, */*",
-    "Referer": "https://quote.eastmoney.com/",
-}
+def _save_cache(stocks: list[dict], *, expiry: dict[str, float]):
+    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": CACHE_VERSION, "registry": get_registry().version, "expiry": expiry, "stocks": stocks}
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CACHE_FILE.parent, delete=False) as file:
+        path = file.name
+        try:
+            json.dump(payload, file, ensure_ascii=False)
+            file.close()
+            os.replace(path, CACHE_FILE)
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
 
 
-def _fetch_page(client: httpx.Client, page: int) -> list[dict]:
-    """获取东方财富股票列表的单页"""
-    params = {**EASTMONEY_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
-    data = resp.json()
-    diff = data.get("data") or {}
-    items = diff.get("diff") or []
-    return [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "CN"} for item in items]
+def _catalog_options(definition) -> tuple[CatalogOptions, ...]:
+    return tuple(CatalogOptions.model_validate(source.options) for source in definition.sources.get("catalog", ()))
 
 
-def _fetch_from_eastmoney() -> list[dict]:
-    """东方财富 A 股列表（HTTP 分页并发获取）"""
+def _fetch_eastmoney_catalog(market: str, options: CatalogOptions) -> list[dict]:
+    def fetch_page(client, page):
+        response = client.get(EASTMONEY_URL, params={
+            **EASTMONEY_PARAMS, "fs": options.fs, "pn": str(page), "pz": str(PAGE_SIZE),
+        })
+        response.raise_for_status()
+        payload = response.json().get("data")
+        if not payload or not payload.get("diff"):
+            raise ValueError("empty Eastmoney catalog page")
+        return payload
+
     with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
-        # 第一页: 获取总数
-        params = {**EASTMONEY_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
-        data = resp.json()
-        root = data.get("data") or {}
-        total = root.get("total", 0)
-        first_items = root.get("diff") or []
-
-        stocks = [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "CN"} for item in first_items]
-
-        if total <= PAGE_SIZE:
-            return stocks
-
-        # 剩余页并发获取
-        pages_needed = (total + PAGE_SIZE - 1) // PAGE_SIZE
+        first = fetch_page(client, 1)
+        items = list(first["diff"])
+        pages = (int(first.get("total") or 0) + PAGE_SIZE - 1) // PAGE_SIZE
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futures = {pool.submit(_fetch_page, client, pn): pn for pn in range(2, pages_needed + 1)}
-            for future in concurrent.futures.as_completed(futures):
-                try:
-                    stocks.extend(future.result())
-                except Exception as e:
-                    logger.warning(f"东方财富第 {futures[future]} 页获取失败: {e}")
+            for page in pool.map(lambda number: fetch_page(client, number), range(2, pages + 1)):
+                items.extend(page["diff"])
 
-    return stocks
-
-
-def _fetch_hk_page(client: httpx.Client, page: int) -> list[dict]:
-    """获取东方财富港股列表的单页"""
-    params = {**EASTMONEY_HK_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
-    data = resp.json()
-    diff = data.get("data") or {}
-    items = diff.get("diff") or []
-    return [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "HK"} for item in items]
-
-
-def _fetch_hk_from_eastmoney() -> list[dict]:
-    """东方财富港股列表"""
-    with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
-        params = {**EASTMONEY_HK_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
-        data = resp.json()
-        root = data.get("data") or {}
-        total = root.get("total", 0)
-        first_items = root.get("diff") or []
-
-        stocks = [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "HK"} for item in first_items]
-
-        if total <= PAGE_SIZE:
-            return stocks
-
-        pages_needed = (total + PAGE_SIZE - 1) // PAGE_SIZE
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futures = {pool.submit(_fetch_hk_page, client, pn): pn for pn in range(2, pages_needed + 1)}
-            for future in concurrent.futures.as_completed(futures):
-                try:
-                    stocks.extend(future.result())
-                except Exception as e:
-                    logger.warning(f"东方财富港股第 {futures[future]} 页获取失败: {e}")
-
-    return stocks
-
-
-def _fetch_bj_page(client: httpx.Client, page: int) -> list[dict]:
-    """获取东方财富北交所列表的单页"""
-    params = {**EASTMONEY_BJ_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
-    data = resp.json()
-    diff = data.get("data") or {}
-    items = diff.get("diff") or []
-    return [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "CN"} for item in items]
-
-
-def _fetch_bj_from_eastmoney() -> list[dict]:
-    """东方财富北交所列表（HTTP 分页并发获取）"""
-    with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
-        # 第一页: 获取总数
-        params = {**EASTMONEY_BJ_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
-        data = resp.json()
-        root = data.get("data") or {}
-        total = root.get("total", 0)
-        first_items = root.get("diff") or []
-
-        stocks = [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "CN"} for item in first_items]
-
-        if total <= PAGE_SIZE:
-            return stocks
-
-        # 剩余页并发获取
-        pages_needed = (total + PAGE_SIZE - 1) // PAGE_SIZE
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futures = {pool.submit(_fetch_bj_page, client, pn): pn for pn in range(2, pages_needed + 1)}
-            for future in concurrent.futures.as_completed(futures):
-                try:
-                    stocks.extend(future.result())
-                except Exception as e:
-                    logger.warning(f"东方财富北交所第 {futures[future]} 页获取失败: {e}")
-
-    return stocks
-
-
-def _fetch_us_page(client: httpx.Client, page: int) -> list[dict]:
-    """获取东方财富美股列表的单页"""
-    params = {**EASTMONEY_US_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
-    data = resp.json()
-    diff = data.get("data") or {}
-    items = diff.get("diff") or []
-    return [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "US"} for item in items]
-
-
-def _fetch_us_from_eastmoney() -> list[dict]:
-    """东方财富美股列表"""
-    with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
-        params = {**EASTMONEY_US_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
-        data = resp.json()
-        root = data.get("data") or {}
-        total = root.get("total", 0)
-        first_items = root.get("diff") or []
-
-        stocks = [{"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "US"} for item in first_items]
-
-        if total <= PAGE_SIZE:
-            return stocks
-
-        pages_needed = (total + PAGE_SIZE - 1) // PAGE_SIZE
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futures = {pool.submit(_fetch_us_page, client, pn): pn for pn in range(2, pages_needed + 1)}
-            for future in concurrent.futures.as_completed(futures):
-                try:
-                    stocks.extend(future.result())
-                except Exception as e:
-                    logger.warning(f"东方财富美股第 {futures[future]} 页获取失败: {e}")
-
-    return stocks
+    definition = get_market(market)
+    if definition is None:
+        return []
+    result = []
+    for item in items:
+        try:
+            symbol = normalize_with_rules(definition, str(item["f12"]))
+        except ValueError:
+            continue
+        result.append({"symbol": symbol, "name": str(item["f14"]), "market": market,
+                       "asset_type": infer_asset_type(str(item["f14"]), options.asset_type)})
+    return result
 
 
 def _fetch_from_akshare() -> list[dict]:
@@ -295,30 +156,6 @@ def _fetch_from_akshare() -> list[dict]:
             "market": "CN",
         })
     return stocks
-
-
-def _fetch_etf_from_eastmoney() -> list[dict]:
-    """Fetch the provider's listed CN ETF boards, excluding OTC funds and LOFs."""
-    def fetch_page(client: httpx.Client, page: int) -> dict:
-        response = client.get(
-            EASTMONEY_URL,
-            params={**EASTMONEY_ETF_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)},
-        )
-        response.raise_for_status()
-        return response.json().get("data") or {}
-
-    with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
-        first = fetch_page(client, 1)
-        items = first.get("diff") or []
-        pages = (int(first.get("total") or 0) + PAGE_SIZE - 1) // PAGE_SIZE
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            # A failed page fails this catalog so refresh can retain its old ETFs.
-            for page in pool.map(lambda pn: fetch_page(client, pn), range(2, pages + 1)):
-                items.extend(page.get("diff") or [])
-    return [
-        {"symbol": str(item["f12"]), "name": str(item["f14"]), "market": "CN", "asset_type": "etf"}
-        for item in items
-    ]
 
 
 def _fetch_etf_from_sina() -> list[dict]:
@@ -346,221 +183,180 @@ def _fetch_etf_from_sina() -> list[dict]:
             return [item for page in pool.map(fetch_page, range(1, pages + 1)) for item in page]
 
 
-def _catalog_key(item: dict) -> str:
-    if item["market"] != "CN":
-        return item["market"]
-    if infer_asset_type(item["name"], item.get("asset_type")) == "etf":
-        return "ETF"
-    from src.platform.marketdata.cn_symbol import get_cn_exchange
-    return "BJ" if get_cn_exchange(item["symbol"]) == "BJ" else "CN"
+def _catalog_key(item: dict, options: tuple[CatalogOptions, ...]) -> str | None:
+    if item.get("_partition"):
+        return item["_partition"]
+    # Existing on-disk catalogs have no partition marker.
+    asset_type = infer_asset_type(item["name"], item.get("asset_type"))
+    for option in options:
+        if option.asset_type == asset_type:
+            return option.fs
+    if item["market"] == "CN":
+        from src.platform.marketdata.cn_symbol import get_cn_exchange
+
+        if get_cn_exchange(item["symbol"]) == "BJ" and len(options) >= 2:
+            return options[1].fs
+    return options[0].fs if options else None
 
 
-def refresh_stock_list() -> list[dict]:
-    """Fetch stocks and listed ETFs; retain failed catalogs without retaining delistings."""
-    stocks = []
-    failed = set()
-    catalogs = (
-        ("CN", _fetch_from_eastmoney),
-        ("HK", _fetch_hk_from_eastmoney),
-        ("US", _fetch_us_from_eastmoney),
-        ("BJ", _fetch_bj_from_eastmoney),
-        ("ETF", _fetch_etf_from_eastmoney),
-    )
-    for catalog, fetch in catalogs:
-        try:
-            items = fetch()
-            if not items:
-                raise ValueError("empty catalog")
-        except Exception as exc:
-            logger.warning("%s catalog fetch failed: %s", catalog, exc)
-            items = []
-            if catalog == "CN":
-                try:
-                    items = _akshare_fallback().result(timeout=15)
-                except Exception as fallback_exc:
-                    logger.warning("A-share fallback failed: %s", fallback_exc)
-            elif catalog == "ETF":
-                try:
-                    items = _fetch_etf_from_sina()
-                except Exception as fallback_exc:
-                    logger.warning("ETF fallback failed: %s", fallback_exc)
-            if not items:
-                failed.add(catalog)
-        stocks.extend(items)
-
-    previous = _load_cache(allow_stale=True) or []
-    stocks.extend(item for item in previous if _catalog_key(item) in failed)
-    by_key = {}
-    for item in stocks:
-        key = (item["market"], item["symbol"])
-        by_key.setdefault(key, {**item, "asset_type": infer_asset_type(item["name"], item.get("asset_type"))})
-    stocks = list(by_key.values())
-    if stocks:
-        _save_cache(stocks, ttl=300 if failed else CACHE_TTL)
-    return stocks
+def _fetch_partition(market: str, options: CatalogOptions) -> list[dict]:
+    try:
+        rows = _fetch_eastmoney_catalog(market, options)
+        if rows:
+            return rows
+    except Exception as exc:
+        logger.warning("%s catalog partition %s failed: %s", market, options.fs, exc)
+    try:
+        if options.fallback == "akshare":
+            return _akshare_fallback().result(timeout=15)
+        if options.fallback == "sina_etf":
+            return _fetch_etf_from_sina()
+    except Exception as exc:
+        logger.warning("%s catalog fallback failed: %s", market, exc)
+    return []
 
 
-def get_stock_list() -> list[dict]:
-    """获取股票列表(优先缓存)"""
-    cached = _load_cache()
-    if cached:
-        return cached
-    return refresh_stock_list() or _load_cache(allow_stale=True) or []
+def _public_rows(rows):
+    result = {}
+    for row in rows:
+        key = (row["market"], row["symbol"])
+        current = result.get(key)
+        if current is None or row["asset_type"] == "etf":
+            result[key] = {k: v for k, v in row.items() if k != "_partition"}
+    return list(result.values())
+
+
+def refresh_stock_list(*, enabled_ids: Collection[str] | None = None) -> list[dict]:
+    """Refresh only selected catalogs and keep the last good copy of any failed partition."""
+    markets = _market_ids(enabled_ids=enabled_ids)
+    if not markets:
+        return []
+    fresh = {}
+    partitions = {}
+    for definition in installed_markets():
+        if definition.id in markets:
+            options = partitions[definition.id] = _catalog_options(definition)
+            fresh[definition.id] = {option.fs: _fetch_partition(definition.id, option) for option in options}
+    with _CACHE_WRITE_LOCK:
+        previous = _read_cache()
+        prior_rows = previous.get("stocks", [])
+        retained = [row for row in prior_rows if row["market"] not in markets]
+        scoped = []
+        expiry = previous.get("expiry", {}) if previous.get("registry") == get_registry().version else {}
+        for market in sorted(markets):
+            fetched = fresh[market]
+            expiry[market] = time.time() + (CACHE_TTL if all(fetched.values()) else 300)
+            scoped.extend(
+                {**item, "_partition": part, "asset_type": infer_asset_type(item["name"], item.get("asset_type"))}
+                for part, items in fetched.items() for item in items
+            )
+            failed = {part for part, items in fetched.items() if not items}
+            scoped.extend(
+                {**row, "asset_type": infer_asset_type(row["name"], row.get("asset_type"))}
+                for row in prior_rows
+                if row["market"] == market and _catalog_key(row, partitions[market]) in failed
+            )
+        _save_cache(retained + scoped, expiry=expiry)
+    return _public_rows(scoped)
+
+
+def get_stock_list(*, enabled_ids: Collection[str] | None = None) -> list[dict]:
+    markets = _market_ids(enabled_ids=enabled_ids)
+    cached = _load_cache(enabled_ids=markets)
+    if cached is not None:
+        return _public_rows([{**row, "asset_type": infer_asset_type(row["name"], row.get("asset_type"))} for row in cached])
+    return refresh_stock_list(enabled_ids=markets)
 
 
 def _normalize_symbol(code: str, market: str) -> str:
-    code = (code or "").strip().upper()
-    if market in ("CN", "HK"):
-        import re
-        code = re.sub(r"^(SH|SZ|BJ|HK)(?=\d)", "", code)
-        code = re.sub(r"\.(SH|SZ|BJ|HK)$", "", code)
-        if market == "HK":
-            code = code.zfill(5)
-    # USO, SHY and dotted share-class tickers are actual US symbols.
-    return code
+    try:
+        return normalize_symbol(code, market)
+    except ValueError:
+        return ""
 
 
-def _realtime_search(query: str, market: str = "", limit: int = 20) -> list[dict]:
-    """东方财富实时搜索 API"""
-    import urllib.parse
-    # 提高 count 以覆盖更多候选项（包含北交所）
-    url = f"https://searchapi.eastmoney.com/api/suggest/get?input={urllib.parse.quote(query)}&type=14&count={limit * 5}"
-
+def _realtime_search(query: str, market: str = "", limit: int = 20, *, enabled_ids=None) -> list[dict]:
+    markets = _market_ids(market, enabled_ids)
+    if not markets:
+        return []
+    options = [
+        (definition.id, option) for definition in installed_markets() if definition.id in markets
+        for option in _catalog_options(definition)
+    ]
     try:
         with httpx.Client(timeout=5) as client:
-            resp = client.get(url, headers=HEADERS)
-            data = resp.json()
-    except Exception as e:
-        logger.warning(f"实时搜索失败: {e}")
+            response = client.get("https://searchapi.eastmoney.com/api/suggest/get",
+                                  params={"input": query, "type": 14, "count": limit * 5}, headers=HEADERS)
+            response.raise_for_status()
+            items = response.json().get("QuotationCodeTable", {}).get("Data") or []
+    except Exception as exc:
+        logger.warning("Live symbol search failed: %s", exc)
         return []
 
-    items = data.get("QuotationCodeTable", {}).get("Data", [])
-    if not items:
-        return []
-
-    results = []
-    seen = set()
+    results = {}
     for item in items:
-        classify = (item.get("Classify") or "").strip()
-        security_type = (item.get("SecurityTypeName") or "").strip()
-        code_raw = (item.get("Code") or "").strip().upper()
+        classification = (item.get("Classify") or "").strip()
+        if classification in {"OTCFUND", "Bond", "Index"}:
+            continue
         name = item.get("Name") or ""
-        asset_type = infer_asset_type(name)
-
-        if classify in ("OTCFUND", "Bond", "Index"):
-            continue
-
-        # Only exchange-listed ETFs are admitted from the Fund category.
-        # OTCFUND, LOFs, indices and bonds remain outside the watchlist search.
-        if classify == "Fund":
-            if str(item.get("MktNum")) not in ("0", "1") or asset_type != "etf":
+        for code, option in options:
+            label = item.get("SecurityTypeName") or ""
+            if classification not in option.search_classes and not any(text in label for text in option.search_labels):
                 continue
-            stock_market = "CN"
-
-        # 判断市场
-        elif (
-            classify in ("AStock", "BJStock")
-            or any(ch in security_type for ch in ("沪", "深", "北"))
-            or code_raw.endswith(".BJ")
-            or code_raw.startswith("BJ")
-        ):
-            stock_market = "CN"
-        elif classify in ("HK", "HKStock") or "港" in security_type:
-            stock_market = "HK"
-        elif classify == "UsStock" or "美" in security_type:
-            stock_market = "US"
-        else:
-            continue  # 跳过其他类型（债券、基金等）
-
-        # 市场筛选
-        if market and stock_market != market:
-            continue
-
-        # 只保留股票（排除债券等）
-        type_us = str(item.get("TypeUS") or "")
-        if stock_market == "US":
-            if type_us and type_us not in ("1", "2", "3", "5"):
-                continue
-            if type_us == "5":
-                asset_type = "etf"
-
-        code = item.get("Code", "")
-        symbol = _normalize_symbol(code, stock_market)
-        key = (stock_market, symbol)
-        if not symbol or key in seen:
-            continue
-        seen.add(key)
-
-        results.append({
-            "symbol": symbol,
-            "name": item.get("Name", ""),
-            "market": stock_market,
-            "asset_type": asset_type,
-        })
-
+            asset_type = infer_asset_type(name)
+            if classification == "Fund":
+                if str(item.get("MktNum")) not in ("0", "1") or asset_type != "etf":
+                    continue
+            if classification == "UsStock":
+                us_type = str(item.get("TypeUS") or "")
+                if us_type and us_type not in ("1", "2", "3", "5"):
+                    continue
+                if us_type == "5":
+                    asset_type = "etf"
+            symbol = _normalize_symbol(item.get("Code", ""), code)
+            if symbol:
+                results.setdefault((code, symbol), {
+                    "symbol": symbol, "name": name, "market": code, "asset_type": asset_type,
+                })
         if len(results) >= limit:
             break
+    return list(results.values())[:limit]
 
-    return results
 
-
-def search_stocks(query: str, market: str = "", limit: int = 20) -> list[dict]:
-    """搜索股票 - 优先使用实时搜索，失败则使用缓存"""
-    q = query.strip()
-    if not q:
+def search_stocks(
+    query: str, market: str = "", limit: int = 20, *, enabled_ids: Collection[str] | None = None,
+) -> list[dict]:
+    """Prefer live search and fill remaining matches from scoped catalogs."""
+    query = query.strip()
+    markets = _market_ids(market, enabled_ids)
+    if not query or not markets or limit < 1:
         return []
-
-    # 尝试实时搜索
-    results = _realtime_search(q, market, limit)
+    try:
+        codes = {ref.market: ref.symbol for ref in resolve_symbol(query, market or None)}
+    except ValueError:
+        codes = {}
+    results = _realtime_search(query, market, limit, enabled_ids=markets)
     if len(results) >= limit:
         return results[:limit]
 
-    # 实时搜索结果不足时，用缓存补全（便于聚合多市场搜索结果）
-    cached = _cached_search(q, market, limit, refresh_if_missing=not results)
-    if not results:
-        if cached:
-            logger.info("实时搜索无结果，使用缓存搜索")
-        return cached
-
-    seen = {(r.get("market"), r.get("symbol")) for r in results}
-    for r in cached:
-        key = (r.get("market"), r.get("symbol"))
-        if key in seen:
-            continue
-        results.append(r)
-        seen.add(key)
-        if len(results) >= limit:
+    # A working live lookup must not wait for a cold full catalog.
+    cached = (_load_cache(allow_stale=True, enabled_ids=markets) or []) if results else get_stock_list(enabled_ids=markets)
+    hits = {(row["market"], row["symbol"]): row for row in results}
+    ranked = []
+    query = query.upper()
+    for row in cached:
+        symbol, name = row["symbol"].upper(), row["name"].upper()
+        if symbol.startswith(codes.get(row["market"], query)):
+            ranked.append((0, row))
+        elif query in name:
+            ranked.append((1, row))
+        elif query in symbol:
+            ranked.append((2, row))
+    for _, row in sorted(ranked, key=lambda ranked_row: ranked_row[0]):
+        hits.setdefault((row["market"], row["symbol"]), {
+            **{key: value for key, value in row.items() if key != "_partition"},
+            "asset_type": infer_asset_type(row["name"], row.get("asset_type")),
+        })
+        if len(hits) >= limit:
             break
-    return results
-
-
-def _cached_search(query: str, market: str = "", limit: int = 20, *, refresh_if_missing: bool = True) -> list[dict]:
-    """从缓存中模糊搜索股票"""
-    # A successful live lookup must not wait for a cold multi-market catalog.
-    stocks = get_stock_list() if refresh_if_missing else _load_cache(allow_stale=True) or []
-    if not stocks:
-        return []
-
-    q = query.strip().upper()
-    if not q:
-        return []
-
-    results = []
-    for s in stocks:
-        if market and s["market"] != market:
-            continue
-        code = s["symbol"].upper()
-        name = s["name"].upper()
-        # 代码前缀匹配优先
-        if code.startswith(q):
-            results.append((0, s))
-        elif q in name:
-            results.append((1, s))
-        elif q in code:
-            results.append((2, s))
-
-        if len(results) >= limit * 2:
-            break
-
-    results.sort(key=lambda x: x[0])
-    return [{**r[1], "asset_type": infer_asset_type(r[1]["name"], r[1].get("asset_type"))} for r in results[:limit]]
+    return list(hits.values())

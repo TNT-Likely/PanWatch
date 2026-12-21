@@ -5,7 +5,10 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path, PurePosixPath
 
+from fastapi import HTTPException
+from fastapi.responses import FileResponse
 import uvicorn
 
 from src.platform.persistence.database import init_db, SessionLocal
@@ -23,6 +26,7 @@ from src.platform.observability.log_handler import DBLogHandler
 from src.platform.runtime.config import Settings, AppConfig, StockConfig
 from src.platform.runtime.paths import get_data_dir
 from src.platform.marketdata.models import MarketCode
+from src.platform.markets.scope import active_scope, initialize_preferences
 from src.platform.marketdata.javascript_runtime import warmup_javascript_runtime
 from src.platform.ai.ai_client import AIClient
 from src.platform.ai.ai_failover import build_failover_client
@@ -31,7 +35,7 @@ from src.modules.automation.agent_scheduler import AgentScheduler
 from src.modules.market.price_alert_scheduler import PriceAlertScheduler
 from src.modules.paper_trading.paper_trading_scheduler import PaperTradingScheduler
 from src.modules.research.context_scheduler import ContextMaintenanceScheduler
-from src.modules.automation.agent_runs import record_agent_run
+from src.modules.automation.agent_runs import new_tradingagents_trace, record_agent_run
 from src.platform.observability.log_context import install_log_record_factory, log_context
 from src.modules.automation.agent_catalog import (
     AGENT_SEED_SPECS,
@@ -54,17 +58,20 @@ paper_trading_scheduler: PaperTradingScheduler | None = None
 context_maintenance_scheduler: ContextMaintenanceScheduler | None = None
 
 
+_DEFAULT_NO_PROXY = "localhost,127.0.0.1,::1,0.0.0.0,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
+
+
 def apply_proxy_env(proxy: str | None) -> None:
     """统一更新进程环境变量代理,让所有 httpx 默认 Client (trust_env=True) 走该代理。
 
     传空字符串 / None 时清除环境变量(取消代理)。
-    NO_PROXY 默认含 localhost / 回环地址,避免本地访问绕一圈。
+    NO_PROXY 默认含回环与私网段,避免本地和局域网服务绕代理。
     """
     p = (proxy or "").strip()
     if p:
         os.environ["HTTP_PROXY"] = p
         os.environ["HTTPS_PROXY"] = p
-        os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,0.0.0.0")
+        os.environ.setdefault("NO_PROXY", _DEFAULT_NO_PROXY)
         logger.info(f"HTTP/HTTPS 代理已应用: {p}")
     else:
         for key in ("HTTP_PROXY", "HTTPS_PROXY"):
@@ -85,7 +92,7 @@ def setup_proxy():
             f"沿用现有环境变量代理: HTTP_PROXY={os.environ.get('HTTP_PROXY', '')} "
             f"HTTPS_PROXY={os.environ.get('HTTPS_PROXY', '')}"
         )
-        os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,0.0.0.0")
+        os.environ.setdefault("NO_PROXY", _DEFAULT_NO_PROXY)
         return
 
     proxy = ""
@@ -174,8 +181,11 @@ def setup_logging():
     )
     root.addHandler(console)
 
-    # 数据库持久化: 始终全量收录,UI 日志板可查 DEBUG
-    db_handler = DBLogHandler(level=logging.DEBUG)
+    # 数据库持久化: 默认 INFO 避免 httpcore/apscheduler DEBUG 洪水引发 SQLite 写锁争用;
+    # 需要深入排障时可通过环境变量 DB_LOG_LEVEL=DEBUG 开启全量落库。
+    db_level_name = os.environ.get("DB_LOG_LEVEL", "INFO").upper()
+    db_level = getattr(logging, db_level_name, logging.INFO)
+    db_handler = DBLogHandler(level=db_level)
     db_handler.setFormatter(logging.Formatter("%(message)s"))
     root.addHandler(db_handler)
 
@@ -208,6 +218,19 @@ class _ConsoleNoiseFilter(logging.Filter):
         return True
 
 
+def configure_playwright_path() -> str | None:
+    """配置 Playwright 浏览器目录（纯环境变量设置，零阻塞）。"""
+    if os.environ.get("PLAYWRIGHT_SKIP_BROWSER_INSTALL") == "1":
+        return None
+    if "PLAYWRIGHT_BROWSERS_PATH" in os.environ:
+        return os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+    if os.environ.get("DOCKER") == "1":
+        browser_dir = os.path.join(str(get_data_dir()), "playwright")
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = browser_dir
+        return browser_dir
+    return None
+
+
 def setup_playwright():
     """检查并安装 Playwright 浏览器
 
@@ -229,9 +252,7 @@ def setup_playwright():
         logger.info(f"使用自定义 Playwright 路径: {browser_dir}")
     # Docker 环境下安装到 data 目录
     elif os.environ.get("DOCKER") == "1":
-        data_dir = str(get_data_dir())
-        browser_dir = os.path.join(data_dir, "playwright")
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = browser_dir
+        browser_dir = configure_playwright_path()
         logger.info(f"Docker 环境，Playwright 路径: {browser_dir}")
     else:
         # 本地开发，使用系统默认路径，不做任何安装
@@ -278,10 +299,12 @@ def seed_sample_stocks():
             {"symbol": "00700", "name": "腾讯控股", "market": "HK"},
             {"symbol": "AAPL", "name": "苹果", "market": "US"},
         ]
-        for s in samples:
+        scope = active_scope(db)
+        enabled_samples = [s for s in samples if scope.contains(s["market"])]
+        for s in enabled_samples:
             db.add(Stock(**s))
         db.commit()
-        logger.info("已添加 5 只示例股票（首次启动）")
+        logger.info("已添加 %d 只示例股票（首次启动）", len(enabled_samples))
     finally:
         db.close()
 
@@ -746,13 +769,15 @@ def load_watchlist_for_agent(agent_name: str) -> list[StockConfig]:
             return []
 
         # 绑定优先：只要绑定了 Agent，就纳入执行范围
-        stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all()
+        stocks = db.query(Stock).filter(
+            Stock.id.in_(stock_ids), Stock.market.in_(active_scope(db).enabled_ids),
+        ).all()
         result = []
         for s in stocks:
             try:
                 market = MarketCode(s.market)
             except ValueError:
-                market = MarketCode.CN
+                continue
             result.append(
                 StockConfig(
                     symbol=s.symbol,
@@ -780,6 +805,7 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
         if not stock_ids:
             return PortfolioInfo()
 
+        scope = active_scope(db)
         # 获取所有启用的账户
         accounts = db.query(Account).filter(Account.enabled == True).all()
 
@@ -798,12 +824,12 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
             position_infos = []
             for pos in positions:
                 stock = pos.stock
-                if not stock:
+                if not stock or not scope.contains(stock.market):
                     continue
                 try:
                     market = MarketCode(stock.market)
                 except ValueError:
-                    market = MarketCode.CN
+                    continue
 
                 position_infos.append(
                     PositionInfo(
@@ -826,6 +852,7 @@ def load_portfolio_for_agent(agent_name: str) -> PortfolioInfo:
                     name=acc.name,
                     available_funds=acc.available_funds,
                     positions=position_infos,
+                    cash_currency=acc.cash_currency,
                 )
             )
 
@@ -841,13 +868,13 @@ def load_portfolio_for_stock(stock_id: int) -> PortfolioInfo:
     db = SessionLocal()
     try:
         stock = db.query(Stock).filter(Stock.id == stock_id).first()
-        if not stock:
+        if not stock or not active_scope(db).contains(stock.market):
             return PortfolioInfo()
 
         try:
             market = MarketCode(stock.market)
         except ValueError:
-            market = MarketCode.CN
+            return PortfolioInfo()
 
         accounts = db.query(Account).filter(Account.enabled == True).all()
 
@@ -885,6 +912,7 @@ def load_portfolio_for_stock(stock_id: int) -> PortfolioInfo:
                     name=acc.name,
                     available_funds=acc.available_funds,
                     positions=position_infos,
+                    cash_currency=acc.cash_currency,
                 )
             )
 
@@ -1063,13 +1091,13 @@ def _build_notifier(channels: list[NotifyChannel]) -> NotifierManager:
     return notifier
 
 
-def _build_ai_client(model: AIModel | None, service: AIService | None, proxy: str):
+def _build_ai_client(model: AIModel | None, service: AIService | None, proxy: str, *, purpose: str = "chat"):
     """根据解析后的 model+service 构建带 failover 的 AI 客户端。
 
     主候选沿用四级路由选定的 model+service;备选由 build_failover_client 从库里
-    其余模型按优先级补齐。返回的 FailoverAIClient 与 AIClient 接口兼容,可原地替换。
+    其余兼容模型按用途与显式优先级补齐。
     """
-    return build_failover_client(model, service, proxy)
+    return build_failover_client(model, service, proxy, purpose=purpose)
 
 
 def build_context(agent_name: str, stock_agent_id: int | None = None) -> AgentContext:
@@ -1080,7 +1108,8 @@ def build_context(agent_name: str, stock_agent_id: int | None = None) -> AgentCo
     proxy = _get_proxy() or settings.http_proxy
 
     model, service = resolve_ai_model(agent_name, stock_agent_id)
-    ai_client = _build_ai_client(model, service, proxy)
+    purpose = "research" if agent_name in {"daily_report", "premarket_outlook", "intraday_monitor"} else "chat"
+    ai_client = _build_ai_client(model, service, proxy, purpose=purpose)
     channels = resolve_notify_channels(agent_name, stock_agent_id)
     notifier = _build_notifier(channels)
 
@@ -1276,13 +1305,13 @@ async def trigger_agent(agent_name: str) -> str:
                 # 单只模式：逐只股票分析
                 results = []
                 for stock in watchlist:
-                    result = await agent.run_single(context, stock.symbol)
-                    if result:
+                    result = await agent.run_single(context, stock.symbol, market=stock.market)
+                    if result and not result.raw_data.get("skipped"):
                         results.append(f"{stock.name}: {result.content[:100]}...")
                 msg = "\n\n".join(results) if results else "无异动"
                 record_agent_run(
                     agent_name=agent_name,
-                    status="success",
+                    status="success" if results else "skipped",
                     result=msg,
                     duration_ms=int((time.monotonic() - start) * 1000),
                     trace_id=trace_id,
@@ -1334,10 +1363,19 @@ async def trigger_agent_for_stock(
     suppress_notify: bool = False,
     trace_id: str | None = None,
     force_refresh: bool = False,
+    market_revisions: dict[str, str] | None = None,
 ) -> dict:
     """手动触发 Agent 执行（单只股票）"""
     start = time.monotonic()
-    trace_id = trace_id or f"man-{agent_name}-{stock.symbol}-{int(time.time() * 1000)}"
+    trace_id = trace_id or (new_tradingagents_trace(stock.symbol, stock.market) if agent_name == "tradingagents"
+                            else f"man-{agent_name}-{stock.symbol}-{int(time.time() * 1000)}")
+    current_revisions = active_scope().revisions_for({stock.market})
+    if current_revisions is None or (market_revisions is not None and market_revisions != current_revisions):
+        message = "市场设置已变更，已跳过本次分析。"
+        record_agent_run(agent_name=agent_name, status="skipped", result=message,
+                         trace_id=trace_id, trigger_source="manual")
+        return {"code": 1001001, "success": False, "message": message, "title": "", "content": message,
+                "should_alert": False, "notified": False, "skipped": True}
     agent_cls = AGENT_REGISTRY.get(agent_name)
     if not agent_cls:
         raise ValueError(f"Agent {agent_name} 未注册实际实现")
@@ -1356,10 +1394,7 @@ async def trigger_agent_for_stock(
     settings = Settings()
     proxy = _get_proxy() or settings.http_proxy
 
-    try:
-        market = MarketCode(stock.market)
-    except ValueError:
-        market = MarketCode.CN
+    market = MarketCode(stock.market)
 
     stock_config = StockConfig(
         symbol=stock.symbol,
@@ -1393,6 +1428,7 @@ async def trigger_agent_for_stock(
     # AgentContext 不强制声明此字段,通过 setattr 注入,其他 agent 不受影响。
     setattr(context, "_trace_id", trace_id)
     setattr(context, "_force_refresh", force_refresh)
+    setattr(context, "_requested_market_revisions", current_revisions)
 
     # 创建 agent，支持手动触发参数。TradingAgents 等新 agent 从 AgentConfig 读 config。
     if agent_name == "intraday_monitor":
@@ -1422,7 +1458,7 @@ async def trigger_agent_for_stock(
             raw = result.raw_data or {}
             record_agent_run(
                 agent_name=agent_name,
-                status="success",
+                status="skipped" if raw.get("skipped") else "success",
                 result=result.content,
                 duration_ms=int((time.monotonic() - start) * 1000),
                 trace_id=trace_id,
@@ -1472,6 +1508,9 @@ async def lifespan(app):
     init_db()
     from src.modules.administration.onboarding import recover_interrupted_analysis
     with SessionLocal() as setup_db:
+        scope = initialize_preferences(setup_db)
+        if scope.state != "ready":
+            logger.error("市场配置需要修复，市场任务暂停")
         recover_interrupted_analysis(setup_db)
     setup_logging()
     # OTel 导出(可选,默认关闭):仅当配置了 OTEL_EXPORTER_OTLP_ENDPOINT 且装了
@@ -1484,7 +1523,12 @@ async def lifespan(app):
         logger.warning(f"OTel 初始化跳过: {e}")
     setup_proxy()  # 设置进程 env 代理(HTTP_PROXY/NO_PROXY);所有 httpx(trust_env=True)据此走代理
     setup_ssl()
-    setup_playwright()
+    if os.environ.get("PLAYWRIGHT_EAGER_INSTALL") == "1":
+        setup_playwright()
+    else:
+        browser_dir = configure_playwright_path()
+        if browser_dir:
+            logger.info(f"Playwright 浏览器已配置按需安装（不阻塞首启）: {browser_dir}")
     # Complete V8's first isolate initialization before market data workers race
     # to create their first MiniRacer contexts (native fatal on macOS).
     warmup_javascript_runtime()
@@ -1525,10 +1569,9 @@ async def lifespan(app):
     from src.platform.marketdata.stock_list import get_stock_list, refresh_stock_list
 
     def refresh_stock_cache():
-        stocks = get_stock_list()
-        if not stocks or len([s for s in stocks if s["market"] == "CN"]) == 0:
-            logger.info("股票列表缓存为空或缺少 A 股，后台刷新中...")
-            refresh_stock_list()
+        enabled_ids = active_scope().enabled_ids
+        if enabled_ids:
+            get_stock_list(enabled_ids=enabled_ids)
 
     threading.Thread(target=refresh_stock_cache, daemon=True).start()
 
@@ -1607,20 +1650,64 @@ from src.bootstrap.application import app, application_lifespan  # noqa: E402
 
 app.router.lifespan_context = lifespan
 
+def resolve_static_file(static_root: str | os.PathLike[str], request_path: str) -> Path | None:
+    """Resolve a client-supplied path strictly within ``static_root``.
+
+    Returns the resolved file path when ``request_path`` maps to a regular file
+    inside ``static_root``, ``None`` for valid SPA client routes, and raises
+    HTTP 404 for traversal, absolute, or otherwise invalid paths.
+    """
+    if not request_path:
+        return None
+    if "\x00" in request_path or "\\" in request_path or request_path.startswith("/"):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    if Path(request_path).is_absolute():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    parts = PurePosixPath(request_path).parts
+    if any(part == ".." for part in parts):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    base = Path(static_root).resolve()
+    try:
+        target = (base / request_path).resolve()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Not Found") from exc
+
+    if not target.is_relative_to(base):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    try:
+        if target.is_file():
+            return target
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Not Found") from exc
+
+    return None
+
+
+def register_spa_routes(target_app, static_root: str | os.PathLike[str]) -> None:
+    """Register the SPA static file and fallback route on ``target_app``."""
+    base = Path(static_root).resolve()
+    index_file = base / "index.html"
+
+    # SPA 路由：优先返回静态目录内的安全文件，其余合法前端路由回落到 index.html
+    @target_app.get("/{path:path}")
+    async def serve_spa(path: str):
+        resolved = resolve_static_file(base, path)
+        if resolved is not None:
+            return FileResponse(resolved)
+        resolved_index = index_file.resolve()
+        if not resolved_index.is_relative_to(base) or not resolved_index.is_file():
+            raise HTTPException(status_code=404, detail="Not Found")
+        return FileResponse(resolved_index)
+
+
 # 生产环境静态文件服务
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 if os.path.exists(static_dir):
-    from fastapi.staticfiles import StaticFiles
-    from fastapi.responses import FileResponse
-
-    # SPA 路由：所有非 API 请求返回 index.html
-    @app.get("/{path:path}")
-    async def serve_spa(path: str):
-        file_path = os.path.join(static_dir, path)
-        if os.path.isfile(file_path):
-            return FileResponse(file_path)
-        return FileResponse(os.path.join(static_dir, "index.html"))
-
+    register_spa_routes(app, static_dir)
     logger.info(f"静态文件服务已启用: {static_dir}")
 
 

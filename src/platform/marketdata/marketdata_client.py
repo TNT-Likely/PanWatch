@@ -9,8 +9,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from marketdata import MarketData, Quote, SourceConfig
+
+from src.platform.markets.registry import get_market
+from src.platform.markets.resolver import normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -33,10 +37,26 @@ class DbConfigProvider:
         finally:
             db.close()
 
+    def index_symbols_for(self, market: str, symbol: str) -> dict[str, str]:
+        definition = get_market(market)
+        if definition is None:
+            return {}
+        return next((index.vendor_symbols for index in definition.indices
+                     if index.symbol == symbol or index.response_symbol == symbol), {})
+
     def sources_for(self, datatype: str, market: str | None) -> list[SourceConfig]:
+        definition = get_market(market) if market else None
+        if market and definition is None:
+            return []
+        declared = {item.provider: item.options for item in definition.sources.get(datatype, ())} if definition else None
         rows = self._query_rows(datatype)
         sources = []
         for row in rows:
+            if declared is not None and row.provider not in declared:
+                continue
+            protocol = dict(declared[row.provider]) if declared is not None else {}
+            if protocol and definition:
+                protocol["timezone"] = definition.timezone
             # 保留配置的主备链；单个环境的供应商故障应由 Engine 回退，不能永久排除。
             sources.append(
                 SourceConfig(
@@ -45,6 +65,7 @@ class DbConfigProvider:
                     enabled=True,
                     config=row.config or {},
                     supports_batch=bool(row.supports_batch),
+                    protocol=protocol,
                 )
             )
         return sources
@@ -94,16 +115,34 @@ def _quote_to_row(q: Quote) -> dict:
     }
 
 
-def md_quote_rows(symbols: list[str], market: str) -> list[dict]:
+def md_quote_rows(symbols: list[str], market: str, *, on_partial: Callable[[list[dict]], None] | None = None) -> list[dict]:
     """批量报价,返回 list[dict](与旧 orchestrator 输出同形)。
 
     同步函数;async 调用方用 `await asyncio.to_thread(md_quote_rows, ...)`。
     """
-    syms = list(symbols)
+    definition = get_market(market)
+    if definition is None:
+        return []
+    market = definition.id
+    syms = _normalized_symbols(symbols, market)
     if not syms:
         return []
-    quotes = get_market_data().quotes(syms, market=market)
+    md = get_market_data()
+    if on_partial is None:
+        quotes = md.quotes(syms, market=market)
+    else:
+        quotes = md.quotes(syms, market=market, on_partial=lambda rows: on_partial([_quote_to_row(q) for q in rows]))
     return [_quote_to_row(q) for q in quotes]
+
+
+def _normalized_symbols(symbols: list[str], market: str) -> list[str]:
+    normalized = []
+    for symbol in symbols:
+        try:
+            normalized.append(normalize_symbol(symbol, market))
+        except ValueError:
+            logger.debug("Skipping invalid %s quote code %r", market, symbol)
+    return normalized
 
 
 def _article_to_newsitem(a):
@@ -127,7 +166,7 @@ def _article_to_newsitem(a):
 
 
 def md_news(
-    symbols: list[str], since_hours: int = 2, names: dict[str, str] | None = None
+    symbols: list[str], since_hours: int = 2, names: dict[str, str] | None = None, *, market: str = "CN"
 ) -> list:
     """聚合新闻(个股新闻 + 公告),返回 list[NewsItem](与旧 NewsCollector.fetch_all 同形)。
 
@@ -141,7 +180,7 @@ def md_news(
     # 包内 news vendor 的 publish_time 是 aware(UTC);这里的 now 也必须 aware,
     # 否则 since 过滤会 "can't compare offset-naive and offset-aware datetimes"。
     arts = get_market_data().news(
-        list(symbols or []), since_hours=since_hours, names=names,
+        list(symbols or []), since_hours=since_hours, names=names, market=market,
         now=datetime.now(timezone.utc),
     )
     return [_article_to_newsitem(a) for a in arts]
@@ -157,7 +196,11 @@ def md_stock_data(symbols: list[str], market: str) -> list:
     """返回 list[StockData](旧 AkshareCollector.get_stock_data 同形)。同步。"""
     from src.platform.marketdata.models import MarketCode, StockData
 
-    syms = list(symbols)
+    definition = get_market(market)
+    if definition is None:
+        return []
+    market = definition.id
+    syms = _normalized_symbols(symbols, market)
     if not syms:
         return []
     quotes = get_market_data().quotes(syms, market=market)

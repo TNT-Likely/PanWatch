@@ -1,13 +1,28 @@
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from enum import Enum
 from zoneinfo import ZoneInfo
+
+from src.platform.markets.registry import get_market, installed_markets
 
 
 class MarketCode(str, Enum):
     CN = "CN"  # A股
     HK = "HK"  # 港股
     US = "US"  # 美股
+
+    @classmethod
+    def _missing_(cls, value):
+        definition = get_market(value) if isinstance(value, str) else None
+        if definition is None:
+            return None
+        if definition.id in cls.__members__:
+            return cls.__members__[definition.id]
+        code = str.__new__(cls, definition.id)
+        code._name_ = definition.id
+        code._value_ = definition.id
+        return code
 
 
 @dataclass
@@ -35,38 +50,30 @@ class MarketDef:
         return market_status(self.code, dt) == "trading"
 
 
-# 预定义市场
-MARKETS: dict[MarketCode, MarketDef] = {
-    MarketCode.CN: MarketDef(
-        code=MarketCode.CN,
-        name="A股",
-        timezone="Asia/Shanghai",
-        sessions=[
-            TradingSession(time(9, 30), time(11, 30)),
-            TradingSession(time(13, 0), time(15, 0)),
-        ],
-        symbol_pattern=r"^[036]\d{5}$",
-    ),
-    MarketCode.HK: MarketDef(
-        code=MarketCode.HK,
-        name="港股",
-        timezone="Asia/Hong_Kong",
-        sessions=[
-            TradingSession(time(9, 30), time(12, 0)),
-            TradingSession(time(13, 0), time(16, 0)),
-        ],
-        symbol_pattern=r"^\d{5}$",
-    ),
-    MarketCode.US: MarketDef(
-        code=MarketCode.US,
-        name="美股",
-        timezone="America/New_York",
-        sessions=[
-            TradingSession(time(9, 30), time(16, 0)),
-        ],
-        symbol_pattern=r"^[A-Z]{1,5}$",
-    ),
-}
+class MarketDefinitions(Mapping[MarketCode, MarketDef]):
+    """Compatibility view of the current registry for calendar callers."""
+
+    def __getitem__(self, code: MarketCode | str) -> MarketDef:
+        definition = get_market(code)
+        if definition is None:
+            raise KeyError(code)
+        return MarketDef(
+            code=MarketCode(definition.id),
+            name=definition.names["zh-CN"],
+            timezone=definition.timezone,
+            sessions=[TradingSession(start, end) for start, end in definition.calendar.sessions] if definition.calendar else [],
+            symbol_pattern=(rf"^[0-9]{{{definition.symbol.width}}}$"
+                            if definition.symbol.normalizer == "digits" else r"^[A-Z][A-Z0-9.\-]*$"),
+        )
+
+    def __iter__(self) -> Iterator[MarketCode]:
+        return (MarketCode(definition.id) for definition in installed_markets())
+
+    def __len__(self) -> int:
+        return len(installed_markets())
+
+
+MARKETS: Mapping[MarketCode, MarketDef] = MarketDefinitions()
 
 
 @dataclass

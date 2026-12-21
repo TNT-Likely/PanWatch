@@ -1,51 +1,96 @@
-"""Published 2026 equity-market closures, available without network access.
+"""Published annual exchange closures and settlement exceptions."""
 
-Update the covered year when exchanges publish their next annual calendars.
-Weekend makeup workdays are never exchange trading days.
+import logging
+from collections.abc import Mapping
+from datetime import date, time
+from functools import lru_cache
+from pathlib import Path
+from typing import NamedTuple
 
-Sources:
-CN: https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml
-HK: https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2025/ce_SEHK_CT_075_2025.pdf
-US: https://www.nyse.com/trade/hours-calendars
-"""
+from yaml import YAMLError
 
-from datetime import date, time, timedelta
+from src.platform.markets.registry import get_market, installed_markets, load_yaml
 
-
-def _dates(*ranges: tuple[str, str]) -> frozenset[date]:
-    result = set()
-    for start, end in ranges:
-        current, last = date.fromisoformat(start), date.fromisoformat(end)
-        while current <= last:
-            result.add(current)
-            current += timedelta(days=1)
-    return frozenset(result)
+logger = logging.getLogger(__name__)
+_ROOT = Path(__file__).resolve().parents[1] / "markets" / "calendars"
 
 
-HOLIDAYS = {
-    ("CN", 2026): _dates(
-        ("2026-01-01", "2026-01-03"), ("2026-02-15", "2026-02-23"),
-        ("2026-04-04", "2026-04-06"), ("2026-05-01", "2026-05-05"),
-        ("2026-06-19", "2026-06-21"), ("2026-09-25", "2026-09-27"),
-        ("2026-10-01", "2026-10-07"),
-    ),
-    ("HK", 2026): frozenset(date.fromisoformat(d) for d in (
-        "2026-01-01", "2026-02-17", "2026-02-18", "2026-02-19",
-        "2026-04-03", "2026-04-06", "2026-04-07", "2026-05-01",
-        "2026-05-25", "2026-06-19", "2026-07-01", "2026-10-01",
-        "2026-10-19", "2026-12-25",
-    )),
-    ("US", 2026): frozenset(date.fromisoformat(d) for d in (
-        "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03",
-        "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
-        "2026-11-26", "2026-12-25",
-    )),
-}
+class CalendarData(NamedTuple):
+    holidays: frozenset[date]
+    early_closes: Mapping[date, time]
+    non_settlement_days: frozenset[date]
+    has_settlement_calendar: bool
 
-EARLY_CLOSES = {
-    ("HK", date(2026, 2, 16)): time(12),
-    ("HK", date(2026, 12, 24)): time(12),
-    ("HK", date(2026, 12, 31)): time(12),
-    ("US", date(2026, 11, 27)): time(13),
-    ("US", date(2026, 12, 24)): time(13),
-}
+
+@lru_cache(maxsize=64)
+def _load(calendar_id: str, year: int) -> CalendarData | None:
+    path = _ROOT / calendar_id / f"{year}.yaml"
+    try:
+        if not path.resolve().is_relative_to(_ROOT.resolve()):
+            raise ValueError("calendar must be inside its root")
+        data = load_yaml(path)
+        if not data.get("source") or "holidays" not in data or set(data) - {
+            "source", "holidays", "early_closes", "non_settlement_days", "settlement_source",
+        }:
+            raise ValueError("calendar fields missing or invalid")
+
+        def parse_day(raw):
+            day = date.fromisoformat(str(raw))
+            if day.year != year:
+                raise ValueError(f"day belongs to another year: {day}")
+            return day
+
+        holidays = frozenset(parse_day(day) for day in data["holidays"])
+        closes = {parse_day(day): time.fromisoformat(close) for day, close in data.get("early_closes", {}).items()}
+        if any(day in holidays or day.weekday() >= 5 or close.tzinfo for day, close in closes.items()):
+            raise ValueError("early close must be on an open day at a local time")
+        non_settlement_days = frozenset(parse_day(day) for day in data.get("non_settlement_days", ()))
+        return CalendarData(holidays, closes, non_settlement_days, bool(data.get("settlement_source")))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, AttributeError, YAMLError) as exc:
+        logger.warning("Invalid exchange calendar %s/%s: %s", calendar_id, year, exc)
+        return None
+
+
+def annual_calendar(market: str, year: int) -> CalendarData | None:
+    definition = get_market(market)
+    return _load(definition.calendar.id, year) if definition and definition.calendar else None
+
+
+def covered_years(market: str) -> list[int]:
+    definition = get_market(market)
+    if not definition or not definition.calendar:
+        return []
+    return sorted(
+        int(path.stem) for path in (_ROOT / definition.calendar.id).glob("????.yaml")
+        if path.stem.isdecimal() and annual_calendar(market, int(path.stem)) is not None
+    )
+
+
+def early_close(market: str, day: date) -> time | None:
+    annual = annual_calendar(market, day.year)
+    return annual.early_closes.get(day) if annual else None
+
+
+class EarlyCloses(Mapping):
+    """Compatibility view for scheduler code that iterates all special closes."""
+
+    def __getitem__(self, key):
+        market, day = key
+        close = early_close(market, day)
+        if close is None:
+            raise KeyError(key)
+        return close
+
+    def __iter__(self):
+        for market in installed_markets():
+            for year in covered_years(market.id):
+                for day in annual_calendar(market.id, year).early_closes:
+                    yield market.id, day
+
+    def __len__(self):
+        return sum(1 for _ in self)
+
+
+EARLY_CLOSES = EarlyCloses()

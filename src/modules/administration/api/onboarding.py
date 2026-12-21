@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.modules.administration.onboarding import (
     STATE_KEY, channel_fingerprint, model_fingerprint, now_iso, read_value, verified, write_value,
 )
+from src.platform.markets.scope import active_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import AIModel, AIService, AgentRun, NotifyChannel, PriceAlertRule, Stock
 from src.web.errors import api_error
@@ -29,8 +30,8 @@ class ProgressUpdate(BaseModel):
     deferred: bool | None = None
     tour_step: Literal["stock", "quote", "ai", "analysis", "alert", "notify", "done"] | None = None
     stock_id: int | None = None
-    skip: Literal["alert", "notify"] | None = None
-    unskip: Literal["alert", "notify"] | None = None
+    skip: Literal["ai", "analysis", "alert", "notify"] | None = None
+    unskip: Literal["ai", "analysis", "alert", "notify"] | None = None
     track: Literal["main", "opportunities", "paper", "assistant", "automation", "datasources"] | None = None
     track_step: str | None = None
     complete_step: str | None = None
@@ -124,11 +125,17 @@ def update(body: ProgressUpdate, db: Session = Depends(get_db)):
             state.pop("quote", None)
             state.pop("analysis_trace_id", None)
         state["stock_id"] = body.stock_id
+    skipped = set(state.get("skipped", []))
+    if body.skip:
+        skipped.add(body.skip)
+    if body.unskip:
+        skipped.discard(body.unskip)
+    state["skipped"] = sorted(skipped)
     if body.tour_step is not None:
         sequence = ["stock", "quote", "ai", "analysis", "alert", "notify", "done"]
         before = sequence[:sequence.index(body.tour_step)]
         facts = get_status(db, state)["steps"]
-        if any(item["required"] and item["key"] in before and item["status"] != "complete" for item in facts):
+        if any(item["required"] and item["key"] in before and item["status"] not in ("complete", "skipped") for item in facts):
             raise api_error(409, "onboarding_step_incomplete", "请先完成当前必做步骤")
     track = state.get("active_track", "main")
     if body.track_step is not None or body.complete_step is not None or (body.track is not None and track != "main"):
@@ -156,12 +163,6 @@ def update(body: ProgressUpdate, db: Session = Depends(get_db)):
         value = getattr(body, key)
         if value is not None:
             state[key] = value
-    skipped = set(state.get("skipped", []))
-    if body.skip:
-        skipped.add(body.skip)
-    if body.unskip:
-        skipped.discard(body.unskip)
-    state["skipped"] = sorted(skipped)
     write_value(db, STATE_KEY, state)
     db.commit()
     return get_status(db)
@@ -176,6 +177,7 @@ async def observe_quote(db: Session = Depends(get_db)):
     if not stock:
         raise api_error(400, "onboarding_stock_required", "请先选择一个标的")
     stock_id, symbol, market = stock.id, stock.symbol, stock.market
+    require_enabled(active_scope(db), market)
     try:
         rows = await asyncio.wait_for(asyncio.to_thread(md_quote_rows, [symbol], market), 30)
         quote = next((row for row in rows if row.get("symbol") == symbol), {})
@@ -243,6 +245,7 @@ def start_analysis(db: Session = Depends(get_db)):
         stock = _selected(db, state)
         if not stock or not (state.get("quote") or {}).get("stock_id") == stock.id:
             raise api_error(400, "onboarding_quote_required", "请先选择标的并查看行情")
+        require_enabled(active_scope(db), stock.market)
         existing = db.query(AgentRun).filter(AgentRun.trace_id == state.get("analysis_trace_id", ""),
                                             AgentRun.status == "running").first()
         if existing:

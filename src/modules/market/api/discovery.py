@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from src.platform.runtime.config import Settings
 from src.platform.notifications.notifier import get_global_proxy
 from src.platform.marketdata.collectors.discovery_collector import EastMoneyDiscoveryCollector
+from src.platform.markets.scope import active_scope, require_enabled
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import MarketScanSnapshot, Stock
 from src.web.errors import api_error
@@ -67,13 +68,8 @@ def _pick_num(mapping: dict, keys: list[str]) -> float | None:
     return None
 
 
-def _normalize_market(market: str) -> str:
-    m = (market or "CN").strip().upper()
-    return m if m in ("CN", "HK", "US") else "CN"
-
-
 def _latest_snapshot_stocks(db: Session, market: str, limit: int = 120) -> list[dict]:
-    mkt = _normalize_market(market)
+    mkt = require_enabled(active_scope(db), market)
     latest = (
         db.query(MarketScanSnapshot.snapshot_date)
         .filter(MarketScanSnapshot.stock_market == mkt)
@@ -117,7 +113,7 @@ async def _hot_stocks_live_or_snapshot(
     mode: str,
     limit: int,
 ) -> list[dict]:
-    mkt = _normalize_market(market)
+    mkt = require_enabled(active_scope(db), market)
     try:
         items = await collector.fetch_hot_stocks(market=mkt, mode=mode, limit=limit)
         data = [
@@ -141,7 +137,7 @@ async def _hot_stocks_live_or_snapshot(
 
 
 def _watchlist_symbols(db: Session, market: str) -> set[str]:
-    mkt = _normalize_market(market)
+    mkt = require_enabled(active_scope(db), market)
     rows = db.query(Stock.symbol).filter(Stock.market == mkt).all()
     return {str(x[0]).strip() for x in rows if x and x[0]}
 
@@ -167,7 +163,7 @@ def _build_synthetic_boards(
     watchlist: set[str],
     limit: int,
 ) -> list[dict]:
-    mkt = _normalize_market(market)
+    mkt = market
     if not stocks:
         return []
     # Keep a stable high-quality universe for synthetic themes.
@@ -208,7 +204,7 @@ def _stocks_by_synthetic_board(
     watchlist: set[str],
     limit: int,
 ) -> list[dict]:
-    mkt = _normalize_market(market)
+    mkt = market
     suffix = code.replace(f"{mkt}_", "", 1)
     universe = stocks[: max(30, min(len(stocks), 160))]
     if suffix == "GAINERS":
@@ -237,7 +233,7 @@ async def get_hot_stocks(
     mode: turnover | gainers
     """
 
-    market = _normalize_market(market)
+    market = require_enabled(active_scope(db), market)
     mode = (mode or "turnover").lower()
     if mode not in ("turnover", "gainers"):
         raise api_error(400, "discovery_mode_invalid", f"不支持的 mode: {mode}")
@@ -278,7 +274,7 @@ async def get_hot_boards(
     mode: gainers | turnover
     """
 
-    market = _normalize_market(market)
+    market = require_enabled(active_scope(db), market)
     mode = (mode or "gainers").lower()
     if mode not in ("gainers", "turnover", "hot"):
         raise api_error(400, "discovery_mode_invalid", f"不支持的 mode: {mode}")
@@ -345,7 +341,7 @@ async def get_board_stocks(
     if not code:
         raise api_error(400, "board_code_required", "缺少板块代码")
 
-    mkt = _normalize_market(market)
+    mkt = require_enabled(active_scope(db), market)
     mode = (mode or "gainers").lower()
     if mode not in ("gainers", "turnover", "hot"):
         raise api_error(400, "discovery_mode_invalid", f"不支持的 mode: {mode}")
@@ -358,7 +354,7 @@ async def get_board_stocks(
     if code.startswith(("CN_", "HK_", "US_")):
         proxy = _resolve_proxy() or None
         collector = EastMoneyDiscoveryCollector(proxy=proxy)
-        market_from_code = code.split("_", 1)[0]
+        market_from_code = require_enabled(active_scope(db), code.split("_", 1)[0])
         stocks = await _hot_stocks_live_or_snapshot(
             collector=collector,
             db=db,

@@ -17,9 +17,14 @@ describe('route page loaders', () => {
       'evaluations',
       'history',
       'dataSources',
+      'mcpAccess',
       'settings',
       'analysisDetail',
     ])
+  })
+
+  it('resolves the standalone MCP page route', () => {
+    expect(resolveRouteKey('/mcp-access')).toBe('mcpAccess')
   })
 
   it('resolves both assistant routes to the same page loader', () => {

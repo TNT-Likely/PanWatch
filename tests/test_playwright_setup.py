@@ -54,3 +54,32 @@ def test_setup_skips_install_for_local_development_or_explicit_opt_out(monkeypat
     server.setup_playwright()
 
     install.assert_not_called()
+
+
+def test_configure_playwright_path_sets_docker_dir_without_installing(monkeypatch, tmp_path):
+    import server
+
+    monkeypatch.setenv("DOCKER", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.delenv("PLAYWRIGHT_SKIP_BROWSER_INSTALL", raising=False)
+    install = Mock()
+    monkeypatch.setattr("subprocess.run", install)
+
+    browser_dir = server.configure_playwright_path()
+
+    assert browser_dir == str(tmp_path / "playwright")
+    assert install.call_count == 0
+
+
+def test_on_demand_chromium_install_runs_when_browser_missing(monkeypatch, tmp_path):
+    from src.platform.marketdata.collectors import screenshot_collector as sc
+
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "pw"))
+    monkeypatch.delenv("PLAYWRIGHT_SKIP_BROWSER_INSTALL", raising=False)
+    install = Mock(return_value=SimpleNamespace(returncode=0, stderr=""))
+    monkeypatch.setattr(sc.subprocess, "run", install)
+
+    assert sc._looks_like_missing_browser(RuntimeError("Executable doesn't exist at /root/.cache/ms-playwright"))
+    assert sc._install_chromium_on_demand() is True
+    assert install.call_args.args[0] == ["playwright", "install", "chromium", "--only-shell"]

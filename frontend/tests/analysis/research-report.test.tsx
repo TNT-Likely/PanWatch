@@ -83,6 +83,46 @@ describe('reader-facing research report', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3)
   })
 
+  it('displays prepare timing, research deadline, reasoning tokens, and failover events in Run overview', () => {
+    render(<ResearchReport content="" report={{
+      ...report,
+      usage: { ...report.usage, reasoning_tokens: 1850 },
+      runtime: {
+        ...report.runtime!,
+        prepare_seconds: 12.5,
+        deadline_seconds: 600,
+        failover_events: [{ role: 'strategy', from: 'SiliconFlow/DeepSeek-V4-Flash', reason: 'ReadTimeout' }],
+      },
+    }} />)
+    openTab('运行概览')
+    expect(screen.getByText(/采集 12\.5 秒/)).toBeTruthy()
+    expect(screen.getByText(/研究时限 600 秒/)).toBeTruthy()
+    expect(screen.getByText('1,850')).toBeTruthy()
+    expect(screen.getByText('模型切换记录')).toBeTruthy()
+    expect(screen.getByText(/SiliconFlow\/DeepSeek-V4-Flash \(ReadTimeout\)/)).toBeTruthy()
+  })
+
+  it('shows the cause of a degraded run and the recorded gate ruling', () => {
+    render(<ResearchReport content="" report={{
+      ...report,
+      runtime: {
+        ...report.runtime!,
+        completion: 'degraded',
+        reason: '风控要求修订，但没有给出可执行的问题',
+        gates: [{
+          id: 'portfolio/0/risk', label: '风险审查 · 跨股组合', verdict: 'revise',
+          summary: '需要复核策略草案', issues: ['核实前收盘价'],
+        }],
+      },
+    }} />)
+    openTab('运行概览')
+    expect(screen.getByText('风控要求修订，但没有给出可执行的问题')).toBeTruthy()
+    const gates = within(screen.getByTestId('research-gates'))
+    expect(gates.getByText('风险审查 · 跨股组合')).toBeTruthy()
+    expect(gates.getByText(/要求修订/)).toBeTruthy()
+    expect(gates.getByRole('listitem').textContent).toBe('核实前收盘价')
+  })
+
   it('retains legacy Markdown and unstructured artifacts while localizing controls', async () => {
     await i18n.changeLanguage('en-US')
     const { rerender } = render(<ResearchReport content="## Legacy report" />)

@@ -230,4 +230,11 @@ describe('guide center', () => {
     expect(onboardingApi.update).toHaveBeenCalledWith({ track: 'opportunities', restart: false, deferred: false })
     expect(current.tour_step).toBe('ai')
   })
+  it('allows zero-key exploration straight to /portfolio from the welcome modal', async () => {
+    renderTour('/')
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: '先免 AI Key 浏览' }))
+    await waitFor(() => expect(current.deferred).toBe(true))
+    expect(screen.getByTestId('path').textContent).toBe('/portfolio')
+  })
 })

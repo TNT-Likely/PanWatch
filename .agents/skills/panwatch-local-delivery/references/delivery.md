@@ -31,8 +31,23 @@ PR 关联本次实际验证的源码 SHA／内容 hash 和构建 hash。提交�
 | Background | 用户问题、触发方式及影响 |
 | Changes | 模块对应的最终行为 |
 | Validation | 已执行命令/结果、实服 UI/API/runtime 覆盖、版本、报告 ZIP 下载链接及 SHA256 |
+| Acceptance evidence | 复现步骤、预期/实测、**功能前后对比截图**（UI/可见功能必填，通过 GitHub Gist 或 PR 图片附件直接渲染）与证据链接 |
 | Boundaries and risks | 失败、未执行、模拟边界、兼容性与依赖 |
 | Follow-up | 确实延期的事项；没有则 None |
+
+PR 规模应遵循仓库 `.github/pr-policy.json` 预算（默认 ≤ 20 个生产文件、≤ 800 行生产代码增删）；大型需求按可独立交付的阶段拆分为多个小 PR 或堆叠 PR，避免提交必然触发规模拦截的超大单 PR。
+
+## 前后对比截图
+
+所有涉及 UI、交互、导航或可见功能结果的 PR，均须在 PR 正文 `Acceptance evidence`（或 `Changes`）中嵌入**变更前（Before）与变更后（After）对比截图**（Markdown 并排表格），方便维护者无需解压 ZIP 即可直观评审：
+
+- **Before**：基于目标基线分支（如 `main`）同场景截取；全新功能页面可展示变更前的原入口位置或空白/缺失状态并注明 `N/A (new page)`。
+- **After**：基于本次最终隔离 QA 实服截取，覆盖核心状态（必要时含亮/暗色或窄屏）。
+- **脱敏**：所有截图仅包含合成 QA 数据，严禁暴露真实持仓、密码、明文 PAT Token、API Key 或私密地址。
+- **托管与直链方式**（不把截图提交到业务仓库）：
+  1. 维护者账号提交的 PR 默认把 `.png` 推送到本 PR 专用的 Gist（与报告 ZIP 同一个，流程见 [GitHub PR 附件交付](github-pr-attachments.md)），用带固定 commit SHA 的 raw 图片地址（`https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<commit>/<file>.png`）嵌入 Markdown；Gist 核验不过时回退 GitHub PR 编辑器图片附件；
+  2. 嵌入前逐张核验链接：HTTP HEAD 返回 `200`、`image/png` 且 `content-length` 等于本地文件大小，下载一次对比 SHA256，防止断图；
+  3. 仅纯后端/纯文档/无可见界面改动时，在 `Acceptance evidence` 明确写明不适用原因并附脱敏命令行/JSON 前后对照。
 
 失败后独立复核成功仍保留原执行失败说明及必要精简证据，不要求长期保留失败 run 的全部依赖、数据和缓存；归档后按[资源清理](cleanup.md)回收。跨仓依赖仅列实际存在的版本。CI pending 与通过分开。合并方式默认 squash，合并/部署/发版依当前授权执行。
 
@@ -42,9 +57,9 @@ PR 创建后，若工具提供 attach_artifact，将新 PR 附到当前对话；
 
 测试报告是 PR 的标准附件，采用包含离线 HTML、脱敏截图、逐项结果、版本身份和校验表的独立 ZIP，不以正文摘要替代完整报告，也不将报告加入源码提交。
 
-执行 [GitHub PR 附件交付](github-pr-attachments.md)：固定包，核对身份、隐私和 hash，通过网页文件选择器自动上传，将真实下载链接、打开说明及 SHA256 写入最新 PR 正文并回下载校验。CLI/API 没有 ZIP 上传接口不代表只能由用户手动上传。
+执行 [GitHub PR 附件交付](github-pr-attachments.md)：固定包，核对身份、隐私和 hash。维护者账号提交的 PR 默认发布到本 PR 专用的 GitHub Gist，用带 commit 的 raw 固定链接；逐个链接核验 `200`、类型、大小和 SHA256 后，把真实下载链接、打开说明及 SHA256 写入最新 PR 正文。Gist 核验不过时改走 PR 网页文件选择器上传；外部 PR 按 `PR policy` 必须用 PR 网页附件。网页路线需要已登录的浏览器，不据此改为用户手动上传。
 
-仅本地交付或实际上传受阻时给 HTML/ZIP 绝对文件链接、hash 和打开说明。受阻不影响其他已获授权的 PR 步骤；正文注明 `Report attachment pending` 及具体原因。已上传但下载校验未完成时注明该阶段，不能写成全部交付完成。没有外部链接时不制造下载入口，不为报告新建 Release、仓库或托管。
+仅本地交付或两条路线都受阻时给 HTML/ZIP 绝对文件链接、hash 和打开说明。受阻不影响其他已获授权的 PR 步骤；正文注明 `Report attachment pending` 及具体原因。已发布但下载校验未完成时注明该阶段，不能写成全部交付完成。没有外部链接时不制造下载入口，除本 PR 专用 Gist 外不为报告新建 Release、仓库或托管。
 
 ## 人工交接
 

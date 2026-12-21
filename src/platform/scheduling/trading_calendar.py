@@ -12,12 +12,13 @@ import time as clock
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from src.platform.scheduling.exchange_calendar_data import HOLIDAYS, EARLY_CLOSES
+from src.platform.markets.registry import get_market, installed_markets
+from src.platform.scheduling.exchange_calendar_data import annual_calendar, covered_years, early_close
 
 logger = logging.getLogger(__name__)
 _RECENT_OPEN_DAYS: dict[str, frozenset[date]] = {}
 _WARMED_ON: date | None = None
-_FALLBACK_TZ = "Asia/Shanghai"
+_FALLBACK_TZ = "UTC"
 
 
 def reset_cache() -> None:
@@ -28,12 +29,8 @@ def reset_cache() -> None:
 
 def _to_market_code(market):
     from src.platform.marketdata.models import MarketCode
-    if isinstance(market, MarketCode):
-        return market
-    try:
-        return MarketCode(str(market).strip().upper())
-    except ValueError:
-        return None
+    raw = str(getattr(market, "value", market)).strip().upper()
+    return MarketCode(raw) if get_market(raw) else None
 
 
 def _market_tz(code) -> ZoneInfo:
@@ -96,7 +93,7 @@ def premarket_plan_window(market, session_close: datetime) -> tuple[datetime, da
 def calendar_known(market, d: date | datetime | None = None) -> bool:
     code = _to_market_code(market)
     target = _resolve_date(code, d)
-    return code is not None and (target.weekday() >= 5 or (code.value, target.year) in HOLIDAYS)
+    return code is not None and (target.weekday() >= 5 or annual_calendar(code, target.year) is not None)
 
 
 def is_trading_day(market, d: date | datetime | None = None) -> bool:
@@ -104,8 +101,8 @@ def is_trading_day(market, d: date | datetime | None = None) -> bool:
     target = _resolve_date(code, d)
     if code is None or target.weekday() >= 5:
         return False
-    holidays = HOLIDAYS.get((code.value, target.year))
-    return holidays is not None and target not in holidays
+    annual = annual_calendar(code, target.year)
+    return annual is not None and target not in annual.holidays
 
 
 def refresh_blocking() -> bool:
@@ -117,8 +114,9 @@ def refresh_blocking() -> bool:
     started = clock.monotonic()
     start, end = today - timedelta(days=30), today + timedelta(days=90)
     window = [start + timedelta(days=n) for n in range((end - start).days + 1)]
-    for code in ("CN", "HK", "US"):
-        _RECENT_OPEN_DAYS[code] = frozenset(day for day in window if is_trading_day(code, day))
+    _RECENT_OPEN_DAYS.clear()
+    for definition in installed_markets():
+        _RECENT_OPEN_DAYS[definition.id] = frozenset(day for day in window if is_trading_day(definition.id, day))
     _WARMED_ON = today
     logger.info("[交易日历] 本地近期日历已加载: %s ~ %s, %.1f ms (无需网络)",
                 start, end, (clock.monotonic() - started) * 1000)
@@ -136,7 +134,7 @@ def trading_sessions(market, d: date | datetime | None = None) -> list:
     if code not in MARKETS or not is_trading_day(code, target):
         return []
     sessions = MARKETS[code].sessions
-    close = EARLY_CLOSES.get((code.value, target))
+    close = early_close(code, target)
     if close is None:
         return sessions
     return [TradingSession(s.start, min(s.end, close)) for s in sessions if s.start < close]
@@ -235,7 +233,7 @@ def upcoming_calendar(market, *, days: int = 14, start_date: date | None = None)
         known = calendar_known(code, day)
         opened = is_trading_day(code, day)
         reason = ("unpublished" if not known else "weekend" if day.weekday() >= 5
-                  else "holiday" if not opened else "early_close" if (code.value, day) in EARLY_CLOSES
+                  else "holiday" if not opened else "early_close" if early_close(code, day) is not None
                   else "trading")
         rows.append({"date": day.isoformat(), "is_trading_day": opened if known else None,
                      "reason": reason, "sessions": [f"{s.start:%H:%M}-{s.end:%H:%M}" for s in trading_sessions(code, day)],
@@ -252,5 +250,5 @@ def upcoming_calendar(market, *, days: int = 14, start_date: date | None = None)
             break
     return {"market": code.value, "timezone": str(_market_tz(code)),
             "local_date": now.date().isoformat(), "local_time": now.strftime("%H:%M"), "status": market_status(code, now), "source": "exchange",
-            "covered_years": sorted(year for (m, year) in HOLIDAYS if m == code.value),
+            "covered_years": covered_years(code),
             "next_open": next_open.isoformat() if next_open else None, "days": rows}

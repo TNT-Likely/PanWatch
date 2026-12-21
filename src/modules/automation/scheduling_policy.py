@@ -7,6 +7,7 @@ import logging
 import sys
 
 from src.modules.automation.base import PortfolioInfo
+from src.platform.markets.scope import active_scope
 from src.platform.persistence.models import StockAgent
 from src.platform.scheduling.trading_calendar import market_eligible
 
@@ -50,7 +51,7 @@ def schedule_phase(agent_name: str) -> str | None:
 
 
 def market_allowed(agent_name: str, market, dt=None) -> bool:
-    return market_eligible(market, dt, phase=schedule_phase(agent_name))
+    return active_scope().contains(market) and market_eligible(market, dt, phase=schedule_phase(agent_name))
 
 
 def scoped_context(context, watchlist):

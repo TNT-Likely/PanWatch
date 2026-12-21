@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from marketdata.cache import TTLCache
@@ -153,7 +154,8 @@ class MarketData:
         resp = self._kline_engine.fetch(req, min_count=min_count, cache_ttl_sec=0)
         return resp.data or [], resp.vendor
 
-    def quotes(self, symbols: list[str | Symbol], *, market: str | None = None) -> list[Quote]:
+    def quotes(self, symbols: list[str | Symbol], *, market: str | None = None,
+               on_partial: Callable[[list[Quote]], None] | None = None) -> list[Quote]:
         """批量报价。symbols 可跨市场:未显式给 market 时按代码自动识别并分组。"""
         groups: dict[str, list[Symbol]] = {}
         for raw in symbols:
@@ -163,12 +165,20 @@ class MarketData:
         out: list[Quote] = []
         for mkt, syms in groups.items():
             req = Request(symbols=tuple(s.code for s in syms), market=mkt)
-            resp = self._quote_engine.fetch(req)
+            prefix = list(out)
+
+            def publish_partial(quotes: list[Quote], *, _prefix: list[Quote] = prefix) -> None:
+                if on_partial is not None:
+                    on_partial([*_prefix, *quotes])
+
+            resp = self._quote_engine.fetch(req, on_partial_quotes=publish_partial if on_partial else None)
             if resp.ok and resp.data:
                 for quote in resp.data:
                     if not quote.source:
                         quote.source = resp.vendor
                 out.extend(resp.data)
+                if on_partial is not None:
+                    on_partial(list(out))
         return out
 
     def index_quotes(self, tencent_symbols: list[str]) -> list[dict]:
@@ -186,14 +196,18 @@ class MarketData:
         腾讯兜底修两类缺口:①东财 push2his 被代理/风控掐时 CN/HK 指数仍有数;
         ②美股指数(IXIC/DJI/INX)东财无 secid,腾讯可出(仅最近几根,短但可用)。返回 list[Bar]。
         """
-        c = str(code).strip()
-        secid = INDEX_SECID.get(c) or INDEX_SECID.get(c.upper())
+        c = str(code).strip().upper()
+        lookup = getattr(self.config, "index_symbols_for", None)
+        symbols = lookup(market, c) if lookup else {
+            "eastmoney": INDEX_SECID.get(c), "tencent": INDEX_TENCENT.get(c),
+        }
+        secid = symbols.get("eastmoney")
         if secid:
             from marketdata.vendors.kline import fetch_eastmoney_kline
             bars = fetch_eastmoney_kline(secid, days)
             if bars:
                 return bars
-        tsym = INDEX_TENCENT.get(c) or INDEX_TENCENT.get(c.upper())
+        tsym = symbols.get("tencent")
         if tsym:
             from marketdata.vendors.kline import fetch_tencent_kline_raw
             return fetch_tencent_kline_raw(tsym, days)

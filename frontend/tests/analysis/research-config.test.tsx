@@ -41,6 +41,9 @@ describe('validated research graph configuration', () => {
     fireEvent.click(screen.getByRole('switch', { name: '事件分析' }))
     fireEvent.click(screen.getByRole('switch', { name: '限制研究预算' }))
     fireEvent.change(screen.getByLabelText('整轮模型尝试上限'), { target: { value: '8' } })
+    fireEvent.change(screen.getByLabelText('研究时限（秒，最高 900）'), { target: { value: '720' } })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '思考策略' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: '强制关闭思考（提速）' }))
     fireEvent.click(screen.getByRole('button', { name: '保存', exact: true }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
     const call = vi.mocked(fetchAPI).mock.calls.find(([, options]) => options?.method === 'PUT')!
@@ -49,6 +52,8 @@ describe('validated research graph configuration', () => {
     expect(body.config.research_graph.template).toBe('intraday_fast')
     expect(body.config.research_graph.specialists).toEqual(['technical'])
     expect(body.config.research_graph.max_attempts).toBe(8)
+    expect(body.config.research_graph.deadline_seconds).toBe(720)
+    expect(body.config.research_graph.thinking_mode).toBe('off')
     expect(body.config.research_graph.budget_enabled).toBe(true)
     expect(body.config.research_graph.debate).toBe(false)
     expect(onClose).toHaveBeenCalledOnce()
