@@ -4,6 +4,7 @@ import asyncio
 import re
 import unicodedata
 from dataclasses import asdict, is_dataclass
+from datetime import date, datetime, time
 
 from sqlalchemy.orm import Session
 
@@ -165,23 +166,31 @@ def fetch_announcements(symbol: str, market: str, since_days: int):
     return get_market_data().events([symbol], market=market, since_days=since_days)
 
 
-def fetch_klines(symbol: str, market: str, days: int):
+def fetch_klines(symbol: str, market: str, days: int, min_count: int = 1):
     """Call the product daily-kline engine. Returns (bars, vendor). Tests patch this function."""
     from src.platform.marketdata.marketdata_client import get_market_data
 
-    return get_market_data().klines_with_vendor(symbol, market=market, days=days, min_count=1)
+    return get_market_data().klines_with_vendor(symbol, market=market, days=days, min_count=min_count)
 
 
-def _market_now(market: str):
-    """Current time in the market's own timezone, plus the close time of its last session."""
-    from datetime import datetime
+def _session_close(market: str, day: date) -> time | None:
+    """Close time of the day's last session. Published early closes (half days) are honored."""
+    from src.platform.marketdata.models import MARKETS
+    from src.platform.scheduling.trading_calendar import trading_sessions
 
+    sessions = trading_sessions(market, day)
+    if sessions:
+        return sessions[-1].end
+    # 休市或该年交易所日历尚未发布:退回常规收盘时间
+    return max((s.end for s in MARKETS[market].sessions), default=None)
+
+
+def _market_now(market: str, now: datetime | None = None):
+    """Current time in the market's own timezone, plus the close time of today's last session."""
     from src.platform.marketdata.models import MARKETS
 
-    definition = MARKETS[market]
-    now = datetime.now(definition.get_tz())
-    close = max((s.end for s in definition.sessions), default=None)
-    return now, close
+    now = now or datetime.now(MARKETS[market].get_tz())
+    return now, _session_close(market, now.date())
 
 
 def _bar_completed(bar_date: str, now, close) -> bool:
@@ -338,7 +347,9 @@ async def get_kline(_db: Session, args: dict) -> dict:
     include_unfinished = bool(args.get("include_unfinished", False))
     try:
         # 多取几根:末根若是盘中未定稿,剔除后仍够 limit
-        bars, vendor = await asyncio.to_thread(fetch_klines, symbol, market, limit + 5)
+        # 至多只有当日这一根未定稿,所以向引擎要 limit + 1 根:主源只回盘中K线或根数不够时,
+        # 引擎会继续试备用源,而不是先收下主源、再被下面的定稿过滤剔除
+        bars, vendor = await asyncio.to_thread(fetch_klines, symbol, market, limit + 5, limit + 1)
     except Exception as exc:
         raise McpToolError("K线数据暂时不可用") from exc
     bars = sorted(list(bars or []), key=lambda b: str(b.date))
