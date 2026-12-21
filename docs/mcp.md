@@ -85,6 +85,7 @@ Clients supporting MCP Prompts (`prompts/list`, `prompts/get`) immediately get f
 | | `get_market_overview` | Major CN/HK/US indices plus hot sectors and hot stocks (auto-falls back to local scan snapshots). |
 | | `get_stock_quote` | Latest quote snapshot (price, change %, volume). |
 | | `get_technical_analysis` | Trend, MACD, RSI, support, and resistance summary. |
+| | `get_kline` | Daily OHLCV bars with data `source` and a `completed` flag per bar (`limit` 1–250, default 1 = latest completed bar; `include_unfinished` adds today's live bar). |
 | | `get_stock_fundamentals` | Valuation and fundamental metrics snapshot. |
 | | `get_capital_flow` | CN individual stock capital flow in CNY (main/super/large/medium/small orders). |
 | | `get_stock_news` | Aggregated stock news (`limit` 1–20, `since_hours` 1–720). |

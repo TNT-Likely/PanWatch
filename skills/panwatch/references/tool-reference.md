@@ -17,6 +17,7 @@ Endpoint: `POST <your-panwatch-origin>/mcp` with `Authorization: Bearer pwmcp_<t
 - `get_market_overview`: Major CN/HK/US indices plus hot sectors and hot stocks (auto-falls back to latest local scan snapshot if upstream discovery is unavailable).
 - `get_stock_quote`: Latest quote snapshot (price, change %, volume).
 - `get_technical_analysis`: Trend, MACD, RSI, support, and resistance summary.
+- `get_kline`: Daily OHLCV bars with data `source` and per-bar `completed` flag. Default returns only the latest completed bar; use it when the user asks for a close price, trading date, or data source.
 - `get_stock_fundamentals`: Valuation and fundamental metrics snapshot.
 - `get_capital_flow`: CN main/super/large/medium/small order capital flow (CNY).
 - `get_stock_news`: Aggregated recent stock news with source, timestamp, and bounded excerpt.
