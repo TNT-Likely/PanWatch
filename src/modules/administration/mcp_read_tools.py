@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import asdict, is_dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -197,19 +198,60 @@ async def get_notification_channels(db: Session, _args: dict) -> dict:
     return {"_summary": f"已配置 {len(items)} 个通知渠道（其中 {enabled_n} 个已启用；不含密钥配置）。", "count": len(items), "items": items}
 
 
+def _analysis_date(args: dict) -> str | None:
+    """Optional exact report date; replaces the since_days window when given."""
+    value = str(args.get("analysis_date") or "").strip()
+    if not value:
+        return None
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError
+        date.fromisoformat(value)
+    except ValueError:
+        raise McpToolError("analysis_date 格式为 YYYY-MM-DD") from None
+    return value
+
+
+# Report text is model output and may quote notification settings or token-bearing links. The /mcp
+# transport masks api_key=/Bearer/pwmcp_/sk- values; these cover webhook addresses and common
+# token URLs, and run before any excerpt or content is cut so a credential is never split in half.
+_REPORT_SECRET_URL_PATTERNS: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(r"(?i)\b(tgram|lark|dingtalk|discord|pover|bark|barks|wecombot|serverchan)://[^\s\"'<>]+"), r"\1://***"),
+    (re.compile(r"(?i)(/hook/)[A-Za-z0-9\-_]+"), r"\1***"),
+    (re.compile(r"(?i)([?&](?:key|access_token|token|sendkey|secret|sign|apikey|api_key)=)[^&\s\"'<>]+"), r"\1***"),
+    (re.compile(r"(?i)(api\.telegram\.org/bot)[^/\s\"'<>]+"), r"\1***"),
+    (re.compile(r"(?i)(sctapi\.ftqq\.com/)[^/\s\"'<>]+?(\.send)"), r"\1***\2"),
+    (re.compile(r"(?i)(discord(?:app)?\.com/api/webhooks/\d+/)[^/\s\"'<>]+"), r"\1***"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s:@\"'<>]+:[^/\s@\"'<>]+@"), r"\1***:***@"),
+)
+
+
+def _mask_report_text(text) -> str:
+    value = str(text or "")
+    for pattern, replacement in _REPORT_SECRET_URL_PATTERNS:
+        value = pattern.sub(replacement, value)
+    return value
+
+
 async def list_analysis_reports(db: Session, args: dict) -> dict:
+    raw_symbol = str(args.get("symbol") or "").strip()
     symbol, market = None, None
-    if args.get("symbol") is not None and str(args.get("symbol")).strip():
-        symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
-    elif args.get("market") is not None and str(args.get("market")).strip():
+    market_wide = raw_symbol == "*"
+    if not market_wide and raw_symbol:
+        symbol, market = normalize_instrument(raw_symbol, args.get("market"), default_market="CN")
+    elif str(args.get("market") or "").strip():
         market = _resolve_market(args.get("market"))
     agent_name = str(args.get("agent_name") or "").strip() or None
+    day = _analysis_date(args)
     since_days = _bounded_int(args.get("since_days"), "since_days", 30, 1, 365)
     limit = _bounded_int(args.get("limit"), "limit", 10, 1, 30)
     cutoff = (datetime.now(UTC).date() - timedelta(days=since_days)).isoformat()
 
-    q = db.query(AnalysisHistory).filter(AnalysisHistory.analysis_date >= cutoff)
-    if symbol:
+    q = db.query(AnalysisHistory)
+    q = q.filter(AnalysisHistory.analysis_date == day) if day else q.filter(AnalysisHistory.analysis_date >= cutoff)
+    if market_wide:
+        q = q.filter(AnalysisHistory.stock_symbol.like("*%"))
+    elif symbol:
         q = q.filter(AnalysisHistory.stock_symbol == symbol)
     if agent_name:
         q = q.filter(AnalysisHistory.agent_name == agent_name)
@@ -219,26 +261,37 @@ async def list_analysis_reports(db: Session, args: dict) -> dict:
         rm = _report_market(r)
         if market and rm and rm != market:
             continue
-        text = str(r.content or "")
-        items.append({"id": r.id, "agent_name": r.agent_name, "symbol": r.stock_symbol, "market": rm, "analysis_date": r.analysis_date, "title": r.title or "", "excerpt": text[:300], "content_length": len(text), "updated_at": _iso(r.updated_at)})
+        text = _mask_report_text(r.content)
+        items.append({"id": r.id, "agent_name": r.agent_name, "symbol": r.stock_symbol, "market": rm, "analysis_date": r.analysis_date, "degraded": r.stock_symbol == "*:degraded", "title": _mask_report_text(r.title), "excerpt": text[:300], "content_length": len(text), "updated_at": _iso(r.updated_at)})
         if len(items) >= limit:
             break
-    return {"_summary": f"找到 {len(items)} 份已保存的分析报告（近 {since_days} 天）。", "count": len(items), "since_days": since_days, "items": items}
+    window = day or f"近 {since_days} 天"
+    return {"_summary": f"找到 {len(items)} 份已保存的分析报告（{window}）。", "count": len(items), "analysis_date": day, "since_days": since_days, "items": items}
 
 
 async def get_analysis_report(db: Session, args: dict) -> dict:
-    max_chars = _bounded_int(args.get("max_chars"), "max_chars", 8000, 200, 20000)
+    max_chars = _bounded_int(args.get("max_chars"), "max_chars", 8000, 200, 100000)
     row: AnalysisHistory | None = None
     if args.get("report_id") not in (None, ""):
         row = db.query(AnalysisHistory).filter(AnalysisHistory.id == _positive_int(args["report_id"], "report_id")).first()
     else:
-        if not str(args.get("symbol") or "").strip():
-            raise McpToolError("请提供 report_id 或 symbol")
-        symbol, market = normalize_instrument(args.get("symbol"), args.get("market"), default_market="CN")
         agent_name = str(args.get("agent_name") or "").strip() or None
-        q = db.query(AnalysisHistory).filter(AnalysisHistory.stock_symbol == symbol)
+        raw_symbol = str(args.get("symbol") or "").strip()
+        if not raw_symbol and not agent_name:
+            raise McpToolError("请提供 report_id、symbol 或 agent_name")
+        # An agent name alone asks for its latest whole-instance report, so no report_id lookup is needed first.
+        market_wide = raw_symbol == "*" or not raw_symbol
+        symbol, market = None, None
+        if not market_wide:
+            symbol, market = normalize_instrument(raw_symbol, args.get("market"), default_market="CN")
+        elif str(args.get("market") or "").strip():
+            market = _resolve_market(args.get("market"))
+        day = _analysis_date(args)
+        q = db.query(AnalysisHistory).filter(AnalysisHistory.stock_symbol.like("*%") if market_wide else AnalysisHistory.stock_symbol == symbol)
         if agent_name:
             q = q.filter(AnalysisHistory.agent_name == agent_name)
+        if day:
+            q = q.filter(AnalysisHistory.analysis_date == day)
         for cand in q.order_by(AnalysisHistory.analysis_date.desc(), AnalysisHistory.updated_at.desc(), AnalysisHistory.id.desc()).limit(10).all():
             cm = _report_market(cand)
             if cm is None or cm == market:
@@ -246,11 +299,11 @@ async def get_analysis_report(db: Session, args: dict) -> dict:
                 break
     if row is None:
         raise McpToolError("未找到匹配的分析报告")
-    full = str(row.content or "")
+    full = _mask_report_text(row.content)
     truncated = len(full) > max_chars
     return {
         "_summary": f"已读取报告 #{row.id}（{row.agent_name} / {row.stock_symbol} / {row.analysis_date}）" + ("，内容已截断。" if truncated else "。"),
-        "report": {"id": row.id, "agent_name": row.agent_name, "symbol": row.stock_symbol, "market": _report_market(row), "analysis_date": row.analysis_date, "title": row.title or "", "content": full[:max_chars], "content_length": len(full), "truncated": truncated, "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at)},
+        "report": {"id": row.id, "agent_name": row.agent_name, "symbol": row.stock_symbol, "market": _report_market(row), "analysis_date": row.analysis_date, "degraded": row.stock_symbol == "*:degraded", "title": _mask_report_text(row.title), "content": full[:max_chars], "content_length": len(full), "truncated": truncated, "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at)},
     }
 
 
@@ -528,8 +581,8 @@ DOMAIN_READ_TOOLS = (
     (get_portfolio_diagnostics, "只读诊断实盘或模拟盘组合的集中度（HHI）、最大单仓、市场分布、仓位占比与风险提示，可选附加基准对比与归因。", {"scope": {"type": "string", "enum": ["live", "paper"], "default": "live"}, "include_benchmark": {"type": "boolean", "default": False}, "benchmark": {"type": "string", "description": "已启用市场的基准指数代码"}, "days": {"type": "integer", "minimum": 20, "maximum": 250, "default": 60}}, [], {"title": "Get Portfolio Diagnostics", **_EXT_HINT}),
     (get_monitoring_health, "只读查询价格提醒扫描心跳、规则健康、日额度与分渠道投递统计（不含密钥）。", {"limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}, [], {"title": "Get Monitoring Health", **_READ_HINT}),
     (get_notification_channels, "只读列出通知渠道 ID、名称、类型、启用与默认状态（不含密钥或 Webhook）。", {}, [], {"title": "Get Notification Channels", **_READ_HINT}),
-    (list_analysis_reports, "按标的/市场/Agent 列出近期已保存的 AI 分析报告元数据与摘要。", {"symbol": _SYMBOL_PROP, "market": _MARKET_PROP, "agent_name": {"type": "string"}, "since_days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 30}, "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10}}, [], {"title": "List Analysis Reports", **_READ_HINT}),
-    (get_analysis_report, "按 report_id 或 symbol 读取已保存分析报告正文（自动截断与脱敏）。", {"report_id": {"type": "integer", "minimum": 1}, "symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}, "agent_name": {"type": "string"}, "max_chars": {"type": "integer", "minimum": 200, "maximum": 20000, "default": 8000}}, [], {"title": "Get Analysis Report", **_READ_HINT}),
+    (list_analysis_reports, "按标的/市场/Agent 列出已保存的 AI 分析报告元数据与摘要；传 analysis_date 看某一天，symbol 传 * 只看整份市场报告（盘前展望、每日复盘等）。", {"symbol": {**_SYMBOL_PROP, "description": "证券代码，如 600519、00700、AAPL；传 * 表示整份市场报告"}, "market": _MARKET_PROP, "agent_name": {"type": "string"}, "analysis_date": {"type": "string", "description": "YYYY-MM-DD；给出时只看这一天，不再按 since_days 回溯"}, "since_days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 30}, "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10}}, [], {"title": "List Analysis Reports", **_READ_HINT}),
+    (get_analysis_report, "读取一份已保存的分析报告正文（自动截断并脱敏凭据）。传 report_id；或传 agent_name 读取该 Agent 最新一份，只给 agent_name 时取整份市场报告，可再加 analysis_date、symbol 缩小范围。", {"report_id": {"type": "integer", "minimum": 1}, "symbol": {**_SYMBOL_PROP, "description": "证券代码；传 * 表示整份市场报告"}, "market": {**_MARKET_PROP, "default": "CN"}, "agent_name": {"type": "string"}, "analysis_date": {"type": "string", "description": "YYYY-MM-DD"}, "max_chars": {"type": "integer", "minimum": 200, "maximum": 100000, "default": 8000}}, [], {"title": "Get Analysis Report", **_READ_HINT}),
     (list_accounts, "列出实盘交易账户列表（ID、名称、可用资金、启用状态、持仓条数）。", {"include_disabled": {"type": "boolean", "default": False}}, [], {"title": "List Accounts", **_READ_HINT}),
     (list_positions, "结构化列出实盘和/或模拟盘持仓，支持按账户、市场、代码过滤。", {"scope": {"type": "string", "enum": ["live", "paper", "all"], "default": "all"}, "account_id": {"type": "integer", "minimum": 1}, "market": _MARKET_PROP, "symbol": _SYMBOL_PROP}, [], {"title": "List Positions", **_READ_HINT}),
     (list_price_alerts, "列出已配置的价格提醒规则，支持按标的、市场、启停过滤。", {"symbol": _SYMBOL_PROP, "market": _MARKET_PROP, "enabled": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, [], {"title": "List Price Alerts", **_READ_HINT}),

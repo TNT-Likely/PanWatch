@@ -93,8 +93,8 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | | `get_northbound_flow` | 北向资金当日市场级快照（单位：亿元）。 |
 | | `list_opportunities` | 查询 PanWatch 机会候选池与活跃策略信号（支持按市场、最低评分过滤）。 |
 | **研报与监控** | `get_stock_suggestions` | 查询单只标的近期 AI 建议与分析摘录。 |
-| | `list_analysis_reports` | 检索已保存的分析报告（含 `tradingagents`、`daily_report`、`premarket_outlook`）。 |
-| | `get_analysis_report` | 读取单份报告完整截断正文（按 `report_id` 或 `symbol`，自动脱敏凭据片段）。 |
+| | `list_analysis_reports` | 检索已保存的分析报告（含 `tradingagents`、`daily_report`、`premarket_outlook`）。可按标的、市场、Agent 或单个 `analysis_date` 精确筛选；`symbol` 传 `*` 只看整份市场报告。 |
+| | `get_analysis_report` | 读取单份报告的截断正文（按 `report_id` 或 `symbol`，自动脱敏凭据片段）。只传 `agent_name` 返回该 Agent 最新一份整份市场报告，可再加 `analysis_date` 或 `symbol` 缩小范围。 |
 | | `list_price_alerts` | 列出价格提醒规则，支持按标的/市场/启停过滤。 |
 | | `list_alert_hits` | 查询价格提醒命中历史（默认今日命中，或按 `rule_id` 查单条规则历史与投递数）。 |
 | | `get_monitoring_health` | 只读查询提醒扫描心跳、规则健康、日触发额度与分渠道投递统计。 |

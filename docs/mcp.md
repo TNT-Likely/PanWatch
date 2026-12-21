@@ -93,8 +93,8 @@ Clients supporting MCP Prompts (`prompts/list`, `prompts/get`) immediately get f
 | | `get_northbound_flow` | Market-wide northbound snapshot in 100M CNY. |
 | | `list_opportunities` | PanWatch entry candidates and active strategy signals filterable by market and minimum score. |
 | **Research & Monitoring** | `get_stock_suggestions` | Recent AI suggestions and analysis excerpt for one stock. |
-| | `list_analysis_reports` | Discover saved reports (`tradingagents`, `daily_report`, `premarket_outlook`) with excerpts. |
-| | `get_analysis_report` | Read bounded full text of a saved report (`report_id` or `symbol`), with automatic secret redaction. |
+| | `list_analysis_reports` | Discover saved reports (`tradingagents`, `daily_report`, `premarket_outlook`) with excerpts. Filter by symbol, market, agent, or one `analysis_date`; `symbol: "*"` lists whole-instance reports only. |
+| | `get_analysis_report` | Read bounded full text of a saved report (`report_id` or `symbol`), with automatic secret redaction. `agent_name` alone returns that agent's latest whole-instance report; add `analysis_date` or `symbol` to narrow it. |
 | | `list_price_alerts` | List configured price alert rules with filters. |
 | | `list_alert_hits` | Query price alert trigger history (today's hits or per `rule_id`) with delivery counts. |
 | | `get_monitoring_health` | Alert scanner heartbeat, per-rule status, daily quota usage, and delivery counts. |
