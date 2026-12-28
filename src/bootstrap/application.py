@@ -40,7 +40,7 @@ from src.modules.market.api import (
 )
 from src.modules.mobile import api as mobile_api
 from src.modules.paper_trading.api import paper_trading
-from src.modules.portfolio.api import accounts, dashboard, history
+from src.modules.portfolio.api import accounts, dashboard, history, source_imports
 from src.modules.research.api import (
     context,
     evaluations,
@@ -127,6 +127,7 @@ app.include_router(
 )
 app.include_router(accounts.private_router, prefix="/api", tags=["accounts"],
                    dependencies=[Depends(require_management_session)])
+app.include_router(source_imports.router, prefix="/api/source-imports", tags=["source-imports"])
 app.include_router(
     agents.router, prefix="/api/agents", tags=["agents"], dependencies=protected
 )

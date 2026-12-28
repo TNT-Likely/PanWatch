@@ -89,6 +89,7 @@ def create_token(expires_days: int = JWT_EXPIRE_DAYS) -> tuple[str, datetime]:
         "exp": expires_at,
         "iat": now,
         "sub": "user",
+        "jti": secrets.token_urlsafe(16),
     }
     token = jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
     return token, expires_at
