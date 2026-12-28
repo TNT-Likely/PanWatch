@@ -50,6 +50,10 @@
     <td><a href="https://laojuelv.com/kh/?utm_source=panwatch"><img src="./docs/sponsors/laojuelv-logo.png" alt="老倔驴" width="120"></a></td>
     <td><a href="https://laojuelv.com/kh/?utm_source=panwatch"><b>老倔驴 · 免五低佣开户</b></a><br><br>聚合十多家券商优惠费率，已帮助千人开户：<br>✅ 股票最低万 0.6<br>✅ ETF 玩家喜爱的YH：ETF 万 0.5 免五<br>✅ 两融利率最低破 2%，还有ETF专项 2.78%50 W即可。<br>✅ QMT 最低 5 万门槛，还有miniqmt能开<br>✅ 最终都是持牌券商经理对接开户<br>先比费率再开户，不花冤枉钱，费率常年随时更新欢迎收藏。<br><br><a href="https://laojuelv.com/kh/?utm_source=panwatch"><b>查看优惠费率 →</b></a></td>
   </tr>
+  <tr>
+    <td><a href="https://a6api.ai/?auth=register&amp;aff=mWTe5A4D"><img src="./docs/sponsors/a6api_banner_en.webp" alt="A6 Token Exchange" width="120"></a></td>
+    <td><a href="https://a6api.ai/?auth=register&amp;aff=mWTe5A4D"><b>A6 · AI Token マーケットプレイス · 共同購入価格のトークン</b></a><br><br>🛒 <b>多数の販売者が競争、ワンストップで価格比較</b><br>GPT の料金倍率は最低 0.01 倍。スマートルーティングが高速・低価格のチャネルを自動選択し、1 つの API キーでさまざまなモデルを利用できます。<br><br>🛡 <b>正規チャネルを保証、偽物なら 10 倍返金</b><br>性能を落としたモデル、偽モデル、トークン数の水増しを厳しく取り締まります。低価格でも妥協のない品質。<br><br>🎁 <b>毎日 1,000 万トークンを無料で提供</b><br>毎日自動更新。友達 1 人の登録につき、期限なしの 1,000 万トークンを追加で獲得できます！<br><br>キャンペーン情報はスポンサーによる提供です。<br><a href="https://a6api.ai/?auth=register&amp;aff=mWTe5A4D"><b>今すぐ登録 →</b></a></td>
+  </tr>
 </table>
 
 </details>

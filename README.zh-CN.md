@@ -52,6 +52,10 @@
     <td><a href="https://laojuelv.com/kh/?utm_source=panwatch"><img src="./docs/sponsors/laojuelv-logo.png" alt="老倔驴" width="120"></a></td>
     <td><a href="https://laojuelv.com/kh/?utm_source=panwatch"><b>老倔驴 · 免五低佣开户</b></a><br><br>聚合十多家券商优惠费率，已帮助千人开户：<br>✅ 股票最低万 0.6<br>✅ ETF 玩家喜爱的YH：ETF 万 0.5 免五<br>✅ 两融利率最低破 2%，还有ETF专项 2.78%50 W即可。<br>✅ QMT 最低 5 万门槛，还有miniqmt能开<br>✅ 最终都是持牌券商经理对接开户<br>先比费率再开户，不花冤枉钱，费率常年随时更新欢迎收藏。<br><br><a href="https://laojuelv.com/kh/?utm_source=panwatch"><b>查看优惠费率 →</b></a></td>
   </tr>
+  <tr>
+    <td><a href="https://a6api.ai/?auth=register&amp;aff=mWTe5A4D"><img src="./docs/sponsors/a6api_banner_zh.webp" alt="A6 Token 交易所" width="120"></a></td>
+    <td><a href="https://a6api.ai/?auth=register&amp;aff=mWTe5A4D"><b>A6 · AI Token 交易平台 · Token界拼多多</b></a><br><br>🛒 <b>万家竞价，一站比价</b><br>GPT 倍率低至 0.01。智能路由自动挑又快又省的渠道，一个 Key 用全网模型。<br><br>🛡 <b>保真渠道，假一赔十</b><br>严查掺水、假冒和 Token 虚标，价格低，品质不打折。<br><br>🎁 <b>每天免费 1000 万 Token</b><br>每天自动刷新，天天能用。每邀请 1 位好友注册，再送 1000 万，永不过期！<br><br>以上活动信息由赞助商提供。<br><a href="https://a6api.ai/?auth=register&amp;aff=mWTe5A4D"><b>立即注册 →</b></a></td>
+  </tr>
 </table>
 
 </details>
