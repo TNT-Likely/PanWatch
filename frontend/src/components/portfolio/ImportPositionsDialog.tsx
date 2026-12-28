@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Camera, Download, FileSpreadsheet, Loader2, Sparkles, Trash2, Upload, AlertCircle } from 'lucide-react'
-import { portfolioApi, type PositionImportPreview, type PositionImportPreviewItem } from '@panwatch/api'
+import { portfolioApi, type ImportSource, type PositionImportPreview, type PositionImportPreviewItem, type SourceImportResult } from '@panwatch/api'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@panwatch/base-ui/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@panwatch/base-ui/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@panwatch/base-ui/components/ui/select'
@@ -12,13 +12,21 @@ import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Label } from '@panwatch/base-ui/components/ui/label'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import type { Account } from './types'
+import { SourceImportPanel } from './SourceImportPanel'
 
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024
 const VALID_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
-interface Props { open: boolean; onOpenChange: (open: boolean) => void; accounts: Account[]; onImported: () => Promise<void> | void }
+interface Props {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  accounts: Account[]
+  onImported: () => Promise<void> | void
+  externalSource?: ImportSource
+  onSourceImported?: (source: ImportSource, result: SourceImportResult) => Promise<void> | void
+}
 
-export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported }: Props) {
+export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported, externalSource, onSourceImported }: Props) {
   const { t } = useTranslation('configuration')
   const tr = t as unknown as (key: string, opts?: Record<string, unknown>) => string
   const { toast } = useToast()
@@ -26,7 +34,8 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
   const imgInputRef = useRef<HTMLInputElement>(null)
   const csvInputRef = useRef<HTMLInputElement>(null)
 
-  const [tab, setTab] = useState<'screenshot' | 'csv'>('screenshot')
+  const [tab, setTab] = useState<'screenshot' | 'csv' | 'source'>(externalSource ? 'source' : 'screenshot')
+  const [sourceApplying, setSourceApplying] = useState(false)
   const [accountVal, setAccountVal] = useState('auto')
   const [imageDataUrl, setImageDataUrl] = useState('')
   const [imageName, setImageName] = useState('')
@@ -40,7 +49,15 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
 
   const defaultAccountId = accountVal !== 'auto' ? Number(accountVal) : undefined
   const resetPreview = () => { setPreview(null); setItems([]); setErrorMsg(''); setMissingAiModel(false) }
-  const handleClose = (nextOpen: boolean) => { if (!nextOpen) { resetPreview(); setImageDataUrl(''); setImageName(''); setDragActive(false) }; onOpenChange(nextOpen) }
+  const handleClose = (nextOpen: boolean) => {
+    if (!nextOpen && sourceApplying) return
+    if (!nextOpen) { resetPreview(); setImageDataUrl(''); setImageName(''); setDragActive(false) }
+    onOpenChange(nextOpen)
+  }
+
+  useEffect(() => {
+    if (open && externalSource) setTab('source')
+  }, [open, externalSource])
 
   const handleImagePick = (file: File | undefined) => {
     if (!file) return
@@ -52,7 +69,7 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
   }
 
   useEffect(() => {
-    if (!open) return
+    if (!open || sourceApplying) return
     const onPaste = (e: ClipboardEvent) => {
       const imgItem = Array.from(e.clipboardData?.items || []).find(item => item.type.startsWith('image/'))
       const file = imgItem?.getAsFile()
@@ -61,7 +78,7 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [open])
+  }, [open, sourceApplying])
 
   const handleDrop = (e: DragEvent, mode: 'screenshot' | 'csv') => {
     e.preventDefault(); setDragActive(false)
@@ -129,11 +146,11 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto scrollbar">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><Upload className="w-4 h-4 text-primary" />{tr('stocksPage.importDialog.title')}</DialogTitle>
-          <DialogDescription>{tr('stocksPage.importDialog.description')}</DialogDescription>
+          <DialogTitle className="flex items-center gap-2"><Upload className="w-4 h-4 text-primary" />{tr(tab === 'source' ? 'stocksPage.sourceImport.title' : 'stocksPage.importDialog.title')}</DialogTitle>
+          <DialogDescription>{tr(tab === 'source' ? 'stocksPage.sourceImport.description' : 'stocksPage.importDialog.description')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 mt-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          {tab !== 'source' && <div className="flex flex-wrap items-center justify-between gap-2">
             <Label className="text-[12px] text-muted-foreground">{tr('stocksPage.importDialog.defaultAccount')}</Label>
             <Select value={accountVal} onValueChange={v => { setAccountVal(v); resetPreview() }}>
               <SelectTrigger className="h-8 w-52 text-[12px]"><SelectValue /></SelectTrigger>
@@ -142,12 +159,17 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
                 {accounts.map(a => <SelectItem key={a.id} value={String(a.id)}>{a.name}</SelectItem>)}
               </SelectContent>
             </Select>
-          </div>
-          <Tabs value={tab} onValueChange={v => { setTab(v as 'screenshot' | 'csv'); resetPreview() }}>
-            <TabsList className="w-full grid grid-cols-2">
-              <TabsTrigger value="screenshot" className="inline-flex items-center justify-center gap-1.5 text-[12px] py-1.5"><Camera className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabScreenshot')}</TabsTrigger>
-              <TabsTrigger value="csv" className="inline-flex items-center justify-center gap-1.5 text-[12px] py-1.5"><FileSpreadsheet className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabCsv')}</TabsTrigger>
+          </div>}
+          <Tabs value={tab} onValueChange={v => { if (!sourceApplying) { setTab(v as typeof tab); resetPreview() } }}>
+            <TabsList className={`w-full grid ${externalSource ? 'grid-cols-3' : 'grid-cols-2'}`}>
+              {externalSource && <TabsTrigger value="source" className="text-xs" disabled={sourceApplying}>{tr('stocksPage.sourceImport.tab')}</TabsTrigger>}
+              <TabsTrigger value="screenshot" disabled={sourceApplying} className="inline-flex items-center justify-center gap-1.5 text-[12px] py-1.5"><Camera className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabScreenshot')}</TabsTrigger>
+              <TabsTrigger value="csv" disabled={sourceApplying} className="inline-flex items-center justify-center gap-1.5 text-[12px] py-1.5"><FileSpreadsheet className="w-3.5 h-3.5" />{tr('stocksPage.importDialog.tabCsv')}</TabsTrigger>
             </TabsList>
+            {externalSource && <TabsContent value="source">
+              <SourceImportPanel initialSource={externalSource} onApplying={setSourceApplying}
+                onImported={onSourceImported ?? onImported} onClose={() => handleClose(false)} />
+            </TabsContent>}
             <TabsContent value="screenshot" className="space-y-3">
               <input ref={imgInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => handleImagePick(e.target.files?.[0])} />
               <div
@@ -195,7 +217,7 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
               </div>
             </TabsContent>
           </Tabs>
-          {errorMsg && (
+          {tab !== 'source' && errorMsg && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] text-destructive space-y-2">
               <div className="flex items-start gap-2"><AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /><span>{missingAiModel ? tr('stocksPage.importDialog.noVisionModel') : errorMsg}</span></div>
               {missingAiModel && (
@@ -206,7 +228,7 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
               )}
             </div>
           )}
-          {preview && (
+          {tab !== 'source' && preview && (
             <div className="rounded-lg border border-border/70 bg-card p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold">{tr('stocksPage.importDialog.previewTitle', { count: items.length })}</span>
@@ -255,7 +277,7 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
               )}
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-1">
+          {tab !== 'source' && <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="ghost" onClick={() => handleClose(false)}>{tr('stocksPage.messages.cancel')}</Button>
             {preview && (
               <Button type="button" disabled={items.length === 0 || busy !== null} onClick={handleApply}>
@@ -263,7 +285,7 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
                 {busy === 'apply' ? tr('stocksPage.importDialog.importing') : tr('stocksPage.importDialog.confirmImport', { count: items.length })}
               </Button>
             )}
-          </div>
+          </div>}
         </div>
       </DialogContent>
     </Dialog>

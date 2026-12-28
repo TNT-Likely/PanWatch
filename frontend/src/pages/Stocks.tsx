@@ -2,7 +2,7 @@ import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, Building2, ChevronDown, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, Upload } from 'lucide-react'
-import { fetchAPI, stocksApi, type AIService, type NotifyChannel } from '@panwatch/api'
+import { fetchAPI, stocksApi, type AIService, type ImportSource, type NotifyChannel } from '@panwatch/api'
 import { klinesApi } from '@panwatch/api/klines'
 import { useLocalStorage } from '@/lib/utils'
 import {
@@ -106,6 +106,8 @@ export default function StocksPage() {
   const [stocks, setStocks] = useState<Stock[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
   const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const importSource = useRef<ImportSource>('ghostfolio')
+  const importedStockId = useRef<number | undefined>(undefined)
   const [agents, setAgents] = useState<AgentConfig[]>([])
   const [services, setServices] = useState<AIService[]>([])
   const [channels, setChannels] = useState<NotifyChannel[]>([])
@@ -223,6 +225,23 @@ export default function StocksPage() {
     setStockListFilter('')
   }, [tour?.active, tour?.step])
   const [watchlistOnlyAlerts, setWatchlistOnlyAlerts] = useLocalStorage<boolean>('panwatch_watchlist_only_alerts', false)
+
+  const openImportDialog = () => {
+    importSource.current = viewTab === 'watchlist' ? 'tradingview' : 'ghostfolio'
+    importedStockId.current = undefined
+    setImportDialogOpen(true)
+  }
+
+  const closeImportDialog = (open: boolean) => {
+    setImportDialogOpen(open)
+    const target = importedStockId.current
+    if (open || !target) return
+    importedStockId.current = undefined
+    requestAnimationFrame(() => {
+      const rows = document.querySelectorAll<HTMLElement>(`[data-import-stock="${target}"]`)
+      Array.from(rows).find(row => row.offsetParent !== null)?.scrollIntoView({ block: 'nearest' })
+    })
+  }
 
   // Remove watchlist modal
   const [removeWatchStock, setRemoveWatchStock] = useState<Stock | null>(null)
@@ -1461,7 +1480,7 @@ export default function StocksPage() {
               <RefreshCw className={`w-4 h-4 ${quotesLoading ? 'animate-spin' : ''}`} />
               {stockT('stocksPage.messages.refreshed')}
             </Button>
-            <Button variant="secondary" onClick={() => setImportDialogOpen(true)}>
+            <Button variant="secondary" onClick={openImportDialog}>
               <Upload className="w-4 h-4" /> {stockT('stocksPage.messages.importPositions')}
             </Button>
             <Button variant="secondary" onClick={() => openAccountDialog()}>
@@ -1476,7 +1495,7 @@ export default function StocksPage() {
             <Button data-tour="refresh-quotes" aria-label={stockT('stocksPage.messages.refreshed')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={handleRefresh} disabled={quotesLoading || tour?.busy}>
               <RefreshCw className={`w-4 h-4 ${quotesLoading ? 'animate-spin' : ''}`} />
             </Button>
-            <Button aria-label={stockT('stocksPage.messages.importPositions')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={() => setImportDialogOpen(true)}>
+            <Button aria-label={stockT('stocksPage.messages.importPositions')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={openImportDialog}>
               <Upload className="w-4 h-4" />
             </Button>
             <Button variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={() => openAccountDialog()}>
@@ -1879,6 +1898,7 @@ export default function StocksPage() {
                               return (
                                 <tr
                                   key={pos.id}
+                                  data-import-stock={pos.stock_id}
                                   draggable
                                   onDragStart={(e) => {
                                     positionDragSnapshotRef.current = portfolioRaw ? JSON.parse(JSON.stringify(portfolioRaw)) : null
@@ -2052,6 +2072,7 @@ export default function StocksPage() {
                           return (
                             <div
                               key={pos.id}
+                              data-import-stock={pos.stock_id}
                               draggable
                               onDragStart={(e) => {
                                 positionDragSnapshotRef.current = portfolioRaw ? JSON.parse(JSON.stringify(portfolioRaw)) : null
@@ -2275,6 +2296,7 @@ export default function StocksPage() {
                 return (
                   <div
                     key={stock.id}
+                    data-import-stock={stock.id}
                     data-tour-stock={stock.id}
                     role={tour?.active && tour.step === 'stock' ? 'button' : undefined}
                     tabIndex={tour?.active && tour.step === 'stock' ? 0 : undefined}
@@ -2756,9 +2778,18 @@ export default function StocksPage() {
 
       <ImportPositionsDialog
         open={importDialogOpen}
-        onOpenChange={setImportDialogOpen}
+        onOpenChange={closeImportDialog}
         accounts={accounts}
+        externalSource={importSource.current}
         onImported={async () => { await Promise.all([load(), loadPortfolio()]) }}
+        onSourceImported={async (source, result) => {
+          importedStockId.current = result.stock_ids[0]
+          const watchlist = source === 'tradingview' || (!result.created && !result.updated && result.watch_added > 0)
+          if (watchlist) setStockListFilter('')
+          setViewTab(watchlist ? 'watchlist' : 'positions')
+          setPositionScope('active')
+          await Promise.all([load(), loadPortfolio()])
+        }}
       />
 
     </div>

@@ -101,6 +101,8 @@ Stock and listed ETF search, watchlists, holdings, price alerts, quotes and cand
 
 ETF deep analysis uses fund-specific context and does not substitute company financial statements. Fund holdings, NAV, fees and tracking error are not yet supplied as structured data. Paper trading continues to use its existing market rules and cost model; ETF-specific T+0 exceptions and fee schedules are not modeled.
 
+Bring a TradingView watchlist or holdings from Ghostfolio, IBKR, or Futu into PanWatch. Preview the changes before applying. [Import guide](docs/portfolio-source-import.md)
+
 ## Connect AI Agents (MCP & Skill)
 
 Use PanWatch as a stateful personal investment backend for **Claude Code, Cursor, OpenClaw, Cherry Studio**, or any Streamable HTTP MCP client:
