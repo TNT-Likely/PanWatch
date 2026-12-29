@@ -51,7 +51,9 @@ def imports(tmp_path, monkeypatch):
 
     app = FastAPI()
     app.include_router(auth.router, prefix="/api/auth")
-    app.include_router(source_imports.router, prefix=URL)
+    app.include_router(source_imports.create_router(
+        get_current_user=auth.get_current_user, get_jwt_secret=auth.get_jwt_secret,
+    ), prefix=URL)
     app.dependency_overrides[get_db] = isolated_session
     with TestClient(app, raise_server_exceptions=False) as client:
         setup = client.post("/api/auth/setup", json=LOGIN)
