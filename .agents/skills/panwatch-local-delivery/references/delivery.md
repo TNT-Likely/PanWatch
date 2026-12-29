@@ -16,7 +16,7 @@
 
 排除凭证、token、AI/通知密钥、真实持仓、DB、备份、原始日志、浏览器 storage state、环境文件和构建二进制。只公开合成数据和必要身份；从私有 manifest 选取脱敏字段，不直接复制本机路径与敏感配置。
 
-ZIP 仅包含 report/ 公开内容。打包前检查隐私、清单与引用，打包后解压至新目录核对路径、hash 和离线打开。报告是自动验收快照；另记交付时环境状态，不用旧 fixture 覆盖用户新数据。
+ZIP 仅包含 report/ 公开内容。若本次需求有带编号的设计验收矩阵，打包脚本在封包前自动核对全部用例编号齐全、引用的证据文件均已打入 ZIP、且所有未执行／受限子场景已在报告正文与总览显式列出。打包前检查隐私、清单与引用，打包后解压至新目录核对路径、hash 和离线打开。报告是自动验收快照；另记交付时环境状态，不用旧 fixture 覆盖用户新数据。
 
 ## PR
 
@@ -24,18 +24,19 @@ ZIP 仅包含 report/ 公开内容。打包前检查隐私、清单与引用，�
 
 PR 关联本次实际验证的源码 SHA／内容 hash 和构建 hash。提交前后核对内容一致，提交产生的新 SHA 与原验收快照的关系写入交付回执；不能只修改报告里的 SHA 来声称新版已验收。失败或未完成项必须显式说明，必要时用 draft PR 保留可审查结果。
 
-英文 Conventional Commits 标题，正文使用当前 .github/PULL_REQUEST_TEMPLATE.md：
+英文 Conventional Commits 标题，正文使用当前 .github/PULL_REQUEST_TEMPLATE.md（满足 `.github/scripts/pr-policy.cjs` 机械校验的全部 7 个 `##` 小节与独立行字段）：
 
 | 部分 | 应填写的实际内容 |
 |---|---|
 | Background | 用户问题、触发方式及影响 |
 | Changes | 模块对应的最终行为 |
-| Validation | 已执行命令/结果、实服 UI/API/runtime 覆盖、版本、报告 ZIP 下载链接及 SHA256 |
-| Acceptance evidence | 复现步骤、预期/实测、**功能前后对比截图**（UI/可见功能必填，通过 GitHub Gist 或 PR 图片附件直接渲染）与证据链接 |
+| Scope | audited head SHA、生产改动规模（排除测试、Markdown 与已知 lockfile 的文件数与增删行数）、纳入与排除范围，以及超预算时的拆分依据或规模豁免说明 |
+| Validation | 独立行 `Tested commit:`（当前 head SHA 7–40 位）与 `Commands and results:`（已执行命令/结果、架构边界检查、实服 UI/API/runtime 覆盖、报告 ZIP 下载链接及 `ZIP SHA256:`） |
+| Acceptance evidence | 独立行 `Steps:`、`Expected:`、`Observed:`、`Evidence:`，含**功能前后对比截图**（UI/可见功能必填，通过 GitHub Gist 或 PR 图片附件直接渲染）与证据链接 |
 | Boundaries and risks | 失败、未执行、模拟边界、兼容性与依赖 |
-| Follow-up | 确实延期的事项；没有则 None |
+| Follow-up | 确实延期的事项；没有则 `None.` |
 
-PR 规模应遵循仓库 `.github/pr-policy.json` 预算（默认 ≤ 20 个生产文件、≤ 800 行生产代码增删）；大型需求按可独立交付的阶段拆分为多个小 PR 或堆叠 PR，避免提交必然触发规模拦截的超大单 PR。
+默认以单个 PR 交付完整可独立验收的功能。PR 规模对照 `.github/pr-policy.json` 预算（默认 ≤ 20 个生产文件、≤ 800 行生产代码增删）：超过预算时，先按实际生产增删量说明拆分依据并拆分为可独立使用的 PR；若维护者已明确授权本次需求或当前 head 的规模豁免，则保留单 PR、在 `Scope` 简述豁免边界并确保当前 head 带有 `pr:scope-approved`。注意 `pr:scope-approved` 绑定单个 head SHA；在切换 base 或更新 PR 正文后，待排队中的 `PR policy` 工作流跑完再贴 `pr:scope-approved`，避免并发 `edited` 事件在 `labeled` 落盘前移除标签。
 
 ## 前后对比截图
 
