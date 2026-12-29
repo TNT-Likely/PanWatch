@@ -330,7 +330,7 @@ def update_position(position_id: int, data: PositionUpdate, db: Session = Depend
         position.cost_price = data.cost_price
     if data.quantity is not None:
         position.quantity = data.quantity
-    if data.invested_amount is not None:
+    if "invested_amount" in data.model_fields_set:
         position.invested_amount = data.invested_amount
     if data.trading_style is not None:
         # 空字符串表示清空，设为 None

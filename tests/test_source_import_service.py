@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from src.modules.administration.api import auth
 from src.modules.portfolio import source_import
+from src.modules.portfolio.api import accounts as accounts_api
 from src.modules.portfolio.api import source_imports
 from src.platform.markets.scope import initialize_preferences, read_scope, store_preferences
 from src.platform.persistence.database import Base, get_db
@@ -51,6 +52,7 @@ def imports(tmp_path, monkeypatch):
 
     app = FastAPI()
     app.include_router(auth.router, prefix="/api/auth")
+    app.include_router(accounts_api.router, prefix="/api")
     app.include_router(source_imports.create_router(
         get_current_user=auth.get_current_user, get_jwt_secret=auth.get_jwt_secret,
     ), prefix=URL)
@@ -277,3 +279,34 @@ def test_failed_write_rolls_back_stocks_account_bindings_and_positions(imports):
     recovered = _apply(client, preview)
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["created"] == 2
+
+
+def test_manual_invested_amount_blocks_update_until_cleared_via_position_api(imports):
+    client, sessions = imports
+    initial = _preview(client, "futu", _snapshot())
+    assert _apply(client, initial).status_code == 200
+    with sessions() as db:
+        position_id = db.scalar(select(Position.id))
+
+    set_override = client.put(f"/api/positions/{position_id}", json={"invested_amount": 500.0})
+    assert set_override.status_code == 200 and set_override.json()["invested_amount"] == 500.0
+    # Partial update omitting invested_amount keeps the manual override intact.
+    keep_override = client.put(f"/api/positions/{position_id}", json={"trading_style": "long"})
+    assert keep_override.status_code == 200 and keep_override.json()["invested_amount"] == 500.0
+
+    updated_file = _snapshot(time="2026-12-25T12:00:00Z", positions=[_position(quantity="2", cost_price="510")])
+    blocked = _preview(client, "futu", updated_file)
+    assert blocked["rows"][0]["status"] == "needs_review"
+    assert blocked["rows"][0]["reason"] == "manual_investment"
+
+    cleared = client.put(f"/api/positions/{position_id}", json={"invested_amount": None})
+    assert cleared.status_code == 200 and cleared.json()["invested_amount"] is None
+
+    unblocked = _preview(client, "futu", updated_file)
+    assert unblocked["rows"][0]["status"] == "update"
+    applied = _apply(client, unblocked)
+    assert applied.status_code == 200 and applied.json()["updated"] == 1
+    with sessions() as db:
+        position = db.get(Position, position_id)
+        assert position.quantity == 2 and position.cost_price == 510 and position.invested_amount is None
+        assert position.trading_style == "long"
