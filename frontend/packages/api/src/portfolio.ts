@@ -137,3 +137,67 @@ export interface PortfolioAiReview {
   top?: AttributionItem[]
   worst?: AttributionItem[]
 }
+
+export type ImportSource = 'tradingview' | 'ghostfolio' | 'ibkr' | 'futu'
+export type SourceRowStatus = 'new' | 'update' | 'unchanged' | 'skipped' | 'needs_review'
+
+export interface SourceImportRow {
+  id: string
+  source_line: number
+  section?: string | null
+  market?: string | null
+  symbol: string
+  name?: string | null
+  account_key?: string | null
+  account_name?: string | null
+  currency?: string | null
+  quantity?: string | number | null
+  cost_price?: string | number | null
+  previous_quantity?: string | number | null
+  previous_cost_price?: string | number | null
+  status: SourceRowStatus
+  reason?: string | null
+  can_watch?: boolean
+  market_options?: string[]
+}
+
+export interface SourceImportPreview {
+  preview_id: string
+  rows: SourceImportRow[]
+  summary: Record<SourceRowStatus, number>
+  accounts: Array<{
+    key: string
+    name: string
+    target_id?: number | null
+    detached_id?: number | null
+    as_of?: string | null
+    warning?: string | null
+  }>
+}
+
+export interface SourceImportPreviewRequest {
+  source: ImportSource
+  text: string
+  market_overrides?: Record<string, string>
+  selected?: string[]
+  watch_only?: string[]
+  rebind?: string[]
+}
+
+export interface SourceImportResult {
+  created: number
+  updated: number
+  watch_added: number
+  retained: number
+  stock_ids: number[]
+  stocks?: Array<{ id: number; symbol: string; market: string; name: string }>
+}
+
+export const sourceImportsApi = {
+  preview: (body: SourceImportPreviewRequest, signal?: AbortSignal) =>
+    fetchAPI<SourceImportPreview>('/source-imports/preview', { method: 'POST', body: JSON.stringify(body), signal }),
+  apply: (previewId: string) =>
+    fetchAPI<SourceImportResult>('/source-imports/apply', { method: 'POST', body: JSON.stringify({ preview_id: previewId }) }),
+  detach: (targetId: number) =>
+    fetchAPI<unknown>(`/source-imports/bindings/${targetId}`, { method: 'DELETE' }),
+}

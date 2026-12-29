@@ -268,6 +268,14 @@ def get_stock_list(*, enabled_ids: Collection[str] | None = None) -> list[dict]:
     return refresh_stock_list(enabled_ids=markets)
 
 
+def cached_security_catalog(enabled_ids: Collection[str]) -> list[dict]:
+    """Read the local catalogue without disclosing queries to a data provider."""
+    rows = _load_cache(enabled_ids=enabled_ids, allow_stale=True) or []
+    return _public_rows([
+        {**row, "asset_type": infer_asset_type(row["name"], row.get("asset_type"))} for row in rows
+    ])
+
+
 def _normalize_symbol(code: str, market: str) -> str:
     try:
         return normalize_symbol(code, market)

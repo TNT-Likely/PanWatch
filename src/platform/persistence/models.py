@@ -141,6 +141,26 @@ class Position(Base):
     stock = relationship("Stock", back_populates="positions")
 
 
+class SourceImportBinding(Base):
+    __tablename__ = "source_import_bindings"
+
+    key = Column(String(64), primary_key=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, unique=True)
+    source = Column(String, nullable=False)
+    as_of = Column(String, nullable=False)
+    active = Column(Boolean, nullable=False, default=True)
+
+
+class SourceImportPreview(Base):
+    __tablename__ = "source_import_previews"
+
+    id = Column(String, primary_key=True)
+    owner = Column(String(64), nullable=False)
+    expires_at = Column(Integer, nullable=False, index=True)
+    plan = Column(JSON, nullable=False)
+    result = Column(JSON(none_as_null=True), nullable=True)
+
+
 class StockAgent(Base):
     """多对多: 每只股票可被多个 Agent 监控"""
 

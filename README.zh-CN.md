@@ -99,6 +99,8 @@ A 股、港股和美股的股票与场内 ETF 共用搜索、自选、持仓、�
 
 ETF 深度分析使用基金上下文，不套用上市公司的财报。基金成分、净值、费用和跟踪误差暂未接入结构化数据。模拟盘沿用既有市场规则与成本模型，尚未模拟 ETF 专属 T+0 例外和费率。
 
+导入 TradingView 自选和 Ghostfolio、盈透、富途持仓，先预览变更再确认应用。 [导入指南](docs/portfolio-source-import.zh-CN.md)
+
 ## 接入 AI Agent（MCP 与官方 Skill）
 
 把你的自托管 PanWatch 实例直接接入 **Claude Code、Cursor、OpenClaw、Cherry Studio** 等 MCP 客户端，作为有状态的个人持仓与盯盘底座：

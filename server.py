@@ -301,8 +301,8 @@ def seed_sample_stocks():
         ]
         scope = active_scope(db)
         enabled_samples = [s for s in samples if scope.contains(s["market"])]
-        for s in enabled_samples:
-            db.add(Stock(**s))
+        for order, sample in enumerate(enabled_samples, start=1):
+            db.add(Stock(**sample, sort_order=order))
         db.commit()
         logger.info("已添加 %d 只示例股票（首次启动）", len(enabled_samples))
     finally:
