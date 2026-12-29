@@ -127,7 +127,11 @@ app.include_router(
 )
 app.include_router(accounts.private_router, prefix="/api", tags=["accounts"],
                    dependencies=[Depends(require_management_session)])
-app.include_router(source_imports.router, prefix="/api/source-imports", tags=["source-imports"])
+app.include_router(
+    source_imports.create_router(get_current_user=get_current_user, get_jwt_secret=auth.get_jwt_secret),
+    prefix="/api/source-imports",
+    tags=["source-imports"],
+)
 app.include_router(
     agents.router, prefix="/api/agents", tags=["agents"], dependencies=protected
 )
