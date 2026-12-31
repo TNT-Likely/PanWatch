@@ -10,21 +10,25 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 struct Backend(Mutex<Option<Child>>);
 
-fn backend_is_ready(port: u16) -> std::io::Result<bool> {
+fn backend_is_ready(port: u16, health_path: &str) -> std::io::Result<bool> {
     let timeout = Duration::from_millis(250);
     let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     write!(
         stream,
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "GET {health_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
     )?;
     let mut status = String::new();
     BufReader::new(stream).read_line(&mut status)?;
     Ok(status.starts_with("HTTP/1.1 200 "))
 }
 
-fn start_backend(resources: &Path, profile: &Path) -> std::io::Result<Child> {
+fn start_backend(
+    resources: &Path,
+    profile: &Path,
+    remote_origin: Option<&str>,
+) -> std::io::Result<Child> {
     let executable = resources
         .join("backend")
         .join(format!("panwatch-m0{}", std::env::consts::EXE_SUFFIX));
@@ -40,6 +44,9 @@ fn start_backend(resources: &Path, profile: &Path) -> std::io::Result<Child> {
         .env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
+    if let Some(origin) = remote_origin {
+        command.arg("--remote-origin").arg(origin);
+    }
     #[cfg(target_os = "macos")]
     command.env(
         "DYLD_FALLBACK_LIBRARY_PATH",
@@ -74,8 +81,15 @@ fn main() {
                     }
                 })
                 .build()?;
-            let profile = app.path().app_local_data_dir()?;
-            let mut child = start_backend(&app.path().resource_dir()?, &profile)?;
+            let remote = std::env::var("PANWATCH_M0_REMOTE_ORIGIN").ok();
+            let mut profile = app.path().app_local_data_dir()?;
+            let health_path = if remote.is_some() {
+                profile = profile.join("remote-qa");
+                "/_desktop/health"
+            } else {
+                "/api/health"
+            };
+            let mut child = start_backend(&app.path().resource_dir()?, &profile, remote.as_deref())?;
             let stdout = child.stdout.take().expect("backend stdout is piped");
             *app.state::<Backend>().0.lock().expect("backend state") = Some(child);
 
@@ -99,7 +113,7 @@ fn main() {
                 if let Ok(port) = receiver.recv_timeout(Duration::from_secs(90)) {
                     let address = format!("http://127.0.0.1:{port}");
                     for _ in 0..180 {
-                        if backend_is_ready(port).unwrap_or(false) {
+                        if backend_is_ready(port, health_path).unwrap_or(false) {
                             let _ = trusted_port.set(port);
                             let _ = window.navigate(address.parse().expect("loopback URL"));
                             return;

@@ -118,6 +118,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:PYTHONPATH = $env:GITHUB_WORKSPACE
           python desktop/m0/m0_native.py --evidence-dir m0-evidence
+          python -m pip install pytest==8.4.2
+          python -m pytest desktop/m0/test_remote_gateway.py -q
       - name: Freeze the Windows x64 backend
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -158,6 +160,10 @@ jobs:
           python desktop/m0/m0_http.py --work-dir m0-evidence/frozen-http --require-frontend `
             --native-report m0-evidence/frozen-native/native-probe.json `
             --command $backend --data-dir '{data_dir}' --port '{port}' --controlled-shutdown
+          $openssl = Get-Command openssl -ErrorAction SilentlyContinue
+          $opensslPath = if ($openssl) { $openssl.Source } else { Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
+          python desktop/m0/test_remote_runtime.py --work-dir m0-evidence/frozen-remote `
+            --expected-frontend frontend/dist/index.html --openssl $opensslPath --command $backend
       - name: Run the source HTTP comparison
         if: ${{ !cancelled() }}
         run: |
@@ -179,5 +185,6 @@ jobs:
             m0-evidence/frozen-native/*.png
             m0-evidence/frozen-http/http-probe.json
             m0-evidence/frozen-http/server-*.log
+            m0-evidence/frozen-remote/remote-probe.json
           if-no-files-found: warn
           retention-days: 3

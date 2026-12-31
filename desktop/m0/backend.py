@@ -34,9 +34,28 @@ def main() -> int:
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--self-test", type=Path)
+    parser.add_argument("--remote-origin")
+    parser.add_argument("--static-dir", type=Path)
     parser.add_argument("--controlled-shutdown", action="store_true")
     parser.add_argument("--offline-fixture", action="store_true")
     options = parser.parse_args()
+    frozen = getattr(sys, "frozen", False)
+    if options.remote_origin:
+        if options.self_test:
+            parser.error("--self-test requires the bundled business runtime")
+        if frozen and options.static_dir:
+            parser.error("The frozen gateway always uses its bundled frontend")
+        static_dir = Path(sys._MEIPASS) / "static" if frozen else options.static_dir
+        if static_dir is None:
+            parser.error("--static-dir is required for the source gateway probe")
+        from remote_gateway import create_remote_app
+
+        return serve_candidate(
+            lambda port: create_remote_app(static_dir.resolve(), options.remote_origin, local_port=port),
+            port=options.port,
+            controlled_shutdown=options.controlled_shutdown,
+        )
+
     data_dir = options.data_dir.resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     os.environ["DATA_DIR"] = str(data_dir)
@@ -44,7 +63,7 @@ def main() -> int:
     os.environ["PLAYWRIGHT_SKIP_BROWSER_INSTALL"] = "1"
 
     with ExitStack() as resources:
-        if getattr(sys, "frozen", False):
+        if frozen:
             configure_resources(Path(sys._MEIPASS), data_dir, resources)
 
         if options.self_test:
@@ -57,26 +76,36 @@ def main() -> int:
 
             sys.addaudithook(offline_socket_guard)
 
-        import threading
-        import uvicorn
         from server import app
 
-        configuration = uvicorn.Config(app, timeout_graceful_shutdown=5)
+        return serve_candidate(
+            lambda _port: app,
+            port=options.port,
+            controlled_shutdown=options.controlled_shutdown or options.offline_fixture,
+        )
+
+
+def serve_candidate(create_app, *, port: int, controlled_shutdown: bool) -> int:
+    import threading
+    import uvicorn
+
+    with socket.socket() as listener:
+        if sys.platform != "win32":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+        bound_port = listener.getsockname()[1]
+        configuration = uvicorn.Config(create_app(bound_port), timeout_graceful_shutdown=5)
         server = uvicorn.Server(configuration)
 
         def stop_fixture() -> None:
             if sys.stdin.readline().strip() == "stop":
                 server.should_exit = True
 
-        if options.controlled_shutdown or options.offline_fixture:
+        if controlled_shutdown:
             threading.Thread(target=stop_fixture, daemon=True).start()
-        with socket.socket() as listener:
-            if sys.platform != "win32":
-                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(("127.0.0.1", options.port))
-            listener.listen()
-            print(f"M0_LISTENER={listener.getsockname()[1]}", flush=True)
-            server.run(sockets=[listener])
+        print(f"M0_LISTENER={bound_port}", flush=True)
+        server.run(sockets=[listener])
         return 0 if server.started else 1
 
 
