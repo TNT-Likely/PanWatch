@@ -105,6 +105,9 @@ class ScreenshotCollector:
                 '--disable-dev-shm-usage',
                 '--no-sandbox',
             ]
+            if os.environ.get("PANWATCH_CHROMIUM_SOFTWARE_RENDERING") == "1":
+                # Headless macOS can lose the Canvas backing store during capture.
+                launch_args.append("--disable-gpu")
             try:
                 self._browser = await self._playwright.chromium.launch(
                     headless=True,

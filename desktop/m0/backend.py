@@ -11,6 +11,8 @@ from xml.sax.saxutils import escape
 
 def configure_resources(bundle: Path, data_dir: Path, resources: ExitStack) -> None:
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundle / "browsers")
+    if sys.platform == "darwin":
+        os.environ["PANWATCH_CHROMIUM_SOFTWARE_RENDERING"] = "1"
     native_dir = bundle / "native"
     if sys.platform == "win32" and native_dir.is_dir():
         resources.enter_context(os.add_dll_directory(str(native_dir)))

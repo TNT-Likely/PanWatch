@@ -162,7 +162,11 @@ def check_chart(evidence: Path) -> dict:
         require(image.size == (CHART_WIDTH, CHART_HEIGHT), f"Unexpected K-line crop size: {image.size}")
         colors = {color for _, color in image.getcolors(CHART_WIDTH * CHART_HEIGHT)}
         require(CANDLE_COLORS <= colors, "K-line screenshot does not contain both fixture candle colors")
-    return {"capture": "production collector with local vendor fixture", "dimensions": [CHART_WIDTH, CHART_HEIGHT]}
+    return {
+        "capture": "production collector with local vendor fixture",
+        "dimensions": [CHART_WIDTH, CHART_HEIGHT],
+        "software_rendering": os.environ.get("PANWATCH_CHROMIUM_SOFTWARE_RENDERING") == "1",
+    }
 
 
 def check_zones(_evidence: Path) -> dict:
