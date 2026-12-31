@@ -10,7 +10,7 @@ on:
       version:
         description: PanWatch stable or release-candidate version
         type: string
-        default: 0.27.1-rc.1
+        default: 0.27.1-rc.2
       sign:
         description: Use the protected macOS signing environment
         type: boolean
@@ -26,7 +26,7 @@ concurrency:
 env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
   RUSTUP_TOOLCHAIN: '1.101.0'
-  DESKTOP_VERSION: ${{ inputs.version || '0.27.1-rc.1' }}
+  DESKTOP_VERSION: ${{ inputs.version || '0.27.1-rc.2' }}
 
 jobs:
   build:

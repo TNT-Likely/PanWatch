@@ -186,9 +186,25 @@ def check_zones(_evidence: Path) -> dict:
     return offsets
 
 
+def check_notification_dependencies(evidence: Path) -> dict:
+    from apprise import AppriseAttachment
+    from apprise.manager_plugins import NotificationManager
+
+    schemas = {"bark", "dingtalk", "discord", "lark", "pover"}
+    missing = schemas.difference(NotificationManager().schemas(include_disabled=False))
+    require(not missing, f"Missing packaged notification plugins: {sorted(missing)}")
+
+    report = evidence / "notification-attachment.txt"
+    report.write_text("Synthetic PanWatch report", encoding="utf-8")
+    attachments = AppriseAttachment()
+    require(attachments.add(str(report)) and len(attachments) == 1,
+            "Apprise could not load the local attachment plugin")
+    return {"schemas": sorted(schemas), "local_attachment_available": True}
+
+
 CHECKS = {
     "v8": check_v8, "tradingagents": check_tradingagents, "pdf": check_pdf,
-    "chart": check_chart, "tzdata": check_zones,
+    "chart": check_chart, "tzdata": check_zones, "notifications": check_notification_dependencies,
 }
 
 

@@ -12,6 +12,7 @@ for directory in ("calendars", "definitions"):
     data.append((str(project / destination), destination))
 
 data += collect_data_files("weasyprint")
+data += collect_data_files("apprise", includes=["assets/**", "i18n/**"])
 # AkShare opens this calendar during import, including for the stock catalog.
 data += collect_data_files("akshare.data", includes=["calendar.json"])
 for package in ("langgraph", "langchain-core", "tradingagents", "mini-racer"):
@@ -21,6 +22,9 @@ binaries = []
 imports = ["sqlalchemy.dialects.sqlite", "sqlalchemy.dialects.sqlite.aiosqlite"]
 imports.append("akshare.data")
 imports += collect_submodules("uvicorn")
+# Apprise lists these directories on disk before importing the discovered modules.
+imports += [f"apprise.plugins.{name}" for name in ("bark", "dingtalk", "discord", "lark", "pushover")]
+imports += collect_submodules("apprise.attachment")
 # ReportLab loads barcode widgets dynamically when the PDF fallback imports.
 imports += collect_submodules(
     "reportlab.graphics.barcode", filter=lambda module: not module.endswith(".test")
@@ -37,6 +41,7 @@ analysis = Analysis(
     binaries=binaries,
     datas=data,
     hiddenimports=imports,
+    module_collection_mode={"apprise.plugins": "pyz+py", "apprise.attachment": "pyz+py"},
 )
 executable = EXE(PYZ(analysis.pure), analysis.scripts, [], exclude_binaries=True,
                  name="panwatch-m0", console=True, upx=False)
