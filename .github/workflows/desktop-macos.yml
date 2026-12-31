@@ -4,7 +4,7 @@ on:
   push:
     branches: [feature/macos-desktop]
   pull_request:
-    paths: ['desktop/**', 'frontend/**', 'src/**', 'packages/**', 'server.py', '.github/workflows/desktop-macos.yml']
+    paths: ['desktop/**', 'frontend/**', 'src/**', 'packages/**', 'server.py', 'pyproject.toml', 'requirements*.txt', '.github/workflows/desktop-macos.yml']
   workflow_dispatch:
     inputs:
       version:
@@ -97,7 +97,7 @@ jobs:
           DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$backend")/_internal/native"
           export DYLD_FALLBACK_LIBRARY_PATH
           "$backend" --data-dir "$work/probe-data" --self-test "$work/native"
-          "$python" desktop/m0/m0_http.py --work-dir "$work/http" --require-frontend \
+          "$python" desktop/m0/m0_http.py --work-dir "$work/http" --require-frontend --version "$DESKTOP_VERSION" \
             --native-report "$work/native/native-probe.json" --command "$backend" \
             --data-dir '{data_dir}' --port '{port}' --controlled-shutdown
           "$python" desktop/m0/test_remote_runtime.py --work-dir "$work/remote" \
