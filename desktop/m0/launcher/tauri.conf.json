@@ -15,7 +15,7 @@
   "bundle": {
     "active": true,
     "targets": ["dmg", "nsis"],
-    "icon": ["icons/icon.icns", "icons/icon.ico"],
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
     "resources": {
       "stage/panwatch-m0/": "backend/",
       "stage/identity.json": "identity.json"

@@ -3,7 +3,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import struct
 import tarfile
 import urllib.request
@@ -31,13 +31,16 @@ def extract_package(archive, output, package_name):
                 for entry in package:
                     if not entry.isfile():
                         continue
-                    entry_path = Path(entry.name)
+                    entry_path = PurePosixPath(entry.name)
                     if entry_path.parent.as_posix() == "ucrt64/bin" and entry_path.suffix.lower() == ".dll":
                         data = package.extractfile(entry).read()
                         require_x64_dll(data, entry_path.name)
                         write_same(output / "native" / entry_path.name, data)
-                    elif entry_path.as_posix().startswith("ucrt64/share/licenses/"):
-                        document = output / "licenses" / package_name / entry_path.name
+                    elif entry_path.parts[:3] == ("ucrt64", "share", "licenses"):
+                        relative = entry_path.parts[3:]
+                        if not relative or ".." in relative:
+                            raise ValueError(f"Unexpected license path: {entry.name}")
+                        document = (output / "licenses" / package_name).joinpath(*relative)
                         document.parent.mkdir(parents=True, exist_ok=True)
                         write_same(document, package.extractfile(entry).read())
 

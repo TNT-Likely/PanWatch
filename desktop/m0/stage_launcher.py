@@ -50,6 +50,7 @@ def main() -> None:
     icons.mkdir()
     with Image.open(repository / "frontend/public/icon-512.png") as image:
         icon = image.convert("RGBA")
+        icon.save(icons / "icon.png")
         icon.save(icons / "icon.icns")
         icon.save(icons / "icon.ico")
     print(json.dumps(identity))
