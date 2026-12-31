@@ -141,6 +141,10 @@ export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
                 <Input
                   id="login-username"
                   type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={username}
                   onChange={e => setUsername(e.target.value)}
                   placeholder={t('auth:fields.usernamePlaceholder')}
@@ -157,6 +161,10 @@ export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
                 <Input
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete={isSetup ? 'new-password' : 'current-password'}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   placeholder={isSetup ? t('auth:fields.passwordSetupPlaceholder') : t('auth:fields.passwordPlaceholder')}
@@ -181,6 +189,10 @@ export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
                 <Input
                   id="login-confirm-password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={confirmPassword}
                   onChange={e => setConfirmPassword(e.target.value)}
                   placeholder={t('auth:fields.confirmPasswordPlaceholder')}

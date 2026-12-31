@@ -41,7 +41,10 @@ describe('LoginPage translations', () => {
     renderLogin()
 
     expect(await screen.findByRole('heading', { name: '登录' })).toBeTruthy()
-    expect(screen.getByLabelText('用户名')).toBeTruthy()
+    const username = screen.getByLabelText('用户名')
+    expect(username.getAttribute('autocapitalize')).toBe('none')
+    expect(username.getAttribute('autocorrect')).toBe('off')
+    expect(username.getAttribute('spellcheck')).toBe('false')
     expect(screen.getByRole('button', { name: '登录' })).toBeTruthy()
   })
 
