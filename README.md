@@ -120,6 +120,8 @@ See the full [MCP & Agent Skill guide](docs/mcp.md) (24 read tools, 10 opt-in wr
 
 ## Quick Start
 
+For Apple Silicon Macs, see the [macOS desktop guide](docs/desktop-macos.md) for installation, workspace setup, and backup.
+
 ```bash
 docker run -d \
   --name panwatch \

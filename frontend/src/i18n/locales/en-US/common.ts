@@ -58,6 +58,15 @@ export const common = {
     description: 'You are using v{{current}}. Version v{{latest}} is available.',
     recommendation: 'Upgrade to get the latest features and fixes.',
   },
+  desktop: {
+    workspace: 'Workspace',
+    local: 'Local',
+    remote: 'Remote · {{host}}',
+    appVersion: 'Desktop {{version}}',
+    serviceVersion: 'Server {{version}}',
+    switchWorkspace: 'Choose Workspace… from the PanWatch menu to switch connections.',
+    disconnected: 'Unable to reach {{host}}. Your remote workspace remains selected and its scheduled jobs can run while the server is online.',
+  },
   markets: {
     all: 'All markets',
     CN: 'China A-shares',

@@ -8,11 +8,13 @@ import pytest
 from starlette.testclient import TestClient
 
 from remote_gateway import create_remote_app
+from workspace import SESSION_HEADER
 
 
 PORT = 55614
 LOCAL = f"http://127.0.0.1:{PORT}"
 REMOTE = "https://panwatch.example:8443"
+SESSION = "synthetic-launch-capability-for-the-desktop-test"
 
 
 @pytest.fixture
@@ -38,6 +40,55 @@ def test_health_and_spa_use_installed_assets_without_contacting_upstream(static_
         assert client.get("/assets/missing.js").status_code == 404
         assert client.get("/mcp").status_code == 404
         assert client.get("/.well-known/oauth-protected-resource").status_code == 404
+
+
+def test_installed_workspace_requires_the_launch_session_and_checks_remote_version(static_dir):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert SESSION_HEADER not in request.headers
+        return httpx.Response(200, json={"data": {"version": "0.27.1"}})
+
+    app = create_remote_app(
+        static_dir, REMOTE, local_port=PORT, session=SESSION, transport=httpx.MockTransport(handler),
+    )
+    with TestClient(app, base_url=LOCAL) as client:
+        assert client.get("/_desktop/health").status_code == 403
+        assert client.get("/api/auth/status", headers={SESSION_HEADER: "foreign"}).status_code == 403
+        assert requests == []
+        page = client.get("/login")
+        assert page.status_code == 200 and "script-src 'self'" in page.headers["content-security-policy"]
+        assert client.get("/assets/app.js").status_code == 200
+        assert client.get("/_desktop/health", headers={SESSION_HEADER: SESSION}).json() == {
+            "status": "ok", "serviceVersion": "0.27.1",
+        }
+        assert client.get("/api/auth/status", headers={SESSION_HEADER: SESSION}).status_code == 200
+
+    assert [request.url.path for request in requests] == ["/api/version", "/api/auth/status"]
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(200, json={"data": {"version": "0.26.9"}}),
+    httpx.Response(200, json={"data": {"version": "0.28.0"}}),
+    httpx.Response(200, text="<html>unrelated service</html>"),
+    httpx.Response(301, headers={"Location": "https://different.invalid/"}),
+])
+def test_readiness_rejects_unmatched_servers_without_forwarding_credentials(static_dir, response):
+    def handler(request):
+        assert request.url.path == "/api/version"
+        assert "Authorization" not in request.headers
+        return response
+
+    app = create_remote_app(
+        static_dir, REMOTE, local_port=PORT, session=SESSION, transport=httpx.MockTransport(handler),
+    )
+    with TestClient(app, base_url=LOCAL) as client:
+        readiness = client.get("/_desktop/health", headers={SESSION_HEADER: SESSION})
+
+    assert readiness.status_code == 502
+    assert readiness.json()["status"] == "error"
+    assert readiness.json()["message"]
 
 
 @pytest.mark.parametrize("path", ["/api/%2e%2e/redirect", "/api/%252e%252e/redirect", "/api/%2fredirect"])

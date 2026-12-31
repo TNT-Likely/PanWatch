@@ -8,4 +8,18 @@ publish = false
 tauri-build = "2"
 
 [dependencies]
-tauri = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

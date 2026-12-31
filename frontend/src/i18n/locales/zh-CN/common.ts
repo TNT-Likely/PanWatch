@@ -55,6 +55,15 @@ export const common = {
     description: '当前版本 v{{current}}，可升级到 v{{latest}}。',
     recommendation: '建议升级以获取最新功能和修复。',
   },
+  desktop: {
+    workspace: '工作区',
+    local: '本机',
+    remote: '远端 · {{host}}',
+    appVersion: '桌面版 {{version}}',
+    serviceVersion: '服务 {{version}}',
+    switchWorkspace: '从 PanWatch 菜单打开「工作区…」切换连接。',
+    disconnected: '暂时无法连接 {{host}}。远端工作区已保留，服务在线时计划任务会继续运行。',
+  },
   markets: {
     all: '全部市场',
     CN: 'A股',

@@ -1,4 +1,5 @@
 import { interfaceText, isEnglishInterface } from './locale'
+import { fetchPanWatch, getDesktopRuntime } from './desktop'
 
 const API_BASE = '/api'
 const DEFAULT_TIMEOUT_MS = 20000
@@ -145,13 +146,44 @@ export function localizedApiError(body: ApiResponse<unknown>, status: number): s
   return body.message || `HTTP ${status}`
 }
 
+function authStorageKey(key: 'token' | 'token_expires'): string {
+  const workspace = getDesktopRuntime()
+  return workspace ? `panwatch.desktop:${workspace.mode}:${workspace.serviceOrigin}:${key}` : key
+}
+
+function authSessionExpired(): boolean {
+  const expires = localStorage.getItem(authStorageKey('token_expires'))
+  return !!expires && new Date(expires) < new Date()
+}
+
+function updateDesktopNotificationSession(token?: string) {
+  if (!getDesktopRuntime()) return
+  const options: RequestInit = token
+    ? { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
+    : { method: 'DELETE', keepalive: true }
+  void fetchPanWatch('/_desktop/notifications/session', options).catch(() => {})
+}
+
+export function syncDesktopNotificationSession() {
+  if (!getDesktopRuntime() || authSessionExpired()) return
+  const token = getToken()
+  if (token) updateDesktopNotificationSession(token)
+}
+
 export function getToken(): string | null {
-  return localStorage.getItem('token')
+  return localStorage.getItem(authStorageKey('token'))
+}
+
+export function saveAuthSession(token: string, expiresAt: string) {
+  localStorage.setItem(authStorageKey('token'), token)
+  localStorage.setItem(authStorageKey('token_expires'), expiresAt)
+  updateDesktopNotificationSession(token)
 }
 
 export function logout() {
-  localStorage.removeItem('token')
-  localStorage.removeItem('token_expires')
+  localStorage.removeItem(authStorageKey('token'))
+  localStorage.removeItem(authStorageKey('token_expires'))
+  updateDesktopNotificationSession()
   window.location.href = '/login'
 }
 
@@ -159,8 +191,7 @@ export function isAuthenticated(): boolean {
   const token = getToken()
   if (!token) return false
 
-  const expires = localStorage.getItem('token_expires')
-  if (expires && new Date(expires) < new Date()) {
+  if (authSessionExpired()) {
     logout()
     return false
   }
@@ -199,7 +230,7 @@ export async function fetchAPI<T>(path: string, options?: ApiRequestOptions): Pr
 
   try {
     const { timeoutMs: _timeoutMs, ...requestOptions } = options || {}
-    const res = await fetch(`${API_BASE}${path}`, {
+    const res = await fetchPanWatch(`${API_BASE}${path}`, {
       ...requestOptions,
       headers: {
         ...headers,

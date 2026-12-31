@@ -1,15 +1,37 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>PanWatch M0</title>
-    <style>
-      html { color-scheme: light dark; font: 16px system-ui, sans-serif; }
-      body { margin: 2rem; }
-    </style>
+    <title>PanWatch Workspace</title>
+    <link rel="stylesheet" href="workspace.css">
+    <script src="workspace.js" defer></script>
   </head>
   <body>
-    <p>正在启动 PanWatch…</p>
+    <main>
+      <h1>PanWatch</h1>
+      <form id="workspace-form">
+        <fieldset id="workspace-modes">
+          <legend data-copy="workspace">Choose a workspace</legend>
+          <label class="option">
+            <input type="radio" name="mode" value="local" checked>
+            <span><strong data-copy="local">On this Mac</strong><span data-copy="localHint">Keep your data and tasks on this computer.</span></span>
+          </label>
+          <label class="option">
+            <input type="radio" name="mode" value="remote">
+            <span><strong data-copy="remote">Remote workspace</strong><span data-copy="remoteHint">Keep tasks running on your PanWatch server.</span></span>
+          </label>
+        </fieldset>
+        <label id="remote-field" hidden>
+          <span data-copy="address">PanWatch HTTPS address</span>
+          <input id="remote-address" type="url" placeholder="https://panwatch.example.com" autocomplete="off" spellcheck="false">
+        </label>
+        <p id="workspace-status" role="status" aria-live="polite" hidden></p>
+        <div class="actions">
+          <button id="new-port" type="button" hidden data-copy="changePort">Choose a new port</button>
+          <button id="continue" type="submit" data-copy="open">Open workspace</button>
+        </div>
+      </form>
+    </main>
   </body>
 </html>

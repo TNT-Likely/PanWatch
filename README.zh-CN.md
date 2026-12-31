@@ -118,6 +118,8 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 
 ## 快速开始
 
+使用 Apple 芯片的 Mac 可以参考 [macOS 桌面版指南](docs/desktop-macos.zh-CN.md)，了解安装、工作区和备份。
+
 ```bash
 docker run -d \
   --name panwatch \

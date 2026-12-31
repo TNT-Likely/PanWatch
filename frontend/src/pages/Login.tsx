@@ -2,12 +2,14 @@ import { useState, useEffect } from 'react'
 import { createPath, useLocation, useNavigate, type Path } from 'react-router-dom'
 import { TrendingUp, Lock, Eye, EyeOff, User, Languages } from 'lucide-react'
 import { authApi } from '@panwatch/api'
+import { saveAuthSession } from '@panwatch/api/client'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Label } from '@panwatch/base-ui/components/ui/label'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { useTranslation } from 'react-i18next'
 import { changeLocale, normalizeLocale } from '@/i18n'
+import { DesktopConnectionNotice, DesktopWorkspaceLabel } from '@/components/DesktopWorkspace'
 
 function destinationAfterLogin(from: Partial<Path> | undefined) {
   if (typeof from?.pathname !== 'string' || !from.pathname.startsWith('/')) return '/'
@@ -23,7 +25,10 @@ function destinationAfterLogin(from: Partial<Path> | undefined) {
   return '/'
 }
 
-export default function LoginPage() {
+export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
+  connectionAttempt?: number
+  retryConnection?: () => void
+} = {}) {
   const navigate = useNavigate()
   const { state } = useLocation()
   const { toast } = useToast()
@@ -38,14 +43,15 @@ export default function LoginPage() {
   const [checking, setChecking] = useState(true)
 
   useEffect(() => {
-    // 检查认证状态
+    let active = true
     authApi.status()
       .then(data => {
-        setIsSetup(!data.initialized)
-        setChecking(false)
+        if (active) setIsSetup(!data.initialized)
       })
-      .catch(() => setChecking(false))
-  }, [])
+      .catch(() => {})
+      .finally(() => { if (active) setChecking(false) })
+    return () => { active = false }
+  }, [connectionAttempt])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -68,9 +74,7 @@ export default function LoginPage() {
         ? await authApi.setup({ username, password })
         : await authApi.login({ username, password })
 
-      // 保存 token
-      localStorage.setItem('token', data.token)
-      localStorage.setItem('token_expires', data.expires_at)
+      saveAuthSession(data.token, data.expires_at)
 
       toast(isSetup ? t('auth:messages.setupSuccess') : t('auth:messages.loginSuccess'), 'success')
       navigate(destinationAfterLogin(state?.from), { replace: true })
@@ -81,7 +85,7 @@ export default function LoginPage() {
     }
   }
 
-  if (checking) {
+  if (checking && !retryConnection) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <span className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
@@ -110,10 +114,12 @@ export default function LoginPage() {
           </div>
           <h1 className="text-2xl font-bold text-foreground">{t('common:product.name')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('common:product.englishName')}</p>
+          <DesktopWorkspaceLabel className="mt-2 max-w-full truncate text-sm text-muted-foreground" />
         </div>
 
         {/* Form */}
         <div className="card p-6">
+          {retryConnection && <div className="mb-4"><DesktopConnectionNotice retry={retryConnection} /></div>}
           <div className="flex items-center gap-2 mb-6">
             <Lock className="w-5 h-5 text-primary" />
             <h2 className="text-lg font-semibold">

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Copy, Download, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { chatApi, type AssistantContextExportJob } from '@panwatch/api'
+import { downloadBlob } from '@panwatch/api/download'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@panwatch/base-ui/components/ui/dialog'
 import { normalizeLocale } from '@/i18n'
 import { NOTIFICATIONS_CHANGED } from '@/lib/notifications'
@@ -103,11 +104,7 @@ export function AssistantContextExportContent({ conversationId, exportId }: Omit
   }
   const download = () => {
     if (!result) return
-    const url = URL.createObjectURL(new Blob([result.content], { type: 'text/markdown;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url; link.download = result.filename
-    document.body.appendChild(link); link.click(); link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    downloadBlob(new Blob([result.content], { type: 'text/markdown;charset=utf-8' }), result.filename)
   }
 
   return <>

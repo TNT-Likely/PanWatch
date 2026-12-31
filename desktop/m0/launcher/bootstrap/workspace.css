@@ -1,0 +1,45 @@
+:root {
+  color-scheme: light dark;
+  font: 15px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  background: #f7f8fa;
+  color: #20242a;
+  --panel: #fff;
+  --line: #cfd4db;
+  --quiet: #555d69;
+  --accent: #235e4b;
+  --accent-text: #fff;
+  --error: #a0222f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    background: #16181c;
+    color: #eef1f5;
+    --panel: #202328;
+    --line: #515763;
+    --quiet: #b6becc;
+    --accent: #87d3b5;
+    --accent-text: #14261e;
+    --error: #ffa5aa;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 560px; margin: 0 auto; padding: 30px 34px; }
+h1 { margin: 0 0 20px; font-size: 27px; font-weight: 650; letter-spacing: -0.04em; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+legend { margin-bottom: 12px; font-weight: 600; }
+.option { display: flex; align-items: flex-start; gap: 12px; background: var(--panel); padding: 13px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; cursor: pointer; }
+.option:has(:checked) { border-color: var(--accent); }
+.option input { margin: 4px 0 0; accent-color: var(--accent); }
+.option span span { display: block; color: var(--quiet); font-size: 13px; margin-top: 2px; }
+#remote-field { display: grid; gap: 6px; margin-top: 8px; font-weight: 550; }
+#remote-address { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; font: inherit; }
+#workspace-status { color: var(--quiet); margin: 12px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+#workspace-status.error { color: var(--error); }
+.actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+button { font: inherit; font-weight: 600; border-radius: 7px; padding: 7px 13px; border: 1px solid var(--line); background: var(--panel); color: inherit; cursor: pointer; }
+button[type=submit] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button:disabled { cursor: default; opacity: .65; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+@media (max-width: 460px) { main { padding: 24px; } }

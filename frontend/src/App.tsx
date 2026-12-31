@@ -4,6 +4,7 @@ import { TrendingUp, Bot, ScrollText, Settings, List, Database, Clock, LayoutDas
 import { useTheme } from '@/hooks/use-theme'
 import { appApi } from '@panwatch/api/app'
 import { fetchAPI, isAuthenticated } from '@panwatch/api/client'
+import { getDesktopRuntime } from '@panwatch/api/desktop'
 import LogsModal from '@panwatch/biz-ui/components/logs-modal'
 import AmbientBackground from '@panwatch/biz-ui/components/AmbientBackground'
 import AccountMenu from '@/components/AccountMenu'
@@ -19,6 +20,7 @@ import { Button } from '@panwatch/base-ui/components/ui/button'
 import { useTranslation } from 'react-i18next'
 import type { NavigationItemKey } from '@/i18n/resources'
 import { NotificationBell, NotificationProvider } from '@/components/notifications/NotificationProvider'
+import { DesktopConnectionNotice, DesktopWorkspaceLabel } from '@/components/DesktopWorkspace'
 
 const {
   LoginPage,
@@ -91,7 +93,13 @@ function App() {
   const location = useLocation()
   const isLoginRoute = location.pathname === '/login'
   const isAssistantRoute = location.pathname === '/assistant' || location.pathname.startsWith('/assistant/')
-  const [version, setVersion] = useState('')
+  const workspace = getDesktopRuntime()
+  const remoteWorkspace = workspace?.mode === 'remote'
+  const [version, setVersion] = useState(workspace?.serviceVersion || '')
+  const [remoteUnavailable, setRemoteUnavailable] = useState(false)
+  const [versionCheck, setVersionCheck] = useState(0)
+  const checkConnection = () => setVersionCheck(attempt => attempt + 1)
+  const clientVersion = workspace?.appVersion || version
   const [logsOpen, setLogsOpen] = useState(false)
   const [mobileConnectionOpen, setMobileConnectionOpen] = useState(false)
   const [firstMobileConnection, setFirstMobileConnection] = useState(false)
@@ -112,10 +120,35 @@ function App() {
   const mobileMoreNavItems = navItems.slice(5)
 
   useEffect(() => {
-    appApi.version()
-      .then(data => setVersion(data?.version || ''))
-      .catch(() => {})
-  }, [])
+    const controller = new AbortController()
+    let checking = false
+    const check = async () => {
+      if (checking) return
+      checking = true
+      try {
+        const data = await appApi.version({ signal: controller.signal, timeoutMs: remoteWorkspace ? 8_000 : undefined })
+        if (!controller.signal.aborted) {
+          setVersion(data?.version || '')
+          setRemoteUnavailable(false)
+        }
+      } catch {
+        if (remoteWorkspace && !controller.signal.aborted) setRemoteUnavailable(true)
+      } finally {
+        checking = false
+      }
+    }
+    void check()
+    if (!remoteWorkspace) return () => controller.abort()
+    const timer = window.setInterval(check, 30_000)
+    window.addEventListener('online', check)
+    window.addEventListener('focus', check)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('online', check)
+      window.removeEventListener('focus', check)
+    }
+  }, [remoteWorkspace, versionCheck])
 
   useEffect(() => {
     if (isLoginRoute || mobileConnectionOpen || !isAuthenticated()) return
@@ -127,7 +160,7 @@ function App() {
   }, [isLoginRoute, mobileConnectionOpen])
 
   useEffect(() => {
-    if (checkedUpdateRef.current) return
+    if (workspace || checkedUpdateRef.current) return
     if (!isAuthenticated()) return
     const current = String(version || '').trim()
     if (!current || current === 'dev') return
@@ -144,7 +177,7 @@ function App() {
         setUpgradeOpen(true)
       })
       .catch(() => {})
-  }, [version])
+  }, [version, workspace])
 
   // 登录页面不显示导航
   if (isLoginRoute) {
@@ -152,7 +185,7 @@ function App() {
       <RouteErrorBoundary>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
-            <Route path="/login" element={<LoginPage />} />
+            <Route path="/login" element={<LoginPage connectionAttempt={versionCheck} retryConnection={remoteUnavailable ? checkConnection : undefined} />} />
           </Routes>
         </Suspense>
       </RouteErrorBoundary>
@@ -175,12 +208,13 @@ function App() {
         <header className="card px-4 md:px-5">
           <div className="h-14 flex items-center justify-between">
             {/* Logo */}
-            <NavLink to="/" className="flex items-center gap-2.5 group">
+            <NavLink to="/" className="group flex min-w-0 items-center gap-2.5">
               <div className="w-8 h-8 rounded-2xl bg-gradient-to-br from-primary to-primary/70 flex items-center justify-center shadow-sm">
                 <TrendingUp className="w-4 h-4 text-white" />
               </div>
               <span className="text-[15px] font-bold text-foreground">PanWatch</span>
-              {version && <span className="text-[11px] text-muted-foreground/60 font-normal">v{version}</span>}
+              {clientVersion && <span className="text-[11px] text-muted-foreground/60 font-normal">v{clientVersion}</span>}
+              <DesktopWorkspaceLabel className="hidden max-w-32 truncate text-xs text-muted-foreground lg:inline xl:max-w-48" />
             </NavLink>
 
             {/* Nav Links */}
@@ -255,7 +289,8 @@ function App() {
                 <TrendingUp className="w-3.5 h-3.5 text-white" />
               </div>
               <span className="truncate text-[14px] font-bold text-foreground">PanWatch</span>
-              {version && <span className="hidden min-[440px]:inline text-[10px] text-muted-foreground/60 font-normal">v{version}</span>}
+              {clientVersion && <span className="hidden min-[440px]:inline text-[10px] text-muted-foreground/60 font-normal">v{clientVersion}</span>}
+              <DesktopWorkspaceLabel className="hidden truncate text-[10px] text-muted-foreground min-[530px]:inline" />
             </NavLink>
             <div className="flex shrink-0 items-center gap-1 px-1.5 py-1 rounded-2xl bg-accent/20 border border-border/40">
               <MobileConnectionButton firstConnection={firstMobileConnection} onClick={openMobileConnection} />
@@ -312,6 +347,9 @@ function App() {
       </nav>
 
       {/* Content */}
+      {remoteUnavailable && (
+        <div className="shrink-0 px-4 pb-2 md:px-6"><DesktopConnectionNotice retry={checkConnection} /></div>
+      )}
       <main
         className={`${isAssistantRoute
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-6'

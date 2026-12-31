@@ -12,12 +12,19 @@ for directory in ("calendars", "definitions"):
     data.append((str(project / destination), destination))
 
 data += collect_data_files("weasyprint")
+# AkShare opens this calendar during import, including for the stock catalog.
+data += collect_data_files("akshare.data", includes=["calendar.json"])
 for package in ("langgraph", "langchain-core", "tradingagents", "mini-racer"):
     data += copy_metadata(package)
 
 binaries = []
 imports = ["sqlalchemy.dialects.sqlite", "sqlalchemy.dialects.sqlite.aiosqlite"]
+imports.append("akshare.data")
 imports += collect_submodules("uvicorn")
+# ReportLab loads barcode widgets dynamically when the PDF fallback imports.
+imports += collect_submodules(
+    "reportlab.graphics.barcode", filter=lambda module: not module.endswith(".test")
+)
 for package in ("playwright", "py_mini_racer", "tradingagents"):
     package_data, package_binaries, package_imports = collect_all(package)
     data += package_data

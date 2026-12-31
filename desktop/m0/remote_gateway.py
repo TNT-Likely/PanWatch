@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
+import json
 from pathlib import Path
 import re
 import ssl
@@ -11,12 +12,13 @@ from urllib.parse import quote, urlsplit
 import anyio
 import httpx
 from starlette.applications import Starlette
-from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+from workspace import HEALTH_PATH, LoopbackWorkspace, error as _error, workspace_version
 
 
 _API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
@@ -30,14 +32,6 @@ _RESPONSE_TYPES = {
     "image/gif", "image/jpeg", "image/png", "image/webp",
     "text/csv", "text/event-stream", "text/markdown", "text/plain",
 }
-
-
-def _error(status: int, message: str) -> JSONResponse:
-    return JSONResponse(
-        {"code": status, "success": False, "error_code": f"http_{status}", "message": message, "data": None},
-        status_code=status,
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 def _connection_fields(values: Iterable[str]) -> set[str]:
@@ -60,26 +54,6 @@ def _https_origin(value: str) -> httpx.URL:
         return origin
     except (ValueError, httpx.InvalidURL) as exc:
         raise ValueError("Remote PanWatch must be an HTTPS origin without a path or credentials.") from exc
-
-
-class _LoopbackOnly:
-    def __init__(self, app: ASGIApp, local_port: int) -> None:
-        self.app = app
-        self.host = f"127.0.0.1:{local_port}"
-        self.origin = f"http://{self.host}"
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
-            headers = Headers(scope=scope)
-            if headers.getlist("host") != [self.host]:
-                await _error(400, "Unexpected desktop gateway host.")(scope, receive, send)
-                return
-            if headers.getlist("origin") not in ([], [self.origin]) or headers.get("sec-fetch-site") not in (
-                None, "none", "same-origin",
-            ):
-                await _error(403, "Unexpected desktop gateway origin.")(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
 
 
 def _api_target(origin: httpx.URL, request: Request) -> httpx.URL:
@@ -129,12 +103,48 @@ class _ProxyResponse(StreamingResponse):
                 await self.upstream.aclose()
 
 
+async def _probe_version(client: httpx.AsyncClient, origin: httpx.URL, app_version: str) -> str:
+    try:
+        with anyio.fail_after(8):
+            async with client.stream(
+                "GET", origin.copy_with(path="/api/version"),
+                headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+            ) as response:
+                if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+                    raise ValueError("The address did not return a PanWatch version. Check the service address.")
+                contents = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=4096):
+                    contents.extend(chunk)
+                    if len(contents) > 16384:
+                        raise ValueError("The remote PanWatch version response is too large.")
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise ValueError("The remote PanWatch service did not respond in time.") from exc
+    except httpx.HTTPError as exc:
+        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            raise ValueError("The remote PanWatch certificate could not be verified.") from exc
+        raise ValueError("Could not reach the remote PanWatch service. Check the address and connection.") from exc
+
+    try:
+        data = json.loads(contents)
+        payload = data.get("data", data)
+        version = payload["version"]
+        compatibility = workspace_version(version)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError("The address did not return a PanWatch version. Check the service address.") from exc
+    if compatibility != workspace_version(app_version):
+        expected = ".".join(map(str, workspace_version(app_version)))
+        raise ValueError(f"This desktop version requires PanWatch {expected}.x on the server.")
+    return version
+
+
 def create_remote_app(
     static_dir: Path,
     upstream: str,
     *,
     local_port: int,
     transport: httpx.AsyncBaseTransport | None = None,
+    session: str | None = None,
+    app_version: str = "0.27.0-m0",
 ) -> Starlette:
     """Serve local assets and stream API traffic to the configured HTTPS origin."""
     origin = _https_origin(upstream)
@@ -159,7 +169,14 @@ def create_remote_app(
             yield
 
     async def health(_request: Request) -> Response:
-        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if session is None:
+            return JSONResponse({"status": "ok"}, headers=headers)
+        try:
+            version = await _probe_version(_request.app.state.upstream_client, origin, app_version)
+        except ValueError as exc:
+            return JSONResponse({"status": "error", "message": str(exc)}, status_code=502, headers=headers)
+        return JSONResponse({"status": "ok", "serviceVersion": version}, headers=headers)
 
     async def proxy_api(request: Request) -> Response:
         if request.headers.get("sec-fetch-mode") == "navigate":
@@ -233,11 +250,11 @@ def create_remote_app(
 
     return Starlette(
         routes=[
-            Route("/_desktop/health", health),
+            Route(HEALTH_PATH, health),
             Route("/api", proxy_api, methods=_API_METHODS),
             Route("/api/{path:path}", proxy_api, methods=_API_METHODS),
             Route("/{path:path}", ui),
         ],
-        middleware=[Middleware(_LoopbackOnly, local_port=local_port)],
+        middleware=[Middleware(LoopbackWorkspace, local_port=local_port, session=session)],
         lifespan=lifespan,
     )

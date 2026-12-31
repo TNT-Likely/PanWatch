@@ -1,14 +1,13 @@
 """Assemble the internal Tauri candidate outside the working tree."""
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
-
-from PIL import Image
-
 
 def digest_frontend(directory: Path) -> str:
     files = sorted(path for path in directory.rglob("*") if path.is_file())
@@ -26,7 +25,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source-commit", help="Source identity for an exported QA checkout")
+    parser.add_argument("--snapshot-sha256", help="Content digest for an uncommitted QA checkout")
+    parser.add_argument("--version", help="PanWatch release version, including a candidate suffix")
+    parser.add_argument("--updater-public-key", type=Path, help="File containing the Tauri updater public key")
     options = parser.parse_args()
+    from PIL import Image
+
     source = Path(__file__).resolve().parent
     repository = source.parents[1]
     backend = options.backend.resolve()
@@ -36,12 +41,50 @@ def main() -> None:
     if output.is_relative_to(repository):
         parser.error("--output must be outside the repository")
 
+    commit = options.source_commit or subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True,
+    ).strip()
+    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        parser.error("--source-commit must be a complete commit SHA")
+    if options.snapshot_sha256 and re.fullmatch(r"[0-9a-f]{64}", options.snapshot_sha256) is None:
+        parser.error("--snapshot-sha256 must be a SHA-256 digest")
+    if options.version and re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", options.version) is None:
+        parser.error("--version must be a PanWatch version")
+    public_key = None
+    if options.updater_public_key:
+        if not options.version or options.snapshot_sha256:
+            parser.error("The update channel requires an exact committed release version")
+        public_key = options.updater_public_key.read_text(encoding="ascii").strip()
+        try:
+            key_data = base64.b64decode(public_key, validate=True)
+        except ValueError:
+            parser.error("Invalid Tauri updater public key")
+        if not key_data.startswith(b"untrusted comment:") or len(key_data) > 1024:
+            parser.error("Invalid Tauri updater public key")
     identity = {
         "candidate": "m0-internal",
-        "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip(),
+        "source_commit": commit,
         "frontend_sha256": digest_frontend(backend / "_internal" / "static"),
     }
+    if options.version:
+        contract = repository / "desktop/capability-contract.json"
+        identity.update(candidate="macos-desktop", version=options.version,
+                        capability_contract_sha256=hashlib.sha256(contract.read_bytes()).hexdigest())
+    if options.snapshot_sha256:
+        identity.update(candidate="macos-qa-snapshot", snapshot_sha256=options.snapshot_sha256)
+    if public_key:
+        identity["updater_public_key_sha256"] = hashlib.sha256(public_key.encode("ascii")).hexdigest()
     shutil.copytree(source / "launcher", output)
+    if options.version:
+        config = output / "tauri.conf.json"
+        launcher = json.loads(config.read_text(encoding="utf-8"))
+        launcher["version"] = options.version.partition("-")[0]
+        if public_key:
+            launcher["plugins"] = {"updater": {
+                "pubkey": public_key,
+                "requireSignedVersion": True,
+            }}
+        config.write_text(json.dumps(launcher, indent=2) + "\n", encoding="utf-8")
     stage = output / "stage"
     shutil.copytree(backend, stage / "panwatch-m0", symlinks=True)
     (stage / "identity.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")

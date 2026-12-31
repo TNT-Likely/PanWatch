@@ -1,0 +1,348 @@
+{
+  "python": "3.11.16",
+  "uv": "0.12.17",
+  "rust": "1.101.0",
+  "deployment_target": "14.0",
+  "maturin": "1.17.3",
+  "meteorjson_source": {
+    "filename": "meteorjson-3.13.0.tar.gz",
+    "url": "https://files.pythonhosted.org/packages/6b/5f/a1672c32245cba237bbd77c2fafbb07ca50fd5330c1268c694259ddbc947/meteorjson-3.13.0.tar.gz",
+    "sha256": "0e88f4df859e88580cda521e9c84a22260f35cddd94fe9be91b2938e6ba35cdd",
+    "bytes": 3422034
+  },
+  "browsers": [
+    {
+      "filename": "chromium-headless-shell-mac-arm64.zip",
+      "directory": "chromium_headless_shell-1200",
+      "binary": "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      "url": "https://cdn.playwright.dev/builds/chromium/1200/chromium-headless-shell-mac-arm64.zip",
+      "sha256": "e1620402b69716fa17e38e394c34121ac64c054251803cb13dde58458136e03c",
+      "bytes": 94059720
+    },
+    {
+      "filename": "ffmpeg-mac-arm64.zip",
+      "directory": "ffmpeg-1011",
+      "binary": "ffmpeg-mac",
+      "url": "https://cdn.playwright.dev/builds/ffmpeg/1011/ffmpeg-mac-arm64.zip",
+      "sha256": "7d77eb0d44b59acc4065faa2476c0df1a242cc904c346f820626818c953c5277",
+      "bytes": 1097141
+    }
+  ],
+  "native_packages": [
+    {
+      "name": "bzip2",
+      "filename": "bzip2-1.0.8-h4e30115_10.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda",
+      "sha256": "8ec22f0ba25cbfc2e64d70cf29459eccd7ffdf6436f6a6ff15bbfef799f7d4f6",
+      "bytes": 124965,
+      "libraries": [
+        "libbz2.1.0.8.dylib",
+        "libbz2.dylib"
+      ]
+    },
+    {
+      "name": "cairo",
+      "filename": "cairo-1.18.6-h659d059_3.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/cairo-1.18.6-h659d059_3.conda",
+      "sha256": "bd5d272ea4134e0901a6a372ceb6abfe732961fd38ffc24eddab8a93121e81a5",
+      "bytes": 840619,
+      "libraries": [
+        "libcairo-gobject.2.dylib",
+        "libcairo-gobject.dylib",
+        "libcairo-script-interpreter.2.dylib",
+        "libcairo-script-interpreter.dylib",
+        "libcairo.2.dylib",
+        "libcairo.dylib"
+      ]
+    },
+    {
+      "name": "fontconfig",
+      "filename": "fontconfig-2.19.0-h49a5491_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/fontconfig-2.19.0-h49a5491_0.conda",
+      "sha256": "2a9412758710e7618fe124d750a3d5d4a8ffb7214e3a5b037d372153e7f7c49e",
+      "bytes": 282421,
+      "libraries": [
+        "libfontconfig.1.dylib",
+        "libfontconfig.dylib"
+      ]
+    },
+    {
+      "name": "freetype",
+      "filename": "freetype-2.15.0-h4bfaf29_2.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/freetype-2.15.0-h4bfaf29_2.conda",
+      "sha256": "46d6353ebc1e309362021af727029979df1e70eaad61d644fa9a52dd57a7d256",
+      "bytes": 186031,
+      "libraries": [
+        "libfreetype.dylib"
+      ]
+    },
+    {
+      "name": "fribidi",
+      "filename": "fribidi-1.0.18-hb001647_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/fribidi-1.0.18-hb001647_0.conda",
+      "sha256": "0eb7cf0378cfd45c4729e2eedd896bc1fab01872d1ed204d6ea8bbf853a0138d",
+      "bytes": 64404,
+      "libraries": [
+        "libfribidi.0.dylib",
+        "libfribidi.dylib"
+      ]
+    },
+    {
+      "name": "graphite2",
+      "filename": "graphite2-1.3.15-h784d473_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/graphite2-1.3.15-h784d473_1.conda",
+      "sha256": "471f34a187fdb4f2df33e26f2e471b16c239a5b277903f643d9c3a8c9a9f44ec",
+      "bytes": 86493,
+      "libraries": [
+        "libgraphite2.3.3.1.dylib",
+        "libgraphite2.3.dylib",
+        "libgraphite2.dylib"
+      ]
+    },
+    {
+      "name": "icu",
+      "filename": "icu-79.1-py311h7f96da7_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/icu-79.1-py311h7f96da7_0.conda",
+      "sha256": "45c4961b3bdf4e95b9f37f69fe9531449789a3737dc4006b8e582747c6c2dc09",
+      "bytes": 14115951,
+      "libraries": [
+        "libicudata.79.1.dylib",
+        "libicudata.79.dylib",
+        "libicudata.dylib",
+        "libicui18n.79.1.dylib",
+        "libicui18n.79.dylib",
+        "libicui18n.dylib",
+        "libicuio.79.1.dylib",
+        "libicuio.79.dylib",
+        "libicuio.dylib",
+        "libicutest.79.1.dylib",
+        "libicutest.79.dylib",
+        "libicutest.dylib",
+        "libicutu.79.1.dylib",
+        "libicutu.79.dylib",
+        "libicutu.dylib",
+        "libicuuc.79.1.dylib",
+        "libicuuc.79.dylib",
+        "libicuuc.dylib"
+      ]
+    },
+    {
+      "name": "libbrotlicommon",
+      "filename": "libbrotlicommon-1.2.1-h1dcdb26_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libbrotlicommon-1.2.1-h1dcdb26_1.conda",
+      "sha256": "21eb0f62d75c11e4d85b2502eae8978f6f5f918121ac114bb62fb23ed627fcfe",
+      "bytes": 79726,
+      "libraries": [
+        "libbrotlicommon.1.2.1.dylib",
+        "libbrotlicommon.1.dylib",
+        "libbrotlicommon.dylib"
+      ]
+    },
+    {
+      "name": "libbrotlidec",
+      "filename": "libbrotlidec-1.2.1-h5295a6a_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libbrotlidec-1.2.1-h5295a6a_1.conda",
+      "sha256": "52c76b52f9dabe3ef66f146f2abf5c9a42fc119b74885eae7fde269d5194baa6",
+      "bytes": 29996,
+      "libraries": [
+        "libbrotlidec.1.2.1.dylib",
+        "libbrotlidec.1.dylib",
+        "libbrotlidec.dylib"
+      ]
+    },
+    {
+      "name": "libcxx",
+      "filename": "libcxx-23.1.7-hc645fd0_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda",
+      "sha256": "16f8f5fff8f2c67b46309dff79388bcb0967790dca51204cf4e862bad80e0964",
+      "bytes": 567415,
+      "libraries": [
+        "libc++.1.0.dylib",
+        "libc++.1.dylib",
+        "libc++.dylib"
+      ]
+    },
+    {
+      "name": "libexpat",
+      "filename": "libexpat-2.11.0-h367fcd6_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libexpat-2.11.0-h367fcd6_0.conda",
+      "sha256": "d65a925b2a1c9356d37ee9417ff6e03bf31b91dfb0c3dc519ca5948488b17305",
+      "bytes": 73087,
+      "libraries": [
+        "libexpat.1.14.0.dylib",
+        "libexpat.1.dylib"
+      ]
+    },
+    {
+      "name": "libffi",
+      "filename": "libffi-3.7.0-h47dc5ef_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libffi-3.7.0-h47dc5ef_1.conda",
+      "sha256": "2783389a7b9dda04c62cc54c6bbeb03dd3cef24b3fc642715d02a3fa19464a9a",
+      "bytes": 43637,
+      "libraries": [
+        "libffi.8.dylib",
+        "libffi.dylib"
+      ]
+    },
+    {
+      "name": "libfreetype6",
+      "filename": "libfreetype6-2.15.0-h7b907f4_2.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libfreetype6-2.15.0-h7b907f4_2.conda",
+      "sha256": "3df4738ba7f25aedfe030263257ed16742209d5eec24c9c5db35f6809d0db458",
+      "bytes": 417649,
+      "libraries": [
+        "libfreetype.6.dylib"
+      ]
+    },
+    {
+      "name": "libglib",
+      "filename": "libglib-2.90.3-h082bad5_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libglib-2.90.3-h082bad5_0.conda",
+      "sha256": "cd212a4caa2e4abe511dd524dabde69ed73b0871f5934a631c5ae18c1cf9fb37",
+      "bytes": 4509624,
+      "libraries": [
+        "libgio-2.0.0.dylib",
+        "libgirepository-2.0.0.dylib",
+        "libglib-2.0.0.dylib",
+        "libgmodule-2.0.0.dylib",
+        "libgobject-2.0.0.dylib",
+        "libgthread-2.0.0.dylib"
+      ]
+    },
+    {
+      "name": "libharfbuzz",
+      "filename": "libharfbuzz-15.2.0-h8b06bb6_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libharfbuzz-15.2.0-h8b06bb6_1.conda",
+      "sha256": "627ab132fdaaf885d89e92b50bc71249ad2c352980e5438a9d4d2760c6d05e5b",
+      "bytes": 1194257,
+      "libraries": [
+        "libharfbuzz-cairo.0.dylib",
+        "libharfbuzz-cairo.dylib",
+        "libharfbuzz-gobject.0.dylib",
+        "libharfbuzz-gobject.dylib",
+        "libharfbuzz-gpu.0.dylib",
+        "libharfbuzz-gpu.dylib",
+        "libharfbuzz-icu.0.dylib",
+        "libharfbuzz-icu.dylib",
+        "libharfbuzz-raster.0.dylib",
+        "libharfbuzz-raster.dylib",
+        "libharfbuzz-subset.0.dylib",
+        "libharfbuzz-subset.dylib",
+        "libharfbuzz-vector.0.dylib",
+        "libharfbuzz-vector.dylib",
+        "libharfbuzz.0.dylib",
+        "libharfbuzz.dylib"
+      ]
+    },
+    {
+      "name": "libiconv",
+      "filename": "libiconv-1.18-he4c29f2_3.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libiconv-1.18-he4c29f2_3.conda",
+      "sha256": "689a14968267f2f97c07112fca5636e7d756036b9aee969911267c20bd3eea1f",
+      "bytes": 750816,
+      "libraries": [
+        "libcharset.1.dylib",
+        "libcharset.dylib",
+        "libiconv.2.dylib",
+        "libiconv.dylib"
+      ]
+    },
+    {
+      "name": "libintl",
+      "filename": "libintl-1.0-hae62183_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libintl-1.0-hae62183_1.conda",
+      "sha256": "50cd23514846dd057c5d3d4f38e29a7948909e51b3b53b99fe4b8a541971edb0",
+      "bytes": 75869,
+      "libraries": [
+        "libintl.8.dylib"
+      ]
+    },
+    {
+      "name": "libpango",
+      "filename": "libpango-1.58.3-h81d24f2_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libpango-1.58.3-h81d24f2_1.conda",
+      "sha256": "af6c429c7aaba35ce402be5b01dcfe21059908e7d40985c1d751c300c7430f64",
+      "bytes": 311401,
+      "libraries": [
+        "libpango-1.0.0.dylib",
+        "libpango-1.0.dylib",
+        "libpangocairo-1.0.0.dylib",
+        "libpangocairo-1.0.dylib",
+        "libpangoft2-1.0.0.dylib",
+        "libpangoft2-1.0.dylib"
+      ]
+    },
+    {
+      "name": "libpng",
+      "filename": "libpng-1.6.59-hf5e6511_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libpng-1.6.59-hf5e6511_0.conda",
+      "sha256": "4de4dc4cb7432c328c1eaf4f7cc9c6b48c073eab1e9c6723d4533e6d57e7d595",
+      "bytes": 290299,
+      "libraries": [
+        "libpng.dylib",
+        "libpng16.16.dylib",
+        "libpng16.dylib"
+      ]
+    },
+    {
+      "name": "libzlib",
+      "filename": "libzlib-1.3.2-hd9a3630_4.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libzlib-1.3.2-hd9a3630_4.conda",
+      "sha256": "0e4f1c06ab6a229b88e87ae0bb0359303cd6ee0d61e26bdeb93fd63e4c321d6e",
+      "bytes": 48796,
+      "libraries": [
+        "libz.1.3.2.dylib",
+        "libz.1.dylib"
+      ]
+    },
+    {
+      "name": "pcre2",
+      "filename": "pcre2-10.49-he63d830_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/pcre2-10.49-he63d830_0.conda",
+      "sha256": "f43b18fac9436fbd6c34e7d37cbf9db5c689beb90488d54326032ceb59e8905a",
+      "bytes": 866430,
+      "libraries": [
+        "libpcre2-16.0.16.1.dylib",
+        "libpcre2-16.0.dylib",
+        "libpcre2-16.dylib",
+        "libpcre2-32.0.16.1.dylib",
+        "libpcre2-32.0.dylib",
+        "libpcre2-32.dylib",
+        "libpcre2-8.0.16.1.dylib",
+        "libpcre2-8.0.dylib",
+        "libpcre2-8.dylib",
+        "libpcre2-posix.3.0.9.dylib",
+        "libpcre2-posix.3.dylib",
+        "libpcre2-posix.dylib"
+      ]
+    },
+    {
+      "name": "pixman",
+      "filename": "pixman-0.46.4-h784d473_3.conda",
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/pixman-0.46.4-h784d473_3.conda",
+      "sha256": "4779cd57231ce2e96fac643fcbdd4a6f51a57986264545445574e9c4acf526d3",
+      "bytes": 198717,
+      "libraries": [
+        "libpixman-1.0.dylib",
+        "libpixman-1.dylib"
+      ]
+    }
+  ],
+  "fonts": [
+    {
+      "filename": "LICENSE",
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/LICENSE",
+      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+    },
+    {
+      "filename": "NotoSansCJKsc-Bold.otf",
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
+      "sha256": "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a"
+    },
+    {
+      "filename": "NotoSansCJKsc-Regular.otf",
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+      "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+    }
+  ]
+}

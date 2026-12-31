@@ -27,6 +27,7 @@ import {
   type ProgressDataSource,
   type ProgressStage,
 } from '@panwatch/api'
+import { openPanWatchPage } from '@panwatch/api/desktop'
 import {
   isTerminalProgressStatus,
   shouldContinueProgressWatch,
@@ -613,7 +614,7 @@ function DoneView({
           size="sm"
           className="h-7 text-[11px] ml-auto"
           disabled={!analysisDate}
-          onClick={() => { if (analysisDate) window.open(analysisDetailPath(stockSymbol, analysisDate, stockMarket), '_blank') }}
+          onClick={() => { if (analysisDate) openPanWatchPage(analysisDetailPath(stockSymbol, analysisDate, stockMarket)) }}
         >
           {tr('done.details')}
         </Button>
