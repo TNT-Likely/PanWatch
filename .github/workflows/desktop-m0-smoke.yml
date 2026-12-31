@@ -1,0 +1,169 @@
+name: Desktop M0 Windows x64 native smoke
+
+# Candidate validation only. The target is Windows Server, not Windows 11.
+on:
+  push:
+    branches: [feature/local-desktop-runtime]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-m0-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build the common frontend once
+        working-directory: frontend
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          cd dist
+          find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/m0-frontend-sha256.txt"
+          cp "$RUNNER_TEMP/m0-frontend-sha256.txt" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m0-frontend-${{ github.sha }}
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    needs: frontend
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: m0-frontend-${{ github.sha }}
+          path: frontend/dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+      - name: Record runner and frontend identity
+        run: |
+          New-Item -ItemType Directory -Force m0-evidence | Out-Null
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'The Windows test host is not x64' }
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          $files = Get-Content frontend/dist/m0-frontend-sha256.txt
+          if (-not $files) { throw 'The shared frontend manifest is empty' }
+          foreach ($line in $files) {
+            if ($line -notmatch '^([a-f0-9]{64})  [.](/.+)$') { throw "Invalid manifest row: $line" }
+            $expected = $Matches[1]
+            $relative = $Matches[2].TrimStart('/')
+            $actual = (Get-FileHash (Join-Path frontend/dist $relative) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "Frontend digest mismatch: $relative" }
+          }
+          $os = Get-CimInstance Win32_OperatingSystem
+          [ordered]@{
+            source_sha = $env:GITHUB_SHA
+            os = $os.Caption
+            os_version = $os.Version
+            os_product_type = $os.ProductType
+            architecture = $env:PROCESSOR_ARCHITECTURE
+            frontend_manifest_sha256 = (Get-FileHash frontend/dist/m0-frontend-sha256.txt -Algorithm SHA256).Hash.ToLowerInvariant()
+            evidence_scope = 'source-backed native probe on a hosted Windows Server 2025 runner'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 m0-evidence/identity.json
+      - name: Install the recorded Python resolution
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install -r desktop/m0/windows/requirements-resolved.txt
+          python -m pip check
+          python -m pip freeze --all | Set-Content -Encoding utf8 m0-evidence/python-packages.txt
+      - name: Stage pinned Chromium, Pango, and CJK fonts
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $native = Join-Path $env:RUNNER_TEMP 'panwatch-m0-pdf'
+          $browser = Join-Path $env:RUNNER_TEMP 'panwatch-m0-playwright'
+          python desktop/m0/windows/stage_weasyprint.py --lock desktop/m0/windows/native-lock.json --output $native
+          Copy-Item "$native/resource-evidence.json" m0-evidence/pdf-resources.json
+          $env:PLAYWRIGHT_BROWSERS_PATH = $browser
+          python -m playwright install chromium --only-shell
+          "PLAYWRIGHT_BROWSERS_PATH=$browser" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          "WEASYPRINT_DLL_DIRECTORIES=$native/native" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          "FONTCONFIG_FILE=$native/fonts.conf" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          "PANWATCH_M0_WINDOWS_PDF=$native" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+      - name: Run M0 native checks against this checkout
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PYTHONPATH = $env:GITHUB_WORKSPACE
+          python desktop/m0/m0_native.py --evidence-dir m0-evidence
+          python desktop/m0/m0_http.py --source-repo . --frontend-dir frontend/dist --work-dir m0-evidence/http
+      - name: Freeze and run the Windows x64 backend
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $assets = Join-Path $env:RUNNER_TEMP 'panwatch-m0-assets'
+          New-Item -ItemType Directory $assets | Out-Null
+          Copy-Item -Recurse frontend/dist "$assets/static"
+          Remove-Item "$assets/static/m0-frontend-sha256.txt"
+          Copy-Item -Recurse $env:PLAYWRIGHT_BROWSERS_PATH "$assets/browsers"
+          Copy-Item -Recurse "$env:PANWATCH_M0_WINDOWS_PDF/fonts" "$assets/fonts"
+          Copy-Item -Recurse "$env:PANWATCH_M0_WINDOWS_PDF/native" "$assets/native"
+          $env:PANWATCH_M0_ASSETS = $assets
+          $frozen = Join-Path $env:RUNNER_TEMP 'panwatch-m0-frozen'
+          python -m pip install pyinstaller==6.17.0
+          python -m PyInstaller --clean --noconfirm --workpath "$env:RUNNER_TEMP/pyinstaller" --distpath $frozen desktop/m0/backend.spec
+          $backend = "$frozen/panwatch-m0"
+          & "$backend/panwatch-m0.exe" --self-test m0-evidence/frozen-native --data-dir "$env:RUNNER_TEMP/probe-data"
+          python desktop/m0/m0_http.py --work-dir m0-evidence/frozen-http --require-frontend `
+            --native-report m0-evidence/frozen-native/native-probe.json `
+            --command "$backend/panwatch-m0.exe" --data-dir '{data_dir}' --port '{port}' --offline-fixture
+          python desktop/m0/stage_launcher.py --backend $backend --output "$env:RUNNER_TEMP/panwatch-launcher"
+      - name: Build the internal NSIS candidate
+        working-directory: ${{ runner.temp }}/panwatch-launcher
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/panwatch-cargo-target"
+          npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m0-windows-x64-installer-${{ github.sha }}
+          path: ${{ runner.temp }}/panwatch-cargo-target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m0-windows-server-x64-evidence-${{ github.sha }}
+          path: |
+            m0-evidence/identity.json
+            m0-evidence/python-packages.txt
+            m0-evidence/pdf-resources.json
+            m0-evidence/native-probe.json
+            m0-evidence/http/http-probe.json
+            m0-evidence/frozen-native/*.json
+            m0-evidence/frozen-native/*.pdf
+            m0-evidence/frozen-native/*.png
+            m0-evidence/frozen-http/http-probe.json
+          if-no-files-found: warn
+          retention-days: 3

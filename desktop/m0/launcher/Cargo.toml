@@ -1,0 +1,11 @@
+[package]
+name = "panwatch-m0"
+version = "0.27.0"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2"

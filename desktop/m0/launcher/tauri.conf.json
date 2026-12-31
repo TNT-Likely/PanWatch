@@ -1,0 +1,29 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PanWatch M0",
+  "version": "0.27.0",
+  "identifier": "com.tntlikely.panwatch.desktop-m0",
+  "build": {
+    "frontendDist": "bootstrap"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "nsis"],
+    "icon": ["icons/icon.icns", "icons/icon.ico"],
+    "resources": {
+      "stage/panwatch-m0/": "backend/",
+      "stage/identity.json": "identity.json"
+    },
+    "macOS": { "minimumSystemVersion": "14.0" },
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller" },
+      "nsis": { "installMode": "currentUser" }
+    }
+  }
+}
