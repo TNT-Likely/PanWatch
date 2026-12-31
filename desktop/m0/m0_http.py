@@ -52,9 +52,10 @@ def offline_socket_guard(event: str, arguments: tuple) -> None:
         raise OSError("External networking is disabled for this HTTP fixture")
 
 
-def serve_source(repo: Path, frontend: Path | None) -> int:
+def serve_source(repo: Path, frontend: Path | None, offline: bool) -> int:
     sys.path.insert(0, str(repo))
-    sys.addaudithook(offline_socket_guard)
+    if offline:
+        sys.addaudithook(offline_socket_guard)
     import uvicorn
     from server import app, register_spa_routes
 
@@ -219,10 +220,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--native-report", type=Path, help="Bind the HTTP executable to a frozen dependency probe")
     parser.add_argument("--version", default="0.27.0-m0")
     parser.add_argument("--serve-source", action="store_true")
+    parser.add_argument("--offline", action="store_true", help="Disable public market requests in the source fixture")
     parser.add_argument("--command", nargs=argparse.REMAINDER)
     options = parser.parse_args(argv)
     if options.serve_source:
-        return serve_source(options.source_repo, options.frontend_dir)
+        return serve_source(options.source_repo, options.frontend_dir, options.offline)
     if options.work_dir is None or bool(options.source_repo) == bool(options.command):
         parser.error("provide a new --work-dir and either --source-repo or --command")
     if options.native_report is not None and not options.command:
@@ -235,6 +237,8 @@ def main(argv: list[str] | None = None) -> int:
         command = [arg.replace("{port}", str(port)).replace("{data_dir}", environment["DATA_DIR"]) for arg in options.command]
     else:
         command = [sys.executable, str(Path(__file__).resolve()), "--serve-source", "--source-repo", str(options.source_repo.resolve())]
+        if options.offline:
+            command.append("--offline")
         if options.frontend_dir:
             command.extend(("--frontend-dir", str(options.frontend_dir.resolve())))
     try:

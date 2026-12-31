@@ -118,8 +118,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:PYTHONPATH = $env:GITHUB_WORKSPACE
           python desktop/m0/m0_native.py --evidence-dir m0-evidence
-          python desktop/m0/m0_http.py --source-repo . --frontend-dir frontend/dist --work-dir m0-evidence/http
-      - name: Freeze and run the Windows x64 backend
+      - name: Freeze the Windows x64 backend
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $assets = Join-Path $env:RUNNER_TEMP 'panwatch-m0-assets'
@@ -129,15 +128,10 @@ jobs:
           Copy-Item -Recurse $env:PLAYWRIGHT_BROWSERS_PATH "$assets/browsers"
           Copy-Item -Recurse "$env:PANWATCH_M0_WINDOWS_PDF/fonts" "$assets/fonts"
           Copy-Item -Recurse "$env:PANWATCH_M0_WINDOWS_PDF/native" "$assets/native"
-          $env:PANWATCH_M0_ASSETS = $assets
           $frozen = Join-Path $env:RUNNER_TEMP 'panwatch-m0-frozen'
           python -m pip install pyinstaller==6.17.0
-          python -m PyInstaller --clean --noconfirm --workpath "$env:RUNNER_TEMP/pyinstaller" --distpath $frozen desktop/m0/backend.spec
+          python desktop/m0/build_backend.py --assets $assets --work "$env:RUNNER_TEMP/pyinstaller" --output $frozen
           $backend = "$frozen/panwatch-m0"
-          & "$backend/panwatch-m0.exe" --self-test m0-evidence/frozen-native --data-dir "$env:RUNNER_TEMP/probe-data"
-          python desktop/m0/m0_http.py --work-dir m0-evidence/frozen-http --require-frontend `
-            --native-report m0-evidence/frozen-native/native-probe.json `
-            --command "$backend/panwatch-m0.exe" --data-dir '{data_dir}' --port '{port}' --offline-fixture
           python desktop/m0/stage_launcher.py --backend $backend --output "$env:RUNNER_TEMP/panwatch-launcher"
       - name: Build the internal NSIS candidate
         working-directory: ${{ runner.temp }}/panwatch-launcher
@@ -151,6 +145,24 @@ jobs:
           path: ${{ runner.temp }}/panwatch-cargo-target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 3
+      - name: Install and exercise the candidate on Windows Server
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = Get-ChildItem "$env:RUNNER_TEMP/panwatch-cargo-target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          $installDir = Join-Path $env:RUNNER_TEMP 'panwatch-m0-installed'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -PassThru -Wait
+          if ($process.ExitCode) { throw "NSIS install failed with code $($process.ExitCode)" }
+          $backend = Join-Path $installDir 'backend/panwatch-m0.exe'
+          if (!(Test-Path -LiteralPath $backend)) { throw "Installed backend missing: $backend" }
+          & $backend --self-test m0-evidence/frozen-native --data-dir "$env:RUNNER_TEMP/probe-data"
+          python desktop/m0/m0_http.py --work-dir m0-evidence/frozen-http --require-frontend `
+            --native-report m0-evidence/frozen-native/native-probe.json `
+            --command $backend --data-dir '{data_dir}' --port '{port}' --controlled-shutdown
+      - name: Run the source HTTP comparison
+        if: ${{ !cancelled() }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python desktop/m0/m0_http.py --source-repo . --frontend-dir frontend/dist --work-dir m0-evidence/http
       - uses: actions/upload-artifact@v4
         if: always()
         with:

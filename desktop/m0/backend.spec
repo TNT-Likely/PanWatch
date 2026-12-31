@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_sub
 
 project = Path(SPECPATH).resolve().parents[1]
 assets = Path(os.environ["PANWATCH_M0_ASSETS"]).resolve()
-data = [(str(assets / directory), directory) for directory in ("static", "browsers", "fonts", "native")]
+data = [(str(assets / "static"), "static")]
 for directory in ("calendars", "definitions"):
     destination = f"src/platform/markets/{directory}"
     data.append((str(project / destination), destination))

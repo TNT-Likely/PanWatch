@@ -139,7 +139,7 @@ async def capture_chart(fixture_url: str, evidence: Path) -> Path:
 
     original_dir = screenshot_collector.SCREENSHOT_DIR
     screenshot_collector.SCREENSHOT_DIR = evidence
-    collector = LocalChartCollector({"viewport": {"width": 640, "height": 480}, "extra_wait_ms": 20})
+    collector = LocalChartCollector({"viewport": {"width": 640, "height": 480}})
     try:
         result = await collector.capture("600000", "合成持仓", market="CN", provider="eastmoney")
         require(result is not None and result.exists, "Production collector did not save a K-line screenshot")

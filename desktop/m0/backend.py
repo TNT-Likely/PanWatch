@@ -34,6 +34,7 @@ def main() -> int:
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--self-test", type=Path)
+    parser.add_argument("--controlled-shutdown", action="store_true")
     parser.add_argument("--offline-fixture", action="store_true")
     options = parser.parse_args()
     data_dir = options.data_dir.resolve()
@@ -67,7 +68,7 @@ def main() -> int:
             if sys.stdin.readline().strip() == "stop":
                 server.should_exit = True
 
-        if options.offline_fixture:
+        if options.controlled_shutdown or options.offline_fixture:
             threading.Thread(target=stop_fixture, daemon=True).start()
         with socket.socket() as listener:
             if sys.platform != "win32":
