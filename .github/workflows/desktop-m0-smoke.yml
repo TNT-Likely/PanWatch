@@ -161,9 +161,11 @@ jobs:
             m0-evidence/pdf-resources.json
             m0-evidence/native-probe.json
             m0-evidence/http/http-probe.json
+            m0-evidence/http/server-*.log
             m0-evidence/frozen-native/*.json
             m0-evidence/frozen-native/*.pdf
             m0-evidence/frozen-native/*.png
             m0-evidence/frozen-http/http-probe.json
+            m0-evidence/frozen-http/server-*.log
           if-no-files-found: warn
           retention-days: 3

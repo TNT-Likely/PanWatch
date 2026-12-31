@@ -79,8 +79,12 @@ def request_http(base: str, path: str, body: dict | None = None, token: str | No
     if token:
         headers["Authorization"] = f"Bearer {token}"
     payload = json.dumps(body).encode("utf-8") if body is not None else None
-    with API.open(Request(f"{base}{path}", data=payload, headers=headers), timeout=3) as response:
-        return response.read()
+    timeout = 2 if path == "/api/health" else 20
+    try:
+        with API.open(Request(f"{base}{path}", data=payload, headers=headers), timeout=timeout) as response:
+            return response.read()
+    except TimeoutError as error:
+        raise TimeoutError(f"{path} did not respond within {timeout}s") from error
 
 
 def request_json(base: str, path: str, body: dict | None = None, token: str | None = None):
