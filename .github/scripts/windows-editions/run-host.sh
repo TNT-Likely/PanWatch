@@ -53,6 +53,11 @@ cleanup() {
     stop_process "$vm"
     stop_process "$cloud"
     stop_process "$tpm"
+    if [[ -f "$QA/private/watchdog.serial" ]]; then
+        mkdir -p "$QA/receipts"
+        "$qa_python" "$scripts/watchdog-report.py" --serial "$QA/private/watchdog.serial" \
+            --manifest "$QA/media/candidate.json" --output "$QA/receipts/watchdog.json" || true
+    fi
 }
 trap cleanup EXIT
 
@@ -79,6 +84,10 @@ test -S "$QA/tpm.sock"
 curl -fsS --noproxy '*' --max-time 3 --cacert "$QA/upstream/qa-ca.pem" \
     "https://127.0.0.1:$cloud_port/api/health" >/dev/null
 
+watchdog_args=()
+if [[ -f "$QA/media/guest-watchdog.ps1" ]]; then
+    watchdog_args=(-serial "file:$QA/private/watchdog.serial")
+fi
 qemu-system-x86_64 -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
@@ -94,6 +103,7 @@ qemu-system-x86_64 -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
     -nic "user,model=e1000e,restrict=$restrict,guestfwd=tcp:10.0.2.100:8443-cmd:/usr/bin/nc 127.0.0.1 $cloud_port" \
     -display none -vga std -usb -device usb-tablet \
     -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/private/client.serial" \
+    "${watchdog_args[@]}" \
     >"$QA/private/qemu.log" 2>&1 &
 vm=$!
 

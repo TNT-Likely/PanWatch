@@ -89,7 +89,7 @@ def prepare_guest(harness, media, upstream, manifest):
     baseline = (m1 / "run-candidate-guest.ps1").read_text(encoding="utf-8-sig")
     helpers = (
         baseline[baseline.index("function Require("):baseline.index("function Write-Frame(")]
-        + baseline[baseline.index("function Stage("):baseline.index("function Wait-Control(")]
+        + baseline[baseline.index("function Wait-For("):baseline.index("function Wait-Control(")]
         + baseline[baseline.index("function Activate("):baseline.index("function Get-Workspace(")]
         + baseline[baseline.index("function Get-ResponseCode("):baseline.index("function Open-Portfolio(")]
         + baseline[baseline.index("function Assert-Watchlist("):baseline.index("function Choose-Remote(")]
@@ -108,6 +108,8 @@ def prepare_guest(harness, media, upstream, manifest):
         (upstream / "qa-ca.pem", "qa-ca.pem"),
     ):
         shutil.copyfile(origin, media / destination)
+    if (ROOT / "guest-watchdog.ps1").is_file():
+        shutil.copyfile(ROOT / "guest-watchdog.ps1", media / "guest-watchdog.ps1")
     write_json(media / "candidate.json", manifest)
 
 

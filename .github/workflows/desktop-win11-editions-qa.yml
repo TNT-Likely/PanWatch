@@ -1,8 +1,8 @@
-name: PanWatch Full to Lite migration diagnostic on native Windows 11
+name: PanWatch Lite watchdog diagnostic on native Windows 11
 
 on:
   push:
-    branches: [test/desktop-lite-full-win11-migration-diagnostic]
+    branches: [test/desktop-lite-full-win11-lite-watchdog]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [migration]
+        scenario: [lite-existing]
     name: Native Windows 11 (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}
@@ -118,9 +118,11 @@ jobs:
                 $ErrorActionPreference = "Stop"
                 $tokens = $null
                 $errors = $null
-                [void][System.Management.Automation.Language.Parser]::ParseFile(
-                    (Join-Path $env:QA "media/run-candidate-guest.ps1"), [ref]$tokens, [ref]$errors)
-                if ($errors.Count) { throw ("Guest PowerShell parse failed at line " + $errors[0].Extent.StartLineNumber) }
+                foreach ($name in @("run-candidate-guest.ps1", "guest-watchdog.ps1")) {
+                    [void][System.Management.Automation.Language.Parser]::ParseFile(
+                        (Join-Path $env:QA "media/$name"), [ref]$tokens, [ref]$errors)
+                    if ($errors.Count) { throw ("PowerShell parse failed in $name at line " + $errors[0].Extent.StartLineNumber) }
+                }
             '
           fi
       - name: Verify exact packages in the clean Windows 11 client

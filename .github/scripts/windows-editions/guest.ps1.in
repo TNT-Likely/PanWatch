@@ -29,6 +29,13 @@ function Write-Frame([string]$Frame, [string]$Prefix = 'PANWATCH_EDITION1') {
     if ($null -ne $serial) { $serial.WriteLine("$Prefix $Frame") }
 }
 
+function Stage([string]$Name) {
+    $report.stage = $Name
+    try { [IO.File]::WriteAllText((Join-Path $root 'progress'), $Name) } catch { }
+    Write-Frame "STAGE $run $Name"
+    Write-Host "PanWatch Windows candidate: $Name"
+}
+
 function Get-VisibleOwnedWindows([Diagnostics.Process]$App) {
     $App.Refresh()
     if ($App.HasExited) { throw 'Installed PanWatch exited during UI verification' }
@@ -76,10 +83,14 @@ function Get-PortfolioState([Diagnostics.Process]$App) {
 }
 
 function Open-Portfolio([Diagnostics.Process]$App, [string]$User, [string]$Password) {
+    Stage 'portfolio-observe-owned-window'
     $first = Wait-For 'portfolio or normal reauthentication in a visible owned window' { Get-PortfolioState $App }
+    Stage 'portfolio-observed-owned-window'
     if ($first -eq 'login') {
+        Stage 'portfolio-login-before-input'
         Set-Field (Wait-Control $App '^(Username|login-username)$' 'Edit') $User
         Set-Field (Wait-Control $App '^(Password|login-password)$' 'Edit') $Password
+        Stage 'portfolio-login-before-submit'
         Activate (Wait-Control $App '^Sign in$' 'Button')
     }
     if ($first -ne 'portfolio') { Activate (Wait-Control $App '^Portfolio$' 'Hyperlink') }
@@ -112,6 +123,7 @@ function Get-Workspace([string]$Profile, [string]$Mode) {
 }
 
 function Choose-Remote([Diagnostics.Process]$App) {
+    Stage 'remote-chooser-observe'
     $selection = Wait-For 'the Full mode picker or the Lite remote workspace form' {
         foreach ($window in @(Get-VisibleOwnedWindows $App)) {
             $radio = Find-Control $window '^Remote workspace' 'RadioButton'
@@ -122,8 +134,13 @@ function Choose-Remote([Diagnostics.Process]$App) {
         }
     }
     if ($selection.radio) { Activate $selection.radio }
+    Stage 'remote-address-before-focus'
     Set-Field (Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit') $inputManifest.remote_origin
-    Activate (Wait-Control $App '^(Open workspace|continue)$' 'Button')
+    Stage 'remote-address-filled'
+    $submit = Wait-Control $App '^(Open workspace|continue)$' 'Button'
+    Stage 'remote-open-before-activation'
+    Activate $submit
+    Stage 'remote-open-activated'
 }
 
 function Assert-NoWorker([Diagnostics.Process]$App) {
@@ -323,12 +340,17 @@ function Choose-AndSeedRemote([Diagnostics.Process]$App, [string]$Profile) {
     }
     Stage 'remote-auth-and-account'
     [void](Assert-Loopback $remote)
+    Stage 'remote-setup-login'
     Setup-Login $App $remoteUser $remotePassword
+    Stage 'remote-watchlist'
     Assert-Watchlist $App
+    Stage 'remote-account-create'
     Add-Account $App $remoteAccount
     Assert-NoWorker $App
     $report.remote_account = $remoteAccount
+    Stage 'remote-account-capture'
     Capture-Window $App 'remote-account-window.png'
+    Stage 'remote-quit-before-reopen'
     Quit-App $App 0 $remote.port
     return $remote
 }
@@ -522,6 +544,11 @@ function Publish-DualReceipt {
 }
 
 try {
+    $watchdog = Join-Path $PSScriptRoot 'guest-watchdog.ps1'
+    if (Test-Path -LiteralPath $watchdog -PathType Leaf) {
+        $arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Run {1} -Progress "{2}" -ParentId {3}' -f $watchdog, $run, (Join-Path $root 'progress'), $PID)
+        [void](Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $arguments -WindowStyle Hidden)
+    }
     $serial = [IO.Ports.SerialPort]::new('COM1', 115200)
     $serial.WriteTimeout = 20000
     $serial.Open()
@@ -594,8 +621,11 @@ try {
         $report.checks.installed = 'PASS'
         Stage 'lite-native-remote-cloud'
         $app = Launch-App
+        Stage 'lite-chooser-before-get-full'
         [void](Wait-Control $app '^Get Full$' 'Button')
+        Stage 'lite-chooser-get-full-observed'
         $chooser = Wait-For 'Lite chooser' { Get-Window $app }
+        Stage 'lite-chooser-check-local-omission'
         Require ($null -eq (Find-Control $chooser '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')) 'Lite exposed an enabled local choice'
         $remote = Choose-AndSeedRemote $app $profile
         Assert-RemoteProfile $profile $remote
