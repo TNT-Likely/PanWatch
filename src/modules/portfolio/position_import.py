@@ -1,4 +1,4 @@
-"""Shared preview-first portfolio position import engine (CSV/paste & vision screenshot OCR)."""
+"""Portfolio imports and position writes shared with the MCP tools."""
 
 from __future__ import annotations
 
@@ -77,14 +77,32 @@ def _finite(value: Any, field: str) -> float:
     return num
 
 
-def _style(value: Any) -> str:
+def parse_trading_style(value: Any) -> str | None:
     if value is None or not str(value).strip():
-        return "swing"
+        return None
     raw = str(value).strip()
     found = _STYLE_ALIASES.get(raw.lower()) or _STYLE_ALIASES.get(raw)
     if not found:
         raise PositionImportError("trading_style 仅支持 short/swing/long（或 短线/波段/长线）")
     return found
+
+
+def write_position(
+    db: Session, *, account_id: int, stock_id: int, quantity: float, cost_price: float,
+    trading_style: str | None, invested_amount: float | None,
+) -> tuple[Position, bool]:
+    """Stage a holding without committing. Only new rows use the model's default style."""
+    pos = db.query(Position).filter_by(account_id=account_id, stock_id=stock_id).first()
+    created = pos is None
+    if pos is None:
+        pos = Position(account_id=account_id, stock_id=stock_id)
+        db.add(pos)
+    pos.quantity, pos.cost_price = quantity, cost_price
+    if trading_style is not None:
+        pos.trading_style = trading_style
+    if invested_amount is not None:
+        pos.invested_amount = invested_amount
+    return pos, created
 
 
 def parse_csv_positions(csv_text: str) -> list[dict]:
@@ -225,7 +243,7 @@ def preview_or_apply_positions(
             qty = validate_position_quantity(str(qty_raw).replace(",", "").strip())
             cost = _finite(_pick(raw, "cost_price", "cost", "avg_cost", "成本", "成本价", "持仓成本"), "cost_price")
             sname = str(_pick(raw, "stock_name", "name", "名称", "股票名称", "证券名称") or "").strip()
-            trading_style = _style(_pick(raw, "trading_style", "风格", "style"))
+            trading_style = parse_trading_style(_pick(raw, "trading_style", "风格", "style"))
             inv_raw = _pick(raw, "invested_amount", "投入金额")
             invested = _finite(inv_raw, "invested_amount") if inv_raw is not None else None
 
@@ -266,12 +284,16 @@ def preview_or_apply_positions(
             if stock is None and f"{market}:{symbol}" not in new_stocks:
                 new_stocks.append(f"{market}:{symbol}")
             ex = existing_pos.get((aid, stock.id)) if aid is not None and stock is not None else None
+            # The Web client resubmits preview rows. Keep an omitted style out of
+            # the write payload so it cannot undo an edit made after preview.
             parsed.append({
                 "row": idx, "action": "update" if ex else "create", "account_id": aid, "account_name": aname,
                 "symbol": symbol, "market": market, "stock_name": sname or (stock.name if stock else symbol),
-                "quantity": normalize_quantity(qty), "cost_price": cost, "trading_style": trading_style, "invested_amount": invested,
+                "quantity": normalize_quantity(qty), "cost_price": cost, "invested_amount": invested,
+                **({"trading_style": trading_style} if trading_style is not None else {}),
                 "previous_quantity": normalize_quantity(ex.quantity) if ex else None,
                 "previous_cost_price": float(ex.cost_price) if ex else None,
+                "previous_trading_style": ex.trading_style if ex else None,
             })
         except (PositionImportError, MarketScopeError, ValueError) as exc:
             errors.append({"row": idx, "error": str(exc), "error_code": getattr(exc, "code", "position_import_invalid")})
@@ -310,17 +332,13 @@ def preview_or_apply_positions(
                 db.add(stock)
                 db.flush()
                 stocks_by_key[(stock.market, stock.symbol)] = stock
-            pos = db.query(Position).filter(Position.account_id == acc.id, Position.stock_id == stock.id).first()
-            if pos is None:
-                db.add(Position(
-                    account_id=acc.id, stock_id=stock.id, quantity=float(item["quantity"]),
-                    cost_price=float(item["cost_price"]), trading_style=item["trading_style"], invested_amount=item["invested_amount"],
-                ))
+            _, created = write_position(
+                db, account_id=acc.id, stock_id=stock.id, quantity=float(item["quantity"]),
+                cost_price=item["cost_price"], trading_style=item.get("trading_style"), invested_amount=item["invested_amount"],
+            )
+            if created:
                 created_n += 1
             else:
-                pos.quantity, pos.cost_price, pos.trading_style = float(item["quantity"]), float(item["cost_price"]), item["trading_style"]
-                if item["invested_amount"] is not None:
-                    pos.invested_amount = item["invested_amount"]
                 updated_n += 1
         db.commit()
     except Exception as exc:

@@ -45,6 +45,8 @@ Endpoint: `POST <your-panwatch-origin>/mcp` with `Authorization: Bearer pwmcp_<t
 - `upsert_position` / `delete_position`: Create, update, or delete one live holding (positive quantities up to 8 decimal places).
 - `import_positions`: Batch preview (`dry_run: true`, default) and transactional apply (`dry_run: false`) for live holdings with English/Chinese column aliases; preserves unspecified holdings.
 
+For `upsert_position` and `import_positions`, omit `trading_style` unless the user or source supplies one. Existing holdings keep their style and new holdings default to `swing`. Apply the original rows after confirmation so preview defaults do not become explicit updates.
+
 ## Built-in MCP Prompts (`prompts/list`, `prompts/get`)
 
 - `portfolio_daily_review` (`market?`)

@@ -35,6 +35,8 @@ def test_write_scope_visibility_and_rejection(client_and_session):
 
     rw_tools = client.post("/mcp", json=_rpc("tools/list"), headers={"Authorization": f"Bearer {write_tok}"}).json()["result"]["tools"]
     assert {t["name"] for t in rw_tools} == (EXPECTED_READ_TOOLS | EXPECTED_WRITE_TOOLS)
+    upsert = next(t for t in rw_tools if t["name"] == "upsert_position")
+    assert "default" not in upsert["inputSchema"]["properties"]["trading_style"]
 
     denied = _call(client, read_tok, "create_account", {"name": "Blocked"}).json()
     assert denied["error"]["code"] == -32001
@@ -86,6 +88,74 @@ def test_alerts_accounts_positions_and_batch_import(client_and_session):
     with TestSession() as db:
         assert db.query(Position).count() == 3
         assert db.query(Account).count() == 2
+
+
+def test_upsert_position_defaults_style_only_on_create(client_and_session):
+    client, TestSession = client_and_session
+    tok = _create_pat(client, scopes=["mcp:read", "mcp:write"])
+    acc_id = _ok(_call(client, tok, "create_account", {"name": "Broker"}))["account"]["id"]
+    row = {"account_id": acc_id, "symbol": "NOW", "market": "US", "stock_name": "NOW", "quantity": 3, "cost_price": 800}
+
+    created = _ok(_call(client, tok, "upsert_position", row))
+    assert created["position"]["trading_style"] == "swing"
+    _ok(_call(client, tok, "upsert_position", {**row, "trading_style": "long", "invested_amount": 2400}))
+    updated = _ok(_call(client, tok, "upsert_position", {**row, "quantity": 5, "cost_price": 805}))
+    assert updated["action"] == "updated"
+    assert updated["position"]["trading_style"] == "long"
+    with TestSession() as db:
+        pos = db.query(Position).one()
+        assert (pos.quantity, pos.cost_price, pos.trading_style, pos.invested_amount) == (5, 805, "long", 2400)
+
+    reset = _ok(_call(client, tok, "upsert_position", {**row, "trading_style": "swing"}))
+    assert reset["position"]["trading_style"] == "swing"
+
+
+def test_import_positions_previews_and_applies_per_holding_styles(client_and_session):
+    client, TestSession = client_and_session
+    tok = _create_pat(client, scopes=["mcp:read", "mcp:write"])
+    acc_id = _ok(_call(client, tok, "create_account", {"name": "Broker"}))["account"]["id"]
+    row = {"symbol": "NOW", "market": "US", "stock_name": "NOW", "quantity": 3, "cost_price": 800}
+    _ok(_call(client, tok, "upsert_position", {**row, "account_id": acc_id, "trading_style": "long"}))
+    batch = {"default_account_id": acc_id, "positions": [{**row, "quantity": 5}, {**row, "account_name": "Other"}]}
+
+    preview = _ok(_call(client, tok, "import_positions", batch))
+    assert [(i["action"], i["trading_style"]) for i in preview["items"]] == [("update", "long"), ("create", "swing")]
+    with TestSession() as db:
+        assert db.query(Position).one().quantity == 3
+
+    _ok(_call(client, tok, "import_positions", {**batch, "dry_run": False}))
+    with TestSession() as db:
+        positions = {p.account.name: (p.quantity, p.trading_style) for p in db.query(Position)}
+        assert positions == {"Broker": (5, "long"), "Other": (3, "swing")}
+
+    override = {"positions": [{**row, "account_id": acc_id, "风格": "短线"}]}
+    item = _ok(_call(client, tok, "import_positions", override))["items"][0]
+    assert (item["previous_trading_style"], item["trading_style"]) == ("long", "short")
+    _ok(_call(client, tok, "import_positions", {**override, "dry_run": False}))
+    with TestSession() as db:
+        assert db.query(Position).filter_by(account_id=acc_id).one().trading_style == "short"
+
+
+def test_missing_import_style_preserves_an_unset_style_and_rejects_invalid_values(client_and_session):
+    client, TestSession = client_and_session
+    tok = _create_pat(client, scopes=["mcp:read", "mcp:write"])
+    acc_id = _ok(_call(client, tok, "create_account", {"name": "Broker"}))["account"]["id"]
+    row = {"account_id": acc_id, "symbol": "NOW", "market": "US", "stock_name": "NOW", "quantity": 3, "cost_price": 800}
+    _ok(_call(client, tok, "upsert_position", row))
+    with TestSession() as db:
+        db.query(Position).one().trading_style = None  # Cleared in the Web UI.
+        db.commit()
+
+    batch = {"positions": [{**row, "quantity": 5, "style": "  "}]}
+    assert _ok(_call(client, tok, "import_positions", batch))["items"][0]["trading_style"] is None
+    _ok(_call(client, tok, "import_positions", {**batch, "dry_run": False}))
+    bad = {**row, "symbol": "MSFT", "trading_style": "unknown"}
+    assert _call(client, tok, "upsert_position", bad).json()["result"]["isError"] is True
+    assert _call(client, tok, "import_positions", {"positions": [row, bad], "dry_run": False}).json()["result"]["isError"] is True
+    with TestSession() as db:
+        pos = db.query(Position).one()
+        assert (pos.quantity, pos.trading_style) == (5, None)
+        assert db.query(Stock).count() == 1
 
 
 def test_watchlist_write_tools_and_position_guard(client_and_session):
