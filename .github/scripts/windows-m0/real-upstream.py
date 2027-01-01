@@ -173,9 +173,11 @@ def serve(source, work):
         require(service.started, "real upstream did not start")
 
 
-def verify(work, guest_receipt, output, control=False):
+def verify(work, guest_receipt, output, control=False, remote_only=False):
     guest = json.loads(guest_receipt.read_text(encoding="utf-8-sig"))
-    expected_role = "macOS arm64 frozen-control only" if control else "windows11-x64-kvm"
+    expected_role = "windows11-x64-kvm-remote-only" if remote_only else "windows11-x64-kvm"
+    if control:
+        expected_role = "macOS arm64 frozen-control only"
     require(guest.get("verification_role") == expected_role, "guest and control evidence are distinct")
     port = json.loads((work / "host-endpoint.json").read_text())["port"]
     expected_origin = f"https://127.0.0.1:{port}" if control else GUEST_ORIGIN
@@ -243,14 +245,16 @@ def main():
     check.add_argument("work", type=Path)
     check.add_argument("guest_receipt", type=Path)
     check.add_argument("output", type=Path)
-    check.add_argument("--control", action="store_true", help="Accept the separate Mac frozen-control receipt")
+    role = check.add_mutually_exclusive_group()
+    role.add_argument("--control", action="store_true", help="Accept the separate Mac frozen-control receipt")
+    role.add_argument("--remote-only", action="store_true", help="Require the targeted Windows remote/GUI receipt")
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.work.resolve(), args.openssl)
     elif args.command == "serve":
         serve(args.source.resolve(strict=True), args.work.resolve(strict=True))
     else:
-        verify(args.work.resolve(strict=True), args.guest_receipt, args.output, args.control)
+        verify(args.work.resolve(strict=True), args.guest_receipt, args.output, args.control, args.remote_only)
 
 
 if __name__ == "__main__":

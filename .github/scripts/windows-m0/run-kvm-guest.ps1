@@ -5,7 +5,8 @@ param(
     [int]$DesktopSeconds = 150,
     [int]$StartupSeconds = 240,
     [int]$NativeSeconds = 900,
-    [switch]$NoSerial
+    [switch]$NoSerial,
+    [switch]$RemoteOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,9 @@ $nativeRoot = Join-Path $root 'm0'
 $reportRoot = (New-Item -ItemType Directory -Path (Join-Path $root 'publish')).FullName
 $bundle = Join-Path $root 'evidence.zip'
 $serial = $null
+$role = if ($RemoteOnly) { 'windows11-x64-kvm-remote-only' } else { 'windows11-x64-kvm' }
 $report = [ordered]@{
+    verification_role = $role
     result = 'FAIL'
     stage = 'begin'
     run = $runId
@@ -176,13 +179,29 @@ try {
     $report.display_version = $version.DisplayVersion
     $report.edition = $version.EditionID
 
-    Start-Stage 'install-native-api'
-    & (Join-Path $PSScriptRoot 'run-panwatch-m0.ps1') -Installer $installer -InstallerSha256 $installerSha `
-        -SourceCommit $sourceCommit -FrontendSha256 $frontendSha -EvidenceDir $nativeRoot `
-        -StartupSeconds $StartupSeconds -NativeSeconds $NativeSeconds
+    $remoteProbe = Join-Path $PSScriptRoot 'probe-remote-shell.ps1'
+    if ($RemoteOnly) {
+        Require (Test-Path -LiteralPath $remoteProbe -PathType Leaf) 'Targeted remote probe missing from QA media'
+        Start-Stage 'remote-only-clean-install'
+    } else {
+        Start-Stage 'install-native-api'
+    }
+    $installOptions = @{
+        Installer = $installer; InstallerSha256 = $installerSha; SourceCommit = $sourceCommit
+        FrontendSha256 = $frontendSha; EvidenceDir = $nativeRoot
+        StartupSeconds = $StartupSeconds; NativeSeconds = $NativeSeconds
+    }
+    if ($RemoteOnly) { $installOptions.InstallAndLaunchOnly = $true }
+    & (Join-Path $PSScriptRoot 'run-panwatch-m0.ps1') @installOptions
     $smoke = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $nativeRoot 'windows-m0-result.json') | ConvertFrom-Json
-    Require ($smoke.result -eq 'PASS_AUTOMATION' -and $smoke.http_restart -eq 'PASS') 'Installed native/API smoke did not pass'
-    $report.installed_native_and_api = $true
+    Require ($smoke.verification_role -eq $role) 'Installer and wrapper roles disagree'
+    if ($RemoteOnly) {
+        Require ($smoke.result -eq 'PASS_INSTALL_AND_LAUNCH' -and $smoke.http_restart -eq 'NOT_RUN') 'Targeted installation proof did not pass'
+        $report.installed_native_and_api = 'NOT_RUN'
+    } else {
+        Require ($smoke.result -eq 'PASS_AUTOMATION' -and $smoke.http_restart -eq 'PASS') 'Installed native/API smoke did not pass'
+        $report.installed_native_and_api = $true
+    }
 
     Start-Stage 'installed-webview2'
     Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
@@ -225,11 +244,14 @@ public static class PanWatchKvmWindow {
     Require ($app.CloseMainWindow() -and $app.WaitForExit(30000)) 'Normal close did not exit the tested desktop process'
     Require ($null -eq (Get-Process -Id $sidecars[0].ProcessId -ErrorAction SilentlyContinue)) 'The owned sidecar remained running after desktop exit'
     $report.desktop_and_sidecar_exited = $true
-    $report.scope = 'M0 installed x64 client: native dependency checks, local API persistence, visible first-run UI, clean exit'
+    $report.scope = if ($RemoteOnly) {
+        'Targeted Windows M0 remote HTTPS and installed UI; native dependency and local API probes not rerun'
+    } else {
+        'M0 installed x64 client: native dependency checks, local API persistence, visible first-run UI, clean exit'
+    }
     $report.remote_https = 'NOT_RUN'
-    $remoteProbe = Join-Path $PSScriptRoot 'probe-remote-shell.ps1'
     if (Test-Path -LiteralPath $remoteProbe -PathType Leaf) {
-        $report.remote_https = & $remoteProbe -Launcher $installed -ReceiptDir $reportRoot -Baseline $sourceCommit
+        $report.remote_https = & $remoteProbe -Launcher $installed -ReceiptDir $reportRoot -Baseline $sourceCommit -VerificationRole $role
         Require ($report.remote_https -eq 'PASS') 'Remote HTTPS evidence is incomplete'
     }
     $report.stage = 'verified'

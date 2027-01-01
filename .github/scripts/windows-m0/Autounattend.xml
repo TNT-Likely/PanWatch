@@ -66,7 +66,7 @@
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order><Description>Start the isolated PanWatch M0 acceptance</Description>
-          <CommandLine>powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -Command "foreach ($volume in [IO.DriveInfo]::GetDrives()) { if ($volume.DriveType -eq 'CDRom' -and $volume.IsReady -and $volume.VolumeLabel -eq 'PANWATCH_QA') { &amp; (Join-Path $volume.RootDirectory.FullName 'run-kvm-guest.ps1'); break } }"</CommandLine>
+          <CommandLine>powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -Command "foreach ($volume in [IO.DriveInfo]::GetDrives()) { if ($volume.DriveType -eq 'CDRom' -and $volume.IsReady -and $volume.VolumeLabel -eq 'PANWATCH_QA') { &amp; (Join-Path $volume.RootDirectory.FullName 'run-kvm-guest.ps1') -RemoteOnly; break } }"</CommandLine>
         </SynchronousCommand>
       </FirstLogonCommands>
     </component>

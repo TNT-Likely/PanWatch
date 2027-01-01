@@ -32,6 +32,8 @@ ALLOWED = {
     "local-window.png",
 }
 OPTIONAL = {"windows-kvm-remote.json", "remote-window.png"}
+FULL_ROLE = "windows11-x64-kvm"
+REMOTE_ONLY_ROLE = "windows11-x64-kvm-remote-only"
 NATIVE_CHECKS = ("v8", "tradingagents", "pdf", "chart", "tzdata")
 
 
@@ -132,16 +134,19 @@ def read_json(files, name):
     return result
 
 
-def validate(run, terminal, files):
+def validate(run, terminal, files, role=FULL_ROLE):
     receipt = read_json(files, "windows-kvm-result.json")
     require(receipt.get("run") == run and receipt.get("result") == terminal,
             "terminal frame differs from the guest receipt")
     for key, value in EXPECTED_IDENTITY.items():
         require(receipt.get(key) == value, f"guest receipt {key} differs from the pinned candidate")
+    require(receipt.get("verification_role", FULL_ROLE) == role, "wrong guest verification role")
     if terminal == "FAIL":
         return receipt
 
-    require(ALLOWED <= files.keys(), "PASS requires all five reviewed guest receipts")
+    remote_only = role == REMOTE_ONLY_ROLE
+    required = ALLOWED - {"native-probe.json"} if remote_only else ALLOWED
+    require(required <= files.keys(), "PASS is missing required guest receipts")
     guest = read_json(files, "windows-guest-check.json")
     require(guest.get("accepted") is True and guest.get("architecture") == 9
             and guest.get("product_type") == 1 and guest.get("pointer_size") == 8
@@ -154,11 +159,18 @@ def validate(run, terminal, files):
             and receipt.get("desktop_and_sidecar_exited") is True,
             "LTSC desktop or installed application shutdown was not proved")
     smoke = read_json(files, "windows-m0-result.json")
-    native = read_json(files, "native-probe.json")
-    require(smoke.get("result") == "PASS_AUTOMATION"
-            and smoke.get("installer_sha256") == EXPECTED_IDENTITY["installer_sha256"]
-            and smoke.get("http_restart") == "PASS",
-            "installed candidate automation did not pass")
+    require(smoke.get("verification_role", FULL_ROLE) == role
+            and smoke.get("installer_sha256") == EXPECTED_IDENTITY["installer_sha256"],
+            "installer receipt differs from the requested role or pinned installer")
+    if remote_only:
+        require(smoke.get("result") == "PASS_INSTALL_AND_LAUNCH"
+                and smoke.get("http_restart") == "NOT_RUN" and smoke.get("native_checks") == "NOT_RUN"
+                and receipt.get("installed_native_and_api") == "NOT_RUN"
+                and "native-probe.json" not in files,
+                "targeted remote evidence must not claim a native or local HTTP run")
+    else:
+        require(smoke.get("result") == "PASS_AUTOMATION" and smoke.get("http_restart") == "PASS",
+                "installed candidate automation did not pass")
     identity = smoke.get("identity", {})
     frontend = smoke.get("canonical_frontend", {})
     require(identity.get("source_commit") == EXPECTED_IDENTITY["source_commit"]
@@ -166,13 +178,15 @@ def validate(run, terminal, files):
             "installed candidate metadata differs from the pinned Windows bundle")
     require(frontend.get("files") == 93 and frontend.get("sha256") == EXPECTED_IDENTITY["frontend_sha256"],
             "installed frontend bytes differ from the shared artifact")
-    position = smoke.get("position", {})
-    require(position.get("stock_symbol") == "600987" and position.get("quantity") == 100
-            and position.get("cost_price") == 12.25,
-            "the synthetic holding was not recovered after a restart")
-    require(native.get("frozen") is True and native.get("executable_sha256") == smoke.get("backend_sha256")
-            and all(native.get("checks", {}).get(check, {}).get("result") == "PASS" for check in NATIVE_CHECKS),
-            "installed native dependency proof is incomplete")
+    if not remote_only:
+        native = read_json(files, "native-probe.json")
+        position = smoke.get("position", {})
+        require(position.get("stock_symbol") == "600987" and position.get("quantity") == 100
+                and position.get("cost_price") == 12.25,
+                "the synthetic holding was not recovered after a restart")
+        require(native.get("frozen") is True and native.get("executable_sha256") == smoke.get("backend_sha256")
+                and all(native.get("checks", {}).get(check, {}).get("result") == "PASS" for check in NATIVE_CHECKS),
+                "installed native dependency proof is incomplete")
     gui = receipt.get("local_gui", {})
     require(gui.get("visible_webview2") is True and gui.get("visible_edit_controls", 0) >= 2
             and gui.get("visible_button_controls", 0) >= 1 and gui.get("pid") == smoke.get("gui_pid"),
@@ -184,10 +198,12 @@ def validate(run, terminal, files):
     require(300 <= width <= 7680 and 300 <= height <= 7680
             and hashlib.sha256(screenshot).hexdigest() == gui.get("screenshot_sha256"),
             "actual screenshot size or checksum differs from the receipt")
+    if remote_only:
+        require(receipt.get("remote_https") == "PASS", "targeted remote HTTPS proof is missing")
     if receipt.get("remote_https") == "PASS":
         remote = read_json(files, "windows-kvm-remote.json")
         require(remote.get("result") == "PASS" and remote.get("source_commit") == EXPECTED_IDENTITY["source_commit"]
-                and remote.get("verification_role") == "windows11-x64-kvm"
+                and remote.get("verification_role") == role
                 and remote.get("origin") == "https://10.0.2.100:8443"
                 and remote.get("service_version") == "0.27.0-m0-remote"
                 and remote.get("untrusted_ca_http_status") == 502
@@ -197,6 +213,8 @@ def validate(run, terminal, files):
                 and remote.get("owned_gui_and_gateway_exited") is True,
                 "installed remote receipt is incomplete")
         gui = remote.get("visible_remote_gui")
+        if remote_only:
+            require(isinstance(gui, dict), "targeted run requires a visible remote WebView2 screenshot")
         if isinstance(gui, dict):
             payload = files["remote-window.png"]
             require(gui.get("visible_webview2") is True and payload.startswith(b"\x89PNG\r\n\x1a\n")
@@ -215,17 +233,19 @@ def main():
     parser.add_argument("serial_log", type=Path)
     parser.add_argument("output_dir", type=Path, help="New directory to store allowlisted evidence")
     parser.add_argument("--wait", type=float, default=0, help="Seconds to wait for a finalized serial transfer")
+    parser.add_argument("--remote-only", action="store_true", help="Require the targeted Windows remote/GUI receipt")
     args = parser.parse_args()
     try:
         require(args.wait >= 0, "--wait must be non-negative")
         run, terminal, payload = read_transfer(args.serial_log, args.wait)
         files = read_zip(payload)
-        report = validate(run, terminal, files)
+        role = REMOTE_ONLY_ROLE if args.remote_only else FULL_ROLE
+        report = validate(run, terminal, files, role)
         args.output_dir.mkdir(parents=True, exist_ok=False)
         for name, contents in files.items():
             (args.output_dir / name).write_bytes(contents)
         (args.output_dir / "windows-m0-kvm-evidence.zip").write_bytes(payload)
-        print(f"Windows 11 KVM M0: {terminal} ({report.get('stage')})")
+        print(f"Windows 11 KVM probe: {terminal} ({role}, {report.get('stage')})")
         return 0 if terminal == "PASS" else 1
     except (OSError, TimeoutError, ValueError, KeyError, TypeError, binascii.Error,
             zipfile.BadZipFile, struct.error) as error:

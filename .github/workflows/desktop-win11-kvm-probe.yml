@@ -1,8 +1,8 @@
-name: Windows 11 LTSC x64 local and HTTPS M0 acceptance
+name: Targeted Windows 11 LTSC installed UI and M0 HTTPS
 
 on:
   push:
-    branches: [test/windows11-ltsc-m0-https]
+    branches: [test/windows11-ltsc-m0-https-only]
 
 permissions:
   contents: read
@@ -182,10 +182,10 @@ jobs:
                 "$QA/client.qmp" "$QA/receipt/final-screen.png" || true
               result=0
               /usr/bin/python3 .github/scripts/windows-m0/collect-guest-evidence.py \
-                "$QA/receipt/client.serial" "$QA/receipt/guest" --wait 5 || result=$?
+                "$QA/receipt/client.serial" "$QA/receipt/guest" --wait 5 --remote-only || result=$?
               if (( result == 0 )); then
                 "$QA/remote-venv/bin/python" "$remote_scripts/real-upstream.py" verify "$QA/upstream" \
-                  "$QA/receipt/guest/windows-kvm-remote.json" "$QA/receipt/remote-host-result.json" || result=$?
+                  "$QA/receipt/guest/windows-kvm-remote.json" "$QA/receipt/remote-host-result.json" --remote-only || result=$?
               fi
               cleanup
               trap - EXIT
@@ -198,7 +198,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-m0-https-${{ env.BASELINE_SHA }}
+          name: windows-11-ltsc-client-m0-https-only-${{ env.BASELINE_SHA }}
           path: ${{ env.QA }}/receipt
           if-no-files-found: warn
           retention-days: 7

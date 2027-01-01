@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Launcher,
     [Parameter(Mandatory=$true)][string]$ReceiptDir,
     [Parameter(Mandatory=$true)][string]$Baseline,
+    [ValidateSet('windows11-x64-kvm', 'windows11-x64-kvm-remote-only')]
+    [string]$VerificationRole = 'windows11-x64-kvm',
     [int]$WaitSeconds = 90
 )
 
@@ -143,7 +145,7 @@ $http = [System.Net.Http.HttpClient]::new($handler)
 $http.Timeout = [TimeSpan]::FromSeconds(20)
 $beforeLocal = Get-DatabaseFingerprint
 $reported = [ordered]@{
-    result = 'FAIL'; verification_role = 'windows11-x64-kvm'; source_commit = $Baseline; origin = $fixtureOrigin; ca_sha256 = $caSha
+    result = 'FAIL'; verification_role = $VerificationRole; source_commit = $Baseline; origin = $fixtureOrigin; ca_sha256 = $caSha
     visible_remote_gui = 'NOT_OBSERVED'
 }
 
@@ -210,6 +212,9 @@ try {
     $reported.persisted_position = @{
         id = $positions[0].id; symbol = $positions[0].stock_symbol
         quantity = $positions[0].quantity; cost_price = $positions[0].cost_price
+    }
+    if ($VerificationRole -eq 'windows11-x64-kvm-remote-only') {
+        Require ($reported.visible_remote_gui -is [System.Collections.IDictionary]) 'Targeted run did not observe the trusted remote WebView2 window'
     }
     $reported.result = 'PASS'
 } catch {
