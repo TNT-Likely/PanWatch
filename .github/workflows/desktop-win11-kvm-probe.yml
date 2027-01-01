@@ -1,31 +1,141 @@
-name: Windows 11 evaluation host probe
+name: Windows 11 LTSC x64 M0 acceptance
 
 on:
   push:
-    branches: [test/windows11-kvm-qa]
+    branches: [test/windows11-ltsc-m0]
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: windows11-ltsc-m0-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASELINE_SHA: 7c6f9e3e63a53e3970c9d3d9217b7825a2dd62f8
+  ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
 
 jobs:
-  kvm:
+  windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
-      - name: Record host storage and acceleration
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Allocate the isolated runner workspace
+        run: echo "QA=$RUNNER_TEMP/panwatch-windows11-client" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53002637292
+          name: m0-windows-x64-installer-${{ env.BASELINE_SHA }}
+          path: ${{ env.QA }}/baseline
+      - name: Prepare the isolated Windows client and test media
         shell: bash
         run: |
-          uname -srmo
-          df -h "$RUNNER_TEMP"
-          ls -l /dev/kvm
-          sudo python3 - <<'PY'
-          import fcntl
-          import os
-
-          with open("/dev/kvm", "rb+", buffering=0) as device:
-              version = fcntl.ioctl(device, 0xAE00)
-              assert version == 12, f"Unexpected KVM API version {version}"
-              vm = fcntl.ioctl(device, 0xAE01, 0)
-              os.close(vm)
-              print(f"KVM API {version} created a hardware-accelerated test VM handle")
+          set -euo pipefail
+          mkdir -p "$QA/media" "$QA/receipt" "$QA/tpm"
+          (
+            set -e
+            sudo apt-get update -qq
+            sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso python3-pil acl
+          ) > "$QA/receipt/host-packages.log" 2>&1 &
+          packages=$!
+          curl --fail --silent --show-error --location --retry 3 --retry-max-time 570 --max-time 540 \
+            --output "$QA/microsoft.iso" "$ISO_URL"
+          wait "$packages"
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          /usr/bin/python3 - <<'PY' > "$QA/receipt/host-kvm.txt"
+          import fcntl, os
+          with open("/dev/kvm","rb+",buffering=0) as kvm:
+              assert fcntl.ioctl(kvm,0xAE00) == 12
+              os.close(fcntl.ioctl(kvm,0xAE01,0))
+              print("KVM API 12 opened a hardware-accelerated guest")
           PY
+          /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
+            "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json"
+          installer=$(find "$QA/baseline" -type f -name '*-setup.exe' -print -quit)
+          test -n "$installer"
+          cp "$installer" "$QA/media/PanWatch-M0-setup.exe"
+          echo '3794c804fea0047009dc277a6adf387cbb0e5b7a0f6938ad5460e6ed5c7f9fff  PanWatch-M0-setup.exe' \
+            | (cd "$QA/media"; sha256sum -c -)
+          cp .github/scripts/windows-m0/{run-kvm-guest,windows-guest-check,run-panwatch-m0}.ps1 "$QA/media/"
+          /usr/bin/python3 - <<'PY'
+          import os,secrets
+          from pathlib import Path
+          source=Path(".github/scripts/windows-m0/Autounattend.xml").read_text()
+          password="Qa!" + secrets.token_hex(18) + "a9"
+          destination=Path(os.environ["QA"])/"media/Autounattend.xml"
+          destination.write_text(source.replace("__EPHEMERAL_QA_PASSWORD__",password),encoding="utf-8")
+          destination.chmod(0o600)
+          PY
+          xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
+          qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
+          cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$QA/ovmf-vars.fd"
+      - name: Install a real Windows 11 client and run M0
+        shell: bash
+        run: |
+          set -euo pipefail
+          swtpm socket --tpm2 --tpmstate "dir=$QA/tpm" --ctrl "type=unixio,path=$QA/tpm.sock" \
+            --log "file=$QA/receipt/swtpm.log,level=5" >"$QA/receipt/swtpm-start.log" 2>&1 &
+          tpm_pid=$!
+          vm_pid=
+          cleanup() {
+            if [[ -n "$vm_pid" ]]; then kill "$vm_pid" 2>/dev/null || true; wait "$vm_pid" 2>/dev/null || true; fi
+            kill "$tpm_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in {1..50}; do
+            [[ -S "$QA/tpm.sock" ]] && break
+            sleep .2
+          done
+          test -S "$QA/tpm.sock"
+          qemu-system-x86_64 -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
+            -global driver=cfi.pflash01,property=secure,value=on \
+            -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
+            -drive "if=pflash,unit=1,format=raw,file=$QA/ovmf-vars.fd" \
+            -chardev "socket,id=tpmchar,path=$QA/tpm.sock" -tpmdev emulator,id=tpm0,chardev=tpmchar \
+            -device tpm-tis,tpmdev=tpm0 \
+            -drive "if=none,id=client-disk,file=$QA/clean-client.qcow2,format=qcow2" \
+            -device ide-hd,drive=client-disk,bus=ide.0,bootindex=0 \
+            -drive "if=none,id=windows-media,file=$QA/bootable.iso,format=raw,media=cdrom,readonly=on" \
+            -device ide-cd,drive=windows-media,bus=ide.1,bootindex=1 \
+            -drive "if=none,id=qa-media,file=$QA/acceptance.iso,format=raw,media=cdrom,readonly=on" \
+            -device ide-cd,drive=qa-media,bus=ide.2 \
+            -nic none -display none -vga std -usb -device usb-tablet \
+            -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/receipt/client.serial" \
+            > "$QA/receipt/qemu.log" 2>&1 &
+          vm_pid=$!
+          for cycle in {1..60}; do
+            if ! kill -0 "$vm_pid" 2>/dev/null; then
+              cat "$QA/receipt/qemu.log"
+              exit 1
+            fi
+            if (( cycle % 2 == 0 )); then
+              /usr/bin/python3 .github/scripts/windows-m0/capture-guest.py \
+                "$QA/client.qmp" "$QA/receipt/latest-screen.png" || true
+            fi
+            if [[ -f "$QA/receipt/client.serial" ]] &&
+                grep -aqE 'PANWATCH_KVM1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/receipt/client.serial"; then
+              /usr/bin/python3 .github/scripts/windows-m0/capture-guest.py \
+                "$QA/client.qmp" "$QA/receipt/final-screen.png" || true
+              result=0
+              /usr/bin/python3 .github/scripts/windows-m0/collect-guest-evidence.py \
+                "$QA/receipt/client.serial" "$QA/receipt/guest" --wait 5 || result=$?
+              cleanup
+              trap - EXIT
+              exit "$result"
+            fi
+            sleep 20
+          done
+          printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-11-ltsc-client-m0-${{ env.BASELINE_SHA }}
+          path: ${{ env.QA }}/receipt
+          if-no-files-found: warn
+          retention-days: 7
