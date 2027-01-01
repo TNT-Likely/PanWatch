@@ -94,6 +94,14 @@ class RequestReceipt:
                 record = [scope["method"], scope["path"], message["status"]]
                 with self.output.open("a", encoding="utf-8") as out:
                     out.write(json.dumps(record) + "\n")
+                if scope["path"] == "/api/accounts":
+                    bearer = any(
+                        name.lower() == b"authorization" and value[:7].lower() == b"bearer " and bool(value[7:].strip())
+                        for name, value in scope["headers"]
+                    )
+                    # Persist only the presence of an Authorization scheme, never a token or request body.
+                    with self.output.with_name("account-requests.jsonl").open("a", encoding="utf-8") as out:
+                        out.write(json.dumps([scope["method"], message["status"], bearer]) + "\n")
             await send(message)
 
         await self.app(scope, receive, tracked_send)

@@ -1,21 +1,21 @@
-name: Windows 11 LTSC RC7 native remote workspace acceptance
+name: Windows 11 LTSC RC9 native remote workspace acceptance
 
 on:
   push:
-    branches: [test/windows11-desktop-rc7-remote]
+    branches: [test/windows11-desktop-rc9-remote]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-rc7-remote-${{ github.ref }}
+  group: windows11-ltsc-desktop-rc9-remote-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
-  BUILD_RUN_ID: '53099616086'
-  DESKTOP_VERSION: 0.27.1-rc.7
+  SOURCE_COMMIT: 0de82603ba22ead3a4e2eebc1827c2e76f94bd34
+  BUILD_RUN_ID: '53111310916'
+  DESKTOP_VERSION: 0.27.1-rc.9
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
@@ -23,7 +23,7 @@ env:
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,20 +36,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Bind both build artifacts to the exact production commit
+      - name: Initialize the isolated acceptance workspace
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-rc7-remote"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc9-remote"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
-          python "$M1_SCRIPTS/artifact-inputs.py" --repository "$GITHUB_REPOSITORY" \
-            --run-id "$BUILD_RUN_ID" --source-commit "$SOURCE_COMMIT" \
-            --output "$qa_root/build-inputs" --receipt "$qa_root/receipt/build-provenance.json"
       - name: Prepare the isolated Windows client and test media
         shell: bash
         run: |
@@ -88,6 +83,26 @@ jobs:
             /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
               "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json" "$QA/original-media"
           )
+      - name: Verify the completed paired RC9 build and stage its Windows installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for _ in {1..90}; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" \
+              --jq 'if .status == "completed" then .conclusion else "pending" end') || state=pending
+            case "$state" in
+              success) break ;;
+              pending) sleep 10 ;;
+              *) printf 'Paired RC9 build finished with %s.\n' "$state" >&2; exit 1 ;;
+            esac
+          done
+          [[ "$state" == success ]]
+          python "$M1_SCRIPTS/artifact-inputs.py" --repository "$GITHUB_REPOSITORY" \
+            --run-id "$BUILD_RUN_ID" --source-commit "$SOURCE_COMMIT" \
+            --output "$QA/build-inputs" --receipt "$QA/receipt/build-provenance.json"
           candidate_artifact_id=$(jq -er '.artifacts.windows.id' "$QA/receipt/build-provenance.json")
           python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" stage \
             --installer "$QA/build-inputs/windows/PanWatch-Windows-x64-setup.exe" \
@@ -230,20 +245,31 @@ jobs:
           record_boot_failure
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
           exit 1
+      - name: Preserve independent proof of the initial remote write
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "${QA:-}" && -f "$QA/media/candidate.json" ]] || exit 0
+          python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" initial-write \
+            --manifest "$QA/media/candidate.json" --upstream "$QA/upstream" \
+            --output "$QA/receipt/windows11-remote-upstream-write.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-rc7-remote-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-client-desktop-rc9-remote-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows11-remote-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows11-remote-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/windows11-remote-upstream-write.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/windows11-remote-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/windows11-remote-host-result.json
           if-no-files-found: warn
           retention-days: 7

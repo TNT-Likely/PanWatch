@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and validate the RC7 remote desktop path in the established LTSC KVM harness."""
+"""Stage and validate the RC9 remote desktop path in the established LTSC KVM harness."""
 
 import argparse
 import hashlib
@@ -23,7 +23,7 @@ ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows11-remote-candidate.json"
 GUEST = "windows-guest-check.json"
 IMAGES = {"remote-account-window.png"}
-ROLE = "windows11-x64-rc7-remote-only"
+ROLE = "windows11-x64-rc9-remote-only"
 SCOPE = "remote-only-native-desktop"
 CHECKS = {
     "windows_11_24h2_x64",
@@ -200,6 +200,9 @@ def verify_pass(report, manifest, guest):
     quit_attempts = report["quit_attempts"]
     stages = ("remote-native-menu-quit-first", "remote-native-menu-quit-after-restart")
     require(len(quit_attempts) == len(stages), "Expected two preserved native menu quit results")
+    require(len({attempt["app_pid"] for attempt in quit_attempts}) == 2
+            and len({attempt["worker_pid"] for attempt in quit_attempts}) == 2,
+            "Reopen did not use different application and gateway processes")
     for stage, attempt in zip(stages, quit_attempts, strict=True):
         require(attempt["stage"] == stage and attempt["action"] == "native_panwatch_menu"
                 and attempt["command_queued"] is True and 0 < attempt["menu_command_id"] < 0xF000
@@ -232,31 +235,64 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
     return report
 
 
-def verify_upstream(upstream_dir, report, *, after_restart):
+def verify_upstream(upstream_dir, run, *, after_restart):
     requests = [json.loads(line) for line in (upstream_dir / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
     require(any(method == "POST" and path == "/api/auth/setup" and 200 <= status < 300
                 for method, path, status in requests), "Windows guest HTTPS auth setup was absent")
-    account_writes = [
-        index for index, (method, path, status) in enumerate(requests)
-        if method == "POST" and path == "/api/accounts" and 200 <= status < 300
-    ]
-    account_gets = [
-        index for index, (method, path, status) in enumerate(requests)
-        if method == "GET" and path == "/api/accounts" and 200 <= status < 300
-    ]
-    require(len(account_writes) == 1 and len(account_gets) >= (2 if after_restart else 1)
-            and account_gets[-1] > account_writes[0], "Expected one HTTPS account write and readback")
     require(not any(path == "/" or path.startswith("/assets/") for _, path, _ in requests),
             "Guest tried to use upstream HTML or shared frontend assets")
+    account_log = [
+        json.loads(line)
+        for line in (upstream_dir / "account-requests.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    writes = [
+        (index, status, bearer) for index, (method, status, bearer) in enumerate(account_log)
+        if method == "POST" and 200 <= status < 300
+    ]
+    require(len(writes) == 1 and writes[0][2] is True, "Expected a single authenticated HTTPS account POST")
+    reads_after_write = sum(
+        method == "GET" and 200 <= status < 300 and bearer is True
+        for method, status, bearer in account_log[writes[0][0] + 1:]
+    )
+    if after_restart:
+        require(reads_after_write >= 1, "The production backend did not receive an authenticated read after the write")
+    account_name = f"QA Windows Remote {run[:8]}"
     db = upstream_dir / "run/upstream-data/panwatch.db"
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as connection:
-        row = connection.execute("SELECT name, available_funds, cash_currency FROM accounts WHERE name = ?",
-                                 (report["remote_account"],)).fetchall()
-    require(len(row) == 1 and row[0][0] == report["remote_account"]
-            and abs(float(row[0][1]) - 1234.56) < 0.00001 and row[0][2] in {"CNY", "HKD", "USD"},
-            "Direct upstream PanWatch database does not contain the expected account amount")
-    return {"api_setup": True, "account_write": len(account_writes), "account_reads": len(account_gets),
-            "direct_db_readback": True, "upstream_html_or_assets": False}
+        row = connection.execute("SELECT available_funds, cash_currency FROM accounts WHERE name = ?",
+                                 (account_name,)).fetchall()
+    require(len(row) == 1 and abs(float(row[0][0]) - 1234.56) < 0.00001 and row[0][1] in {"CNY", "HKD", "USD"},
+            "Direct upstream PanWatch database does not contain the expected synthetic account")
+    return {
+        "api_setup": True,
+        "authenticated_account_post_status": writes[0][1],
+        "authenticated_account_reads_after_write": reads_after_write,
+        "direct_sqlite_readback": True,
+        "account_name": account_name,
+        "available_funds": float(row[0][0]),
+        "currency": row[0][1],
+        "upstream_html_or_assets": False,
+    }
+
+
+def collect_initial_write(args):
+    manifest = read_json(args.manifest)
+    require(manifest["scope"] == SCOPE, "Expected a remote-only manifest")
+    summary = {
+        "scope": "initial authenticated HTTPS account write",
+        "status": "NOT_VERIFIED",
+        "run": manifest["run"],
+        "source_commit": manifest["source_commit"],
+        "manifest_sha256": file_sha(args.manifest),
+    }
+    try:
+        summary["upstream"] = verify_upstream(args.upstream, manifest["run"], after_restart=False)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        summary["failure_type"] = type(error).__name__
+    else:
+        summary["status"] = "PASS"
+    save_json(args.output, summary)
+    print(f"Independent upstream write evidence: {summary['status']}", flush=True)
 
 
 def collect(args):
@@ -266,9 +302,8 @@ def collect(args):
     report = unpack_evidence(evidence, args.manifest, args.output, run, result)
     passed = report["result"] == "PASS"
     upstream = None
-    if report["checks"].get("real_https_setup_and_account_write") == "PASS":
-        require(report["remote_account"] == f"QA Windows Remote {run[:8]}", "Unexpected remote synthetic account identifier")
-        upstream = verify_upstream(args.upstream, report, after_restart=passed)
+    if passed:
+        upstream = verify_upstream(args.upstream, run, after_restart=True)
     summary = {
         "role": ROLE,
         "scope": SCOPE,
@@ -316,9 +351,13 @@ def main():
     check.add_argument("--upstream", required=True, type=Path)
     check.add_argument("--output", required=True, type=Path)
     check.add_argument("--timeout", default=2300, type=int)
+    write = commands.add_parser("initial-write")
+    write.add_argument("--manifest", required=True, type=Path)
+    write.add_argument("--upstream", required=True, type=Path)
+    write.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
-        {"stage": stage, "serve": serve, "collect": collect}[args.command](args)
+        {"stage": stage, "serve": serve, "collect": collect, "initial-write": collect_initial_write}[args.command](args)
     except (ValueError, OSError, TimeoutError) as error:
         print(f"Remote-only desktop QA failed: {error}", file=sys.stderr)
         sys.exit(1)
