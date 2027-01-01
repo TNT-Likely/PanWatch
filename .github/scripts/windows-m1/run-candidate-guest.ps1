@@ -532,9 +532,11 @@ public static class PanWatchCandidateWindow {
     $local = Launch-App
     Activate (Wait-Control $local '^Open workspace$' 'Button')
     $localWorkspace = Get-Workspace $localProfile 'local'
-    Setup-Login $local $localUser $localPassword
+    Stage 'local-same-origin-http'
     $report.loopback = Assert-Loopback $localWorkspace
     $report.checks.normal_chooser_and_same_origin = 'PASS'
+    Stage 'local-workspace-onboarding'
+    Setup-Login $local $localUser $localPassword
     Assert-Watchlist $local
     $report.checks.local_no_key_stock_list = 'PASS'
 
