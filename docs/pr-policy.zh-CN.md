@@ -18,7 +18,7 @@ PanWatch 的维护者验收精力有限。每个贡献应完成一个可独立�
 
 维护者添加 `pr:scope-approved`，可为当前 head 批准有必要的跨模块改动。新推送后例外失效，需重新审阅再添加。例外只豁免规模，不豁免验收材料、正确性或明确的拆分要求。
 
-## 验收报告
+## 试运行期间的现行验收要求
 
 使用仓库 PR 模板，正文以英文填写 `Background`、`Changes`、`Scope`、`Validation`、`Acceptance evidence`、`Boundaries and risks`、`Follow-up`。讨论可使用中文或英文；英文标题采用 `type(scope): subject`。Follow-up 无后续事项时可以填写 None。
 
@@ -56,42 +56,22 @@ Acceptance evidence 包含 `Steps:`、`Expected:`、`Observed:`、`Evidence:`。
 - 生产文件数为 0 的 PR（纯测试、纯 Markdown 文档或 lockfile）自动豁免；
 - 维护者可为小范围外部 PR 添加 `pr:qa-exempt` 标签豁免当前 head 的报告要求；新推送后标签自动失效。
 
-## 自动提示与关闭
+## PR 检查与启用方式
 
-工作流初始为 **audit 只读模式**：只读取元数据和文件、输出检查结果，不写标签、评论或状态，不关闭 PR。由维护者单独启用 enforce。
+**PR materials lint** 在 PR 创建、编辑、重开、推送、草稿切换和标签变化后运行，每天复查。仅从默认分支加载策略。已有的 `PR_POLICY_MODE=enforce` 继续发布 `PR policy`，请保留原有分支保护。`PR_LINT_MODE` 默认 `audit`，在 Actions 摘要对照新规则，原验收要求仍决定状态。试运行只预判新规则的报告要求，实际门禁负责下载和校验附件。
 
-**enforce 模式**下：
+先观察至少 7 天。用测试覆盖纯文档、普通修复、跨模块改动、外部贡献、草稿、切换提交和 CI 失败后，再由维护者将仓库变量 `PR_LINT_MODE` 改成 `enforce`，并手动运行一次该工作流。恢复 `audit` 可回到现行材料规则。两个变量职责独立，不会按日期自动切换。
 
-1. PR 有变化时及每日巡检，核对当前提交、报告结构与规模。
-2. 维护一条列出整改项的提示，添加 `pr:needs-work`，在 PR head 上报告 `PR policy` 状态。
-3. 从**首次提示起给14天**，第7天单独发提醒，逾期仍不符合时在每日巡检关闭。评论、推送不自动顺延；达到要求后清除计时，重新打开后给予新窗口。
-4. 关闭前重新检查 head、正文和标签，避免按旧快照关闭。接口失败或文件列表不完整时不执行关闭判断。
+### 新版材料规则
 
-已有 PR 同样从新提示开始获得完整宽限期，不按旧创建日期直接关闭。Draft 也会收到提示；长期规划放在 Issue，有明确用途的未完成 Draft 可以申请 hold。关闭保留分支，作者修正后可以重开或重新提交拆分版本。
+- 标题继续用英文 `type(scope): subject`，正文英文。原七节可沿用。短版用 `## Why`、`## Summary` 和 `## Testing`。只改文档或测试可省略原因，纯文档可以简述改动与已核实的结果。提交号和规模自动计算，手工提供的被测提交号必须匹配当前 head。
+- 修复需增加回归用例或在 Testing 填写独立的 `Regression:` 行，描述修复前后结果。也可沿用完整的四项验收证据。UI 改动需测试或 `Evidence:` 行，给出可复核的截图、录屏或操作路径。
+- 高风险改动按实际文件判定，包括权限、持仓和导入、策略及模拟交易、迁移、外发通知、依赖和工作流。重命名检查两端。所有作者都要说明 `## Risks` 中的边界与恢复办法，填写 `## Acceptance evidence` 的四项，并提供上文的隔离 ZIP 或由维护者核对替代集成证据后为当前提交加 `pr:qa-exempt`。普通贡献无需 ZIP。规则不能判断证据质量，仍需人工评审。
 
-已达到规范、等待维护者评审的 PR 不会因维护者忙而自动关闭。CI 待批准、基础设施不可用、无关的基线失败本身不触发关闭；报告需要说明限制，它们仍可能阻止合入。规范检查通过后仍需人工判断产品价值、证据质量和代码正确性。
+`pr:needs-work` 由机器人维护。`pr:needs-split` 和 `pr:needs-evidence` 表示维护者要求拆分或补证。`pr:hold` 和草稿暂停计时，状态为等待。问题解决后清除计时。正文更新或新提交后重新计算等待时间。第 7 天更新同一条提示，第 30 天转人工复核，工作流不会自动关闭 PR。
 
-维护者标签：
+### 代码检查
 
-| 标签 | 作用 |
-| --- | --- |
-| `pr:needs-work` | 机器人维护的未达标标记 |
-| `pr:needs-split` | 人工认定需要收窄；维护者移除前阻止验收通过 |
-| `pr:needs-evidence` | 人工认定证据不足；移除前阻止通过 |
-| `pr:scope-approved` | 当前已审阅 head 的规模例外，不豁免证据 |
-| `pr:qa-exempt` | 为外部 PR 当前已审阅 head 豁免隔离验收报告 ZIP 要求 |
-| `pr:hold` | 暂停自动关闭、清除截止时间，合入状态保持 pending；移除后若仍未达标，重新给宽限期 |
+`Application regression` 通过只读的 `pull_request` 运行。`PR lint` 记录 head 与实际测试的合并提交，汇总 Ruff、ESLint、适用的应用回归、时区与运行时测试。按路径判定是否需要执行，未匹配的任务标记跳过。必需任务缺失、失败或取消均无法通过。基线与新代码用同一规则比较，按文件、规则、消息和去空白后的行内容计数。
 
-作者补齐人工要求后应申请复审；复审等待期间维护者可以用 hold 暂停。未移除的人工阻塞标签仍视为尚未达标。
-
-## 启用顺序
-
-1. 合入规范 PR，保持 `PR_POLICY_MODE` 未设置，先做只读演练，查看手动工作流结果并调整门槛。
-2. 向当前贡献者逐项反馈过渡要求；已讨论的大 PR 说明接受的最小范围，避免只给泛泛拒绝。
-3. 设置仓库 Actions variable `PR_POLICY_MODE=enforce`，手动运行 **PR contribution policy**。工作流会创建所需的5个标签、发初次提示并开始新计时。
-4. 确认真实 PR 上状态正确后，将 **PR policy** 设为 main 的必过检查；保留已有必过检查。未配置分支保护或 ruleset 时，机器人只报告失败，不能阻止维护者合并。
-5. 确认 Actions event policy 允许此元数据专用 `pull_request_target` 工作流；GitHub 默认策略可能拦截，启用时需核对仓库设置。
-
-有写权限的工作流只执行默认分支中的可信规则代码，不 checkout 贡献者 head 或执行其报告命令。回归测试使用独立只读工作流。GitHub 定时任务可能延迟，关闭发生在到期后的首次成功巡检，并非精确到秒。
-
-GitHub 官方说明：[可信事件处理](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)、[提交状态](https://docs.github.com/en/rest/commits/statuses)、[必过检查](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)。
+观察所有场景后再单独将 `PR lint` 加入分支保护。回退时先移除新增的必过项再停用该任务，保留 `PR policy`。

@@ -1,13 +1,7 @@
 name: JavaScript runtime compatibility
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/javascript-runtime.yml'
-      - 'src/platform/marketdata/javascript_runtime.py'
-      - 'tests/test_marketdata_javascript_runtime.py'
-      - 'requirements.txt'
-      - 'requirements-runtime.txt'
+  workflow_call:
 
 permissions:
   contents: read

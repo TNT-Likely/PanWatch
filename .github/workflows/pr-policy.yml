@@ -1,4 +1,4 @@
-name: PR contribution policy
+name: PR materials lint
 
 on:
   pull_request_target:
@@ -7,9 +7,9 @@ on:
     - cron: '17 2 * * *'
   workflow_dispatch:
 
-# Serialize event and daily runs so notice timestamps and closure cannot race.
+# Serialize events for one PR. Re-read current metadata before every mutation batch.
 concurrency:
-  group: pr-contribution-policy
+  group: pr-contribution-policy-${{ github.event.pull_request.number || 'sweep' }}
   cancel-in-progress: false
 
 permissions:
@@ -20,6 +20,7 @@ permissions:
 
 env:
   # Audit is read-only. Activation is a separate maintainer decision after rollout.
+  PR_LINT_MODE: ${{ vars.PR_LINT_MODE || 'audit' }}
   PR_POLICY_MODE: ${{ vars.PR_POLICY_MODE || 'audit' }}
 
 jobs:

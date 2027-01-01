@@ -190,7 +190,7 @@ docs(readme): clarify Docker startup behavior
 
 ## Pull Request
 
-PR 标题和正文统一使用英文，标题同样采用 Conventional Commits。正文至少包含：
+PR 标题和正文统一使用英文，标题采用 Conventional Commits。试运行期间请保留以下七节。新版正式启用后也可按风险使用短版。
 
 1. **Background**：问题和用户影响。
 2. **Changes**：按模块说明实现与行为变化。
@@ -202,7 +202,7 @@ PR 标题和正文统一使用英文，标题同样采用 Conventional Commits�
 
 分支使用 `<type>/<简短英文 kebab-case>`，例如 `fix/report-symbol` 或 `feature/market-enablement`。仓库默认采用 squash merge。
 
-初始规模门槛为20个生产文件、800行生产代码新增加删除，排除测试、Markdown文档和已知lockfile；维护者可以批准当前提交的例外。完整的[范围和验收规范](docs/pr-policy.zh-CN.md)说明按风险提供证据、只读演练、第7天提醒、第14天关闭，以及暂停/例外标签。已有PR也获得完整提示期，达到规范后等待维护者评审的PR不会自动关闭。
+初始规模门槛为20个生产文件、800行生产代码新增加删除，排除测试、Markdown文档和已知lockfile；维护者可以批准当前提交的例外。参见[范围与验收规范](docs/pr-policy.zh-CN.md)。第 7 天更新提醒，第 30 天交人工复核，无自动关单。
 
 ## 反馈问题与安全问题
 
