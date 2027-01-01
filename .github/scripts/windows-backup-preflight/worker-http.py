@@ -1,0 +1,281 @@
+"""Compare startup and protected HTTP on the exact installed RC6 worker."""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+
+SOURCE = "556e3ba79a24af0a853429d988a055684c27a9a1"
+VERSION = "0.27.1-rc.6"
+SESSION_HEADER = "x-panwatch-desktop-session"
+HEALTH = "/_desktop/health"
+LISTENER = re.compile(rb"(?m)^M0_LISTENER=(\d{1,5})\r?$")
+RUNTIME = "PANWATCH_DESKTOP_RUNTIME"
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def request(port, method, path, headers=None, value=None, timeout=7):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    headers = dict(headers or {})
+    headers["Connection"] = "close"
+    data = None
+    if value is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(value).encode()
+    try:
+        connection.request(method, path, body=data, headers=headers)
+        response = connection.getresponse()
+        body = response.read(16 * 1024 * 1024 + 1)
+        if len(body) > 16 * 1024 * 1024:
+            raise ValueError("bounded HTTP body")
+        return response.status, body, response.getheader("Content-Type"), response.getheader("Content-Security-Policy")
+    finally:
+        connection.close()
+
+
+def elapsed(start):
+    return round((time.perf_counter() - start) * 1000)
+
+
+def each_http(record, name, expected, operation):
+    start = time.perf_counter()
+    entry = {"expected": expected}
+    try:
+        response = operation()
+        entry["status"] = response[0]
+        entry["result"] = "PASS" if response[0] == expected else "FAIL"
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        entry["result"] = "FAIL"
+        entry["exception"] = type(error).__name__
+        response = None
+    entry["duration_ms"] = elapsed(start)
+    record[name] = entry
+    return response
+
+
+def auth_and_pat(check, scoped, startup):
+    if not startup:
+        return
+    payload = {"username": "rc6-worker-fixture", "password": secrets.token_urlsafe(24)}
+    setup = check("auth_setup", 200, "POST", "/api/auth/setup", scoped, payload)
+    if not setup or setup[0] != 200:
+        return
+    try:
+        setup_data = json.loads(setup[1])
+        jwt = setup_data.get("data", setup_data)["token"]
+        authenticated = dict(scoped, Authorization=f"Bearer {jwt}")
+        pat_result = check("pat_create", 200, "POST", "/api/pats", authenticated,
+                           {"name": "RC6 isolated read", "scopes": ["mcp:read"], "expires_in_days": 1})
+        if not pat_result or pat_result[0] != 200:
+            return
+        unpacked = json.loads(pat_result[1])
+        pat = unpacked.get("data", unpacked)
+        if pat["scopes"] != ["mcp:read"] or not isinstance(pat["id"], int) or not pat["token"].startswith("pwmcp_"):
+            raise ValueError("MCP fixture schema")
+    except (TypeError, KeyError, ValueError):
+        check.record["auth_pat_response_shape"] = {"result": "FAIL"}
+        return
+
+    only_pat = {"Authorization": f"Bearer {pat['token']}", "Accept": "application/json, text/event-stream"}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    check("mcp_missing_pat", 401, "POST", "/mcp", {}, call)
+    listed = check("mcp_pat_only_list", 200, "POST", "/mcp", only_pat, call)
+    if listed and listed[0] == 200:
+        try:
+            tools = json.loads(listed[1])["result"]["tools"]
+            check.record["mcp_pat_only_list"]["list_positions"] = any(tool["name"] == "list_positions" for tool in tools)
+            if not check.record["mcp_pat_only_list"]["list_positions"]:
+                check.record["mcp_pat_only_list"]["result"] = "FAIL"
+        except (KeyError, ValueError, TypeError):
+            check.record["mcp_pat_only_list"]["result"] = "FAIL"
+    call_positions = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                      "params": {"name": "list_positions", "arguments": {"scope": "live"}}}
+    positions = check("mcp_pat_only_read", 200, "POST", "/mcp", only_pat, call_positions)
+    if positions and positions[0] == 200:
+        try:
+            result = json.loads(positions[1])["result"]
+            if result["isError"] or not result["content"]:
+                check.record["mcp_pat_only_read"]["result"] = "FAIL"
+        except (KeyError, ValueError, TypeError):
+            check.record["mcp_pat_only_read"]["result"] = "FAIL"
+    check("pat_revoke", 200, "DELETE", f"/api/pats/{pat['id']}", authenticated)
+    check("mcp_revoked_pat", 401, "POST", "/mcp", only_pat, call)
+
+
+def probe_http(port, production, session, expected_index, record, started):
+    scoped = {SESSION_HEADER: session} if production else {}
+
+    def check(name, expected, method, path, headers=None, value=None):
+        return each_http(record, name, expected, lambda: request(port, method, path, headers, value))
+
+    check.record = record
+    readiness_path = HEALTH if production else "/api/health"
+    first_status = 403 if production else 200
+    started_waiting = time.perf_counter()
+    timeouts = 0
+    ready = None
+    while elapsed(started_waiting) < 95_000:
+        try:
+            ready = request(port, "GET", readiness_path, timeout=2)
+            break
+        except (OSError, http.client.HTTPException):
+            timeouts += 1
+            time.sleep(0.15)
+    record["first_http"] = {
+        "duration_ms": elapsed(started_waiting), "since_process_start_ms": elapsed(started),
+        "status": ready[0] if ready else None, "timed_out_or_refused_attempts": timeouts,
+        "result": "PASS" if ready and ready[0] == first_status else "FAIL",
+    }
+    if not ready:
+        return
+
+    good_health = None
+    if production:
+        record["no_session_health_before_root"] = dict(record["first_http"])
+        good_health = check("scoped_launch_health", 200, "GET", HEALTH, scoped)
+        if good_health and good_health[0] == 200:
+            try:
+                data = json.loads(good_health[1])
+                record["scoped_launch_health"]["service_version"] = data.get("serviceVersion")
+                if data.get("status") != "ok" or data.get("serviceVersion") != VERSION:
+                    record["scoped_launch_health"]["result"] = "FAIL"
+            except ValueError:
+                record["scoped_launch_health"]["result"] = "FAIL"
+        check("wrong_session_health", 403, "GET", HEALTH, {SESSION_HEADER: secrets.token_urlsafe(32)})
+
+    root = check("installed_index", 200, "GET", "/")
+    if root and root[0] == 200:
+        observed = hashlib.sha256(root[1]).hexdigest()
+        record["installed_index"].update(sha256=observed, matches_installed=(observed == expected_index),
+                                         desktop_csp=bool(root[3]))
+        if observed != expected_index or (production and not root[3]):
+            record["installed_index"]["result"] = "FAIL"
+
+    if production:
+        check("no_session_health_after_root", 403, "GET", HEALTH)
+        check("foreign_origin_root", 403, "GET", "/", {**scoped, "Origin": "https://origin.invalid"})
+        check("scoped_auth_status", 200, "GET", "/api/auth/status", scoped)
+        auth_and_pat(check, scoped, good_health and good_health[0] == 200)
+
+
+def run_case(backend, index_hash, directory, production):
+    directory.mkdir()
+    data = directory / "本機 Data"
+    scratch = directory / "tmp"
+    scratch.mkdir()
+    log_path = directory / "worker-private.log"
+    environment = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT")
+                   if key in os.environ}
+    environment.update(TEMP=str(scratch), TMP=str(scratch), HOME=str(directory), PYTHONUTF8="1",
+                       APP_VERSION=VERSION)
+    session = None
+    if production:
+        session = secrets.token_urlsafe(32)
+        environment.update({RUNTIME: "1", "PANWATCH_DESKTOP_SESSION": session})
+
+    command = [str(backend), "--data-dir", str(data), "--port", "0", "--controlled-shutdown", "--offline-fixture"]
+    record = {"production_runtime": production, "protected_session_enabled": bool(session), "http": {}}
+    started = time.perf_counter()
+    port = None
+    with log_path.open("wb") as output:
+        with subprocess.Popen(command, cwd=directory, env=environment, stdin=subprocess.PIPE,
+                              stdout=output, stderr=subprocess.STDOUT,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+            try:
+                while elapsed(started) < 90_000 and process.poll() is None:
+                    match = LISTENER.search(log_path.read_bytes())
+                    if match:
+                        port = int(match[1])
+                        break
+                    time.sleep(0.08)
+                record["listener"] = {"result": "PASS" if port else "FAIL", "duration_ms": elapsed(started)}
+                if port:
+                    probe_http(port, production, session, index_hash, record["http"], started)
+            finally:
+                shutdown = time.perf_counter()
+                sent = False
+                forced = False
+                if process.poll() is None:
+                    try:
+                        process.stdin.write(b"stop\n")
+                        process.stdin.flush()
+                        sent = True
+                    except OSError:
+                        pass
+                    try:
+                        process.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        forced = True
+                        process.wait(timeout=8)
+                closed = None
+                if port:
+                    with socket.socket() as tcp:
+                        tcp.settimeout(2)
+                        closed = tcp.connect_ex(("127.0.0.1", port)) != 0
+                record["stop"] = {"stop_command_sent_with_pipe_open": sent, "process_exit": process.returncode,
+                                  "forced": forced, "socket_closed": closed, "duration_ms": elapsed(shutdown),
+                                  "result": "PASS" if sent and process.returncode == 0 and not forced and closed else "FAIL"}
+
+    expected = {"first_http", "installed_index"}
+    if production:
+        expected |= {"no_session_health_before_root", "scoped_launch_health", "wrong_session_health",
+                     "no_session_health_after_root", "foreign_origin_root", "scoped_auth_status", "auth_setup",
+                     "pat_create", "mcp_missing_pat", "mcp_pat_only_list", "mcp_pat_only_read", "pat_revoke",
+                     "mcp_revoked_pat"}
+    record["result"] = "PASS" if (record["listener"]["result"] == "PASS" and record["stop"]["result"] == "PASS"
+                                  and expected <= record["http"].keys()
+                                  and all(item["result"] == "PASS" for item in record["http"].values())) else "FAIL"
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("work", "install", "receipt", "provenance", "installed-metadata", "published-metadata"):
+        parser.add_argument(f"--{key}", type=Path, required=True)
+    args = parser.parse_args()
+    provenance = read_json(args.provenance)
+    metadata = read_json(args.installed_metadata)
+    if (provenance["source_commit"] != SOURCE or provenance["build_run_id"] != 53092161961
+            or provenance["artifacts"]["windows"]["id"] != 18382249506
+            or metadata != read_json(args.published_metadata) or metadata["source_commit"] != SOURCE
+            or metadata["version"] != VERSION):
+        sys.exit("Exact installed RC6 worker identity is missing")
+    backend = (args.install / "backend/panwatch-m0.exe").resolve()
+    index = args.install / "backend/_internal/static/index.html"
+    if sha(backend) != metadata["backend_sha256"]:
+        sys.exit("Installed worker does not match the expected SHA-256")
+    args.work.mkdir(parents=True)
+    index_hash = sha(index)
+    result = {"role": "rc6-installed-windows-server-worker-http-ab", "source_commit": SOURCE, "version": VERSION,
+              "windows_artifact_id": 18382249506, "installed": metadata, "installed_index_sha256": index_hash,
+              "offline_fixture": True, "control_input": "stdin-pipe-explicit-stop", "modes": {}}
+    for label, production in (("unscoped", False), ("desktop", True)):
+        result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production)
+        print(f"{label} installed worker: {result['modes'][label]['result']}", flush=True)
+        args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    passed = all(case["result"] == "PASS" for case in result["modes"].values())
+    result["result"] = "PASS" if passed else "FAIL"
+    args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if not passed:
+        sys.exit("A local RC6 worker HTTP or stop check did not meet its expected outcome")
+
+
+if __name__ == "__main__":
+    main()
