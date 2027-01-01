@@ -1,8 +1,8 @@
-name: PanWatch Lite watchdog diagnostic on native Windows 11
+name: PanWatch verified chooser migration on native Windows 11
 
 on:
   push:
-    branches: [test/desktop-lite-full-win11-lite-watchdog]
+    branches: [test/desktop-lite-full-win11-migration-readback]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [lite-existing]
+        scenario: [migration]
     name: Native Windows 11 (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}

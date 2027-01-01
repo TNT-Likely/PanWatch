@@ -122,6 +122,16 @@ function Get-Workspace([string]$Profile, [string]$Mode) {
     }
 }
 
+function Get-AccessibleAddressValue($Element) {
+    $pattern = $null
+    if ($Element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        return $pattern.Current.Value
+    }
+    if ($Element.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+        return $pattern.DocumentRange.GetText(4096).TrimEnd([char[]]"`r`n")
+    }
+}
+
 function Choose-Remote([Diagnostics.Process]$App) {
     Stage 'remote-chooser-observe'
     $selection = Wait-For 'the Full mode picker or the Lite remote workspace form' {
@@ -135,11 +145,26 @@ function Choose-Remote([Diagnostics.Process]$App) {
     }
     if ($selection.radio) { Activate $selection.radio }
     Stage 'remote-address-before-focus'
-    Set-Field (Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit') $inputManifest.remote_origin
+    $field = Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit'
+    $entry = [ordered]@{ method = 'keyboard'; exact_address_before_submit = $false; activation_returned = $false }
+    $report.remote_form = $entry
+    $valuePattern = $null
+    if ($field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern) -and
+        -not $valuePattern.Current.IsReadOnly) {
+        $valuePattern.SetValue($inputManifest.remote_origin)
+        $entry.method = 'value-pattern'
+    } else {
+        Set-Field $field $inputManifest.remote_origin
+    }
     Stage 'remote-address-filled'
     $submit = Wait-Control $App '^(Open workspace|continue)$' 'Button'
+    [void](Wait-For 'exact fixture HTTPS address in the chooser' {
+        (Get-AccessibleAddressValue $field) -ceq $inputManifest.remote_origin
+    } -Seconds 15)
+    $entry.exact_address_before_submit = $true
     Stage 'remote-open-before-activation'
     Activate $submit
+    $entry.activation_returned = $true
     Stage 'remote-open-activated'
 }
 
@@ -389,6 +414,13 @@ function Record-RestartDiagnostic([Diagnostics.Process]$App, [string]$Profile, $
                             stale_port = '^The workspace port is already in use'
                             chooser_error = '^(Could not open the workspace|PanWatch could not open the workspace)'
                             remote_unavailable = '^(Cannot connect to the remote PanWatch server|The remote PanWatch server is unavailable)'
+                            remote_response_timeout = 'The remote PanWatch service did not respond in time'
+                            remote_response_invalid = 'The address did not return a PanWatch version'
+                            remote_certificate_error = 'The remote PanWatch certificate could not be verified'
+                            remote_version_mismatch = 'This desktop version requires PanWatch'
+                            remote_connection_error = 'Could not reach the remote PanWatch service'
+                            native_url_validation = '(Please (enter a URL|fill (in|out) this field|match the requested format)|Enter a valid URL)'
+                            chooser_address_validation = '^Enter the HTTPS address of your PanWatch server'
                             backend_stopped = '^The workspace service stopped'
                             startup_timeout = '^The workspace took too long to start'
                             settings_error = '^Workspace settings could not be read'
@@ -434,6 +466,17 @@ function Record-RemoteSubmitDiagnostic([Diagnostics.Process]$App, [string]$Profi
     $diagnostic = $report.remote_submit_diagnostic
     $diagnostic.prior_active_mode = $PriorActive.selection.mode
     $diagnostic.preferences_opened_with_share_delete = $true
+    try {
+        foreach ($window in @(Get-VisibleOwnedWindows $App)) {
+            $address = Find-Control $window '^(PanWatch HTTPS address|remote-address)$' 'Edit' -IncludeDisabled
+            if ($address) {
+                $value = Get-AccessibleAddressValue $address
+                $diagnostic.chooser_address_readable = $null -ne $value
+                $diagnostic.chooser_address_matches_expected = $value -ceq $inputManifest.remote_origin
+                break
+            }
+        }
+    } catch { $diagnostic.chooser_address_probe_exception = $_.Exception.GetType().Name }
     try {
         $saved = Read-WorkspacePreferences $Profile
         if ($saved -and $PriorActive) {
