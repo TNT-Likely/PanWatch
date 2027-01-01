@@ -26,7 +26,7 @@ PY
 scenario="$(jq -er .scenario "$QA/media/candidate.json")"
 case "$scenario" in
     full-offline|lite-existing|migration) network=restricted; restrict=on ;;
-    lite-missing) network=webview-bootstrap; restrict=off ;;
+    lite-missing|full-missing) network=webview-bootstrap; restrict=off ;;
     *) printf 'Unknown Windows guest scenario\n' >&2; exit 2 ;;
 esac
 

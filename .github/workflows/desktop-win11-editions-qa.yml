@@ -1,8 +1,8 @@
-name: PanWatch RC4 Lite and Full native Windows 11 acceptance
+name: PanWatch Windows native acceptance and WebView2 bootstrap
 
 on:
   push:
-    branches: [test/desktop-lite-full-win11-rc4]
+    branches: [test/desktop-020-win11]
 
 permissions:
   contents: read
@@ -16,6 +16,7 @@ env:
   SOURCE_COMMIT: 4b2dffee2bd5294635c3a30db0dd83d3438e351e
   BUILD_RUN_ID: '53161708855'
   ALTERNATE_BUILD_RUN_ID: '53161713837'
+  BOOTSTRAP_ISO: https://software-static.download.prss.microsoft.com/dbazure/444969d5-f34g-4e03-ac9d-1f9786c69161/19044.1288.211006-0501.21h2_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
 
 jobs:
@@ -50,8 +51,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [full-offline, lite-existing, migration]
-    name: Native Windows 11 (${{ matrix.scenario }})
+        scenario: [lite-missing]
+    name: Native Windows (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}
     steps:
@@ -95,6 +96,14 @@ jobs:
             "$QA/remote-venv/bin/python" -m pip install --disable-pip-version-check -r requirements-runtime.txt
           ) > "$QA/provision/runtime.log" 2>&1 &
           dependencies=$!
+          if [[ "$SCENARIO" == *-missing ]]; then
+            ISO_URL="$BOOTSTRAP_ISO"
+            checksum=e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5
+            prepare=.github/scripts/windows-editions/prepare-ltsc-2021.py
+          else
+            checksum=67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68
+            prepare=pinned-harness/.github/scripts/windows-m0/prepare-ltsc-media.py
+          fi
           curl --fail --silent --show-error --location --retry 3 --retry-max-time 570 --max-time 540 \
             --output "$QA/microsoft.iso" "$ISO_URL"
           wait "$packages"
@@ -104,11 +113,11 @@ jobs:
           sudo udevadm trigger --sysname-match=kvm --action=change
           sudo udevadm settle --timeout=10
           sudo setfacl -m "u:$(id -u):rw" /dev/kvm
-          echo "67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68  $QA/microsoft.iso" | sha256sum -c -
+          echo "$checksum  $QA/microsoft.iso" | sha256sum -c -
           mkdir "$QA/mounted"
           sudo mount -t udf -o loop,ro,nodev,nosuid,noexec "$QA/microsoft.iso" "$QA/mounted"
           trap 'sudo umount "$QA/mounted"' EXIT
-          /usr/bin/python3 pinned-harness/.github/scripts/windows-m0/prepare-ltsc-media.py \
+          /usr/bin/python3 "$prepare" \
             "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipts/microsoft-media.json" "$QA/mounted"
       - name: Acquire and verify the shared exact Windows build selection
         shell: bash
@@ -127,7 +136,7 @@ jobs:
           set -euo pipefail
           umask 077
           options=()
-          if [[ "$SCENARIO" == migration || "$SCENARIO" == lite-existing ]]; then
+          if [[ "$SCENARIO" == migration ]]; then
             curl --fail --silent --show-error --location --retry 3 --retry-max-time 550 --max-time 500 \
               --output "$QA/legacy-0.1.0.exe" \
               'https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.1.0/PanWatch-Windows-x64-setup.exe'
@@ -149,7 +158,7 @@ jobs:
                 }
             '
           fi
-      - name: Verify exact packages in the clean Windows 11 client
+      - name: Verify exact packages in the clean Windows client
         shell: bash
         run: |
           set -euo pipefail
@@ -159,7 +168,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows11-edition-${{ matrix.scenario }}-${{ env.SOURCE_COMMIT }}
+          name: windows-edition-${{ matrix.scenario }}-${{ env.SOURCE_COMMIT }}
           path: |
             ${{ runner.temp }}/panwatch-win11-editions/receipts/*.json
             ${{ runner.temp }}/panwatch-win11-editions/evidence/*.json

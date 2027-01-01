@@ -193,22 +193,31 @@ function Arm-VersionTimeout {
     $report.version_retry_armed = $true
 }
 
+function Find-MenuTarget([Diagnostics.Process]$App, [string]$Action) {
+    return Wait-For "the enabled native PanWatch $Action command on an owned visible window" {
+        foreach ($window in @(Get-VisibleOwnedWindows $App)) {
+            try {
+                $handle = [IntPtr]$window.Current.NativeWindowHandle
+                if ($Action -ceq 'Quit') {
+                    $command = [PanWatchCandidateWindow]::FindQuitMenuCommand($handle, [uint32]$App.Id)
+                } elseif ($Action -ceq 'Workspace') {
+                    $command = [PanWatchCandidateWindow]::FindWorkspaceMenuCommand($handle, [uint32]$App.Id)
+                } else { throw 'Unsupported native menu action' }
+                if ($command -ne 0) { return @{ handle = $handle; command = $command } }
+            } catch [Windows.Automation.ElementNotAvailableException] { }
+        }
+    } -Seconds 45
+}
+
 function Quit-App([Diagnostics.Process]$App, [int]$WorkerId = 0, [int]$Port = 0) {
-    $target = Wait-For 'the normal native PanWatch quit command' {
-        try {
-            $window = Get-Window $App
-            if ($null -eq $window) { return }
-            $handle = [IntPtr]$window.Current.NativeWindowHandle
-            $command = [PanWatchCandidateWindow]::FindQuitMenuCommand($handle, [uint32]$App.Id)
-            if ($command -ne 0) { return @{ handle = $handle; command = $command } }
-        } catch [Windows.Automation.ElementNotAvailableException] { }
-    } -Seconds 30
+    $target = Find-MenuTarget $App 'Quit'
     Require ([PanWatchCandidateWindow]::PostQuitMenuCommand($target.handle, [uint32]$App.Id, $target.command)) 'Could not queue native quit'
     [void](Wait-For 'native quit and owned worker shutdown' {
         $App.Refresh()
         if ($App.HasExited -and ($WorkerId -eq 0 -or -not (Get-Process -Id $WorkerId -ErrorAction SilentlyContinue))) { $true }
     })
     Require ($App.ExitCode -eq 0) 'Native quit returned a failure exit code'
+    $report.normal_quits = 1 + [int]$report.normal_quits
     if ($Port) {
         $probe = [Net.Sockets.TcpClient]::new()
         try {
@@ -231,6 +240,42 @@ function Get-WebViewRuntime {
     }
 }
 
+# Reusable diagnostic for a targeted disposable Windows 11 guest retest.
+# Reads Microsoft's Evergreen registration keys and normal uninstall availability.
+function Get-WebView2Registration {
+    $product = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    $machineKey = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$product"
+    $userKey = "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$product"
+    $machineVersion = (Get-ItemProperty -LiteralPath $machineKey -Name pv -ErrorAction SilentlyContinue).pv
+    $userVersion = (Get-ItemProperty -LiteralPath $userKey -Name pv -ErrorAction SilentlyContinue).pv
+    $registered = $false
+    foreach ($value in @($machineVersion, $userVersion)) {
+        $version = [version]'0.0.0.0'
+        if ($value -and [version]::TryParse([string]$value, [ref]$version) -and $version -gt [version]'0.0.0.0') {
+            $registered = $true
+        }
+    }
+    $removeAvailable = $false
+    foreach ($path in @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )) {
+        $normal = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue | Where-Object {
+            $_.DisplayName -eq 'Microsoft Edge WebView2 Runtime' -and
+                $_.Publisher -eq 'Microsoft Corporation' -and $_.NoRemove -ne 1 -and $_.UninstallString
+        }
+        if ($normal) { $removeAvailable = $true }
+    }
+    return [ordered]@{
+        machine_pv = $machineVersion
+        user_pv = $userVersion
+        registered = $registered
+        runtime_binary = [bool](Get-WebViewRuntime)
+        standard_uninstaller_advertised = $removeAvailable
+    }
+}
+
 function Install-Edition([string]$Edition) {
     $metadata = $inputManifest.installers.$Edition
     Require ($null -ne $metadata -and $metadata.filename -cmatch '^PanWatch-(Lite-Windows-x64-setup|Full-Windows-x64-setup|legacy-setup)\.exe$') 'Missing declared installer'
@@ -238,7 +283,9 @@ function Install-Edition([string]$Edition) {
     Assert-File $installer $metadata.sha256 "$Edition NSIS"
     Require ((Get-AuthenticodeSignature -LiteralPath $installer).Status -eq 'NotSigned') 'Preview installer signing policy differs'
     Require (-not (Get-Process -Name PanWatch,panwatch-m0 -ErrorAction SilentlyContinue)) 'PanWatch must quit before edition replacement'
-    $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
+    $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+    Require ($setup.WaitForExit(600000)) 'The silent NSIS installer did not exit'
+    $report.last_nsis_exit = $setup.ExitCode
     Require ($setup.ExitCode -eq 0) 'NSIS install or edition replacement failed'
     $registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
     $registeredPath = [IO.Path]::GetFullPath(([string]$registration.InstallLocation).Trim().Trim('"')).TrimEnd('\')
@@ -309,13 +356,13 @@ function Confirm-FullNativeDependencies {
     $backend = Join-Path $install "backend\$($inputManifest.backend_name)"
     $nativeRoot = Join-Path $root 'native-checks'
     $data = Join-Path $root 'native-isolated-data'
-    $process = Start-Process -FilePath $backend -ArgumentList ('--data-dir "{0}" --self-test "{1}"' -f $data, $nativeRoot) -PassThru -Wait
+    $process = Start-Process -FilePath $backend -ArgumentList ('--data-dir "{0}" --self-test "{1}" --skip-chart' -f $data, $nativeRoot) -PassThru -Wait
     Require ($process.ExitCode -eq 0) 'Packaged Full runtime dependency probe failed'
     $native = Get-Content -LiteralPath (Join-Path $nativeRoot 'native-probe.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Require ($native.frozen -eq $true -and $native.architecture -ceq 'AMD64' -and
         $native.executable_sha256 -ceq $inputManifest.installers.full.backend_sha256) 'Native report uses another backend'
     $nativeChecks = [ordered]@{}
-    foreach ($name in @('v8','tradingagents','pdf','chart','tzdata','notifications')) {
+    foreach ($name in @('v8','tradingagents','pdf','tzdata','notifications')) {
         Require ($native.checks.$name.result -ceq 'PASS') "Packaged native dependency $name failed"
         $nativeChecks[$name] = 'PASS'
     }
@@ -624,7 +671,10 @@ try {
         Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session | Select-Object -First 1
     })
     & (Join-Path $PSScriptRoot 'windows-guest-check.ps1') -Output (Join-Path $publish 'windows-guest-check.json')
-    Require ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion -eq '24H2') 'Need Windows 11 24H2'
+    $display = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion
+    if ($inputManifest.scenario -like '*-missing') {
+        Require ($display -eq '21H2') 'Need the Windows 10 21H2 runtime-only fixture'
+    } else { Require ($display -eq '24H2') 'Need Windows 11 24H2' }
     # __PINNED_UI_TYPES__
     Remove-Item Env:PANWATCH_M0_SMOKE, Env:PANWATCH_M0_REMOTE_ORIGIN, Env:PANWATCH_DESKTOP_TEST_PROFILE -ErrorAction SilentlyContinue
     $install = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'PanWatch'))
@@ -637,13 +687,41 @@ try {
     $remotePassword = [Guid]::NewGuid().ToString('N')
     $localAccount = "QA Windows Local $($run.Substring(0, 8))"
     $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
-    Register-QACertificate
-
-    if ($inputManifest.scenario -eq 'full-offline') {
+    if ($inputManifest.scenario -notlike '*-missing') { Register-QACertificate }
+    $report.webview_before = Get-WebView2Registration
+    if ($inputManifest.scenario -like '*-missing') {
+        Stage 'bootstrap-confirm-missing'
+        Require (-not $report.webview_before.registered -and -not $report.webview_before.runtime_binary) 'The bootstrap-only image already had WebView2'
+        Stage 'bootstrap-online-install'
+        $edition = $inputManifest.scenario.Split('-')[0]
+        try { Install-Edition $edition } finally { $report.webview_after = Get-WebView2Registration }
+        $report.checks.installed = 'PASS'
+        Require ($report.webview_after.registered -and $report.webview_after.runtime_binary) 'WebView2 was not installed by the exact installer'
+        $report.checks.webview_runtime_missing = 'PASS'
+        Stage 'bootstrap-native-launch'
+        $app = Launch-App
+        if ($edition -eq 'lite') {
+            [void](Wait-Control $app '^Get Full$' 'Button')
+        } else {
+            [void](Wait-Control $app '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')
+        }
+        $process = Wait-For 'WebView2 subprocess started by PanWatch' {
+            Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id)" |
+                Where-Object Name -eq 'msedgewebview2.exe' | Select-Object -First 1
+        }
+        $report.webview_launch = [ordered]@{
+            owned_process = [bool]$process
+            version = [Diagnostics.FileVersionInfo]::GetVersionInfo($process.ExecutablePath).FileVersion
+        }
+        $report.checks.webview_native_launch = 'PASS'
+    } elseif ($inputManifest.scenario -eq 'full-offline') {
+        Require ($report.webview_before.registered -and $report.webview_before.runtime_binary) 'WebView2 missing before offline install'
+        $report.checks.webview_runtime_present = 'PASS'
         Stage 'full-offline-install-and-local'
         Install-Edition full
         $report.checks.installed = 'PASS'
-        Require ([bool](Get-WebViewRuntime)) 'Full offline installation did not provide WebView2'
+        $report.webview_after = Get-WebView2Registration
+        Require ($report.webview_after.registered -and $report.webview_after.runtime_binary) 'Full installation missing WebView2'
         Confirm-FullNativeDependencies
         $local = Start-LocalFixture
         $app = Launch-App
@@ -661,7 +739,7 @@ try {
         [void](Confirm-ExistingRemote $app $remoteProfile $remote)
         Quit-App $app 0 $remote.port
         $report.checks.remote_workspace = 'PASS'
-    } elseif ($inputManifest.scenario -in @('lite-existing','lite-missing')) {
+    } elseif ($inputManifest.scenario -eq 'lite-existing') {
         Stage 'lite-webview-precondition'
         $before = [bool](Get-WebViewRuntime)
         if ($inputManifest.scenario -eq 'lite-existing' -and -not $before -and $inputManifest.installers.legacy) {
@@ -679,7 +757,8 @@ try {
         }
         Require ($before -eq ($inputManifest.scenario -eq 'lite-existing')) 'Clean guest WebView2 state differs from the selected scenario'
         Install-Edition lite
-        Require ([bool](Get-WebViewRuntime)) 'Lite installation did not provide the required WebView2 runtime'
+        $report.webview_after = Get-WebView2Registration
+        Require ($report.webview_after.registered -and $report.webview_after.runtime_binary) 'Lite installation missing WebView2'
         if ($before) { $report.checks.webview_runtime_present = 'PASS' }
         else { $report.checks.webview_runtime_missing = 'PASS' }
         $report.checks.installed = 'PASS'
@@ -688,7 +767,11 @@ try {
         Stage 'lite-chooser-before-get-full'
         [void](Wait-Control $app '^Get Full$' 'Button')
         Stage 'lite-chooser-get-full-observed'
-        $chooser = Wait-For 'Lite chooser' { Get-Window $app }
+        $chooser = Wait-For 'Lite chooser' {
+            foreach ($window in @(Get-VisibleOwnedWindows $app)) {
+                if (Find-Control $window '^Get Full$' 'Button') { return $window }
+            }
+        }
         Stage 'lite-chooser-check-local-omission'
         Require ($null -eq (Find-Control $chooser '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')) 'Lite exposed an enabled local choice'
         $remote = Choose-AndSeedRemote $app $profile

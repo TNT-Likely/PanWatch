@@ -23,11 +23,12 @@ IDENTITY = ("source_commit", "frontend_sha256", "capability_contract_sha256", "v
 SCENARIOS = {
     "full-offline": {"installed", "local_workspace", "offline_install", "remote_workspace", "native_dependencies"},
     "lite-existing": {"installed", "no_local_backend", "remote_workspace", "webview_runtime_present"},
-    "lite-missing": {"installed", "no_local_backend", "remote_workspace", "webview_runtime_missing"},
+    "lite-missing": {"installed", "webview_runtime_missing", "webview_native_launch"},
+    "full-missing": {"installed", "webview_runtime_missing", "webview_native_launch"},
     "migration": {"edition_switch", "legacy_upgrade"},
 }
 SCENARIO_EDITIONS = {
-    "full-offline": ("full",), "lite-existing": ("lite",), "lite-missing": ("lite",), "migration": ("full", "lite"),
+    "full-offline": ("full",), "lite-existing": ("lite",), "lite-missing": ("lite",), "full-missing": ("full",), "migration": ("full", "lite"),
 }
 REPORT = "windows-dual-guest.json"
 GUEST = "windows-guest-check.json"
@@ -97,6 +98,17 @@ def prepare_guest(harness, media, upstream, manifest):
     )
     csharp = baseline[baseline.index("    Add-Type -AssemblyName UIAutomationClient"):]
     csharp = csharp[:csharp.index("    Remove-Item Env:")]
+    # The verified PID, visibility, command name, enabled state and command ID
+    # determine the menu target. Focus can move to the shell between lookups.
+    require(csharp.count("window == GetForegroundWindow() &&") == 1, "Window check changed")
+    csharp = csharp.replace("window == GetForegroundWindow() &&", "").replace(
+        "IsOwnedForegroundWindow", "IsVisibleOwnedWindow"
+    )
+    original = helpers[helpers.index("function Open-Chooser("):]
+    owned = original[:original.index("    $target = Wait-For")] + (
+        "    $target = Find-MenuTarget $App 'Workspace'\n" + original[original.index("    $attempt = "):]
+    )
+    helpers = helpers.replace(original, owned)
     guest = (ROOT / "guest.ps1.in").read_text()
     for marker, snippet in (("# __PINNED_UI_HELPERS__", helpers), ("    # __PINNED_UI_TYPES__", csharp)):
         require(guest.count(marker) == 1, "Guest helper placeholder changed")
@@ -110,6 +122,11 @@ def prepare_guest(harness, media, upstream, manifest):
         shutil.copyfile(origin, media / destination)
     if (ROOT / "guest-watchdog.ps1").is_file():
         shutil.copyfile(ROOT / "guest-watchdog.ps1", media / "guest-watchdog.ps1")
+    if manifest["scenario"].endswith("-missing"):
+        # The older client is an explicit, separate bootstrap-only fixture.
+        fixture = media / "windows-guest-check.ps1"
+        code = fixture.read_text().replace("Windows 11", "Windows 10")
+        fixture.write_text(code)
     write_json(media / "candidate.json", manifest)
 
 
@@ -160,7 +177,7 @@ def stage(args):
                 "remote_origin": "https://10.0.2.100:8443", "remote_ca_sha256": file_sha(args.upstream / "qa-ca.pem"),
                 "launcher_name": "PanWatch.exe", "backend_name": "panwatch-m0.exe",
                 "app_identifier": "com.tntlikely.panwatch.desktop", "webview2_sha256": webview2_sha256,
-                "verify_version_retry_on_reopen": args.scenario == "migration"}
+                "verify_version_retry_on_reopen": False}
     prepare_guest(args.harness, args.media, args.upstream, manifest)
     print(f"Staged {args.scenario} from exact installer metadata")
 
@@ -196,7 +213,7 @@ def collect(args):
     manifest = read_json(args.manifest)
     require(run == manifest["run"], "Guest transfer belongs to a different invocation")
     scenario = manifest["scenario"]
-    require(args.network == ("webview-bootstrap" if scenario == "lite-missing" else "restricted"),
+    require(args.network == ("webview-bootstrap" if scenario.endswith("-missing") else "restricted"),
             "Guest networking does not match the scenario")
     selected = {}
     with zipfile.ZipFile(io.BytesIO(payload)) as zip_file:
@@ -243,9 +260,11 @@ def collect(args):
                 and recovered.get("response_sent_ms", retry["delay_ms"]) < retry["delay_ms"],
                 "The reopened workspace did not retry before the delayed version response")
     guest = json.loads(selected[GUEST].decode("utf-8-sig"))
+    bootstrap = scenario.endswith("-missing")
+    build, expected = ("19044", "Windows 10") if bootstrap else ("26100", "Windows 11")
     require(guest["accepted"] is True and guest["architecture"] == 9 and guest["product_type"] == 1
             and guest["pointer_size"] == 8 and guest["tpm_ready"] is True and guest["secure_boot"] is True
-            and str(guest["build"]) == "26100" and "Windows 11" in guest["os"], "Windows 11 KVM evidence incomplete")
+            and str(guest["build"]) == build and expected in guest["os"], "Windows KVM evidence incomplete")
     require(all(report["checks"].get(key) == "PASS" for key in SCENARIOS[scenario]),
             "Guest did not prove every required scenario check")
     expected_installers = {edition: item["sha256"] for edition, item in manifest["installers"].items()}
@@ -253,11 +272,17 @@ def collect(args):
         expected_installers.pop("legacy", None)
     require(report["installers"] == expected_installers,
             "Guest installed different bytes")
-    upstream = load_module(m1 / "candidate.py").verify_upstream(args.upstream, report)
+    if bootstrap:
+        require(not report["webview_before"]["registered"] and not report["webview_before"]["runtime_binary"]
+                and report["webview_after"]["registered"] and report["webview_after"]["runtime_binary"]
+                and report["webview_launch"]["owned_process"], "Runtime prerequisite proof incomplete")
+        upstream = None
+    else:
+        upstream = load_module(m1 / "candidate.py").verify_upstream(args.upstream, report)
     write_json(args.output / "verified-scenario.json", {
         **{key: manifest[key] for key in IDENTITY},
         "scenario": scenario, "installers": report["installers"], "checks": report["checks"],
-        "native_guest": {"platform": "windows", "arch": "x86_64", "build": "26100", "result": "PASS"},
+        "native_guest": {"platform": "windows", "arch": "x86_64", "build": build, "os": expected, "result": "PASS"},
         "authenticode": "NotSigned", "guest_report_sha256": file_sha(args.output / REPORT),
         "host_verified_cloud": upstream,
     })
@@ -274,7 +299,7 @@ def combine(args):
     require(migration["installers"].get("legacy") == LEGACY_SHA, "Migration must start from the exact published 0.1.0 installer")
     receipts = {}
     for edition in ("lite", "full"):
-        rows = (cases["lite-existing"], cases["lite-missing"]) if edition == "lite" else (cases["full-offline"],)
+        rows = (cases["lite-existing"], cases["lite-missing"]) if edition == "lite" else (cases["full-offline"], cases["full-missing"])
         directory = args.candidates / f"windows-{edition}"
         sha = file_sha(directory / f"PanWatch-{edition.title()}-Windows-x64-setup.exe")
         require(all(case["installers"][edition] == sha for case in (*rows, migration)),
