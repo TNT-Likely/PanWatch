@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows-m1-candidate.json"
+CORE = "windows-m1-core.json"
 GUEST = "windows-guest-check.json"
 IMAGES = {"local-account-window.png", "remote-account-window.png"}
 CHECKS = {
@@ -164,34 +165,27 @@ def verify_capture(name, data):
     require(600 <= width <= 7680 and 400 <= height <= 4320, f"Screenshot dimensions outside expected range for {name}")
 
 
-def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
-    manifest = read_json(manifest_path)
-    require(run == manifest["run"], "Guest serial session belongs to a different QA invocation")
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-        members = archive.infolist()
-        names = {member.filename for member in members}
-        require(len(members) == len(names), "Duplicate candidate evidence ZIP entries")
-        require(REPORT in names and names <= {REPORT, GUEST} | IMAGES, "Unexpected candidate evidence files")
-        require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
-        report = json.loads(archive.read(REPORT))
-        require(report["protocol"] == "panwatch-windows-candidate1" and report["role"] == "windows11-x64-m1-candidate",
-                "Evidence is for a different acceptance stage or platform")
-        require(report["run"] == run and report["manifest_sha256"] == file_sha(manifest_path),
-                "Guest receipt is for a different candidate manifest")
-        require(report["result"] == transfer_status, "Serial status disagrees with candidate receipt")
-        output.mkdir(parents=True, exist_ok=True)
-        for name in names:
-            content = archive.read(name)
-            if name in IMAGES:
-                verify_capture(name, content)
-            (output / name).write_bytes(content)
-    require(report["result"] == "PASS", f"Guest validation stopped at {report['stage']}")
-    require(names == {REPORT, GUEST} | IMAGES, "Passing guest receipt lacks required captures")
-    guest = read_json(output / GUEST)
+def verify_receipt_identity(report, manifest_path, run, role):
+    require(report["protocol"] == "panwatch-windows-candidate1" and report["role"] == role,
+            "Evidence is for a different acceptance stage or platform")
+    require(report["run"] == run and report["manifest_sha256"] == file_sha(manifest_path),
+            "Guest receipt is for a different candidate manifest")
+
+
+def verify_pass(report, manifest, guest, names, stage, checks):
+    require({REPORT, CORE, GUEST} | IMAGES <= names, "Passing guest receipt lacks required captures")
     require(guest["accepted"] and guest["secure_boot"] and guest["architecture"] == 9, "Guest preconditions did not pass")
-    expected_checks = CHECKS | EXTENDED if manifest["extended"] else CHECKS
-    require(report["stage"] == "complete" and report["checks"] == dict.fromkeys(expected_checks, "PASS"),
+    require(report["result"] == "PASS" and report["stage"] == stage and report["checks"] == dict.fromkeys(checks, "PASS"),
             "The guest did not pass each required M1 scenario")
+    expected_installation = {
+        "mode": "current-user-nsis-default",
+        "registry": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch",
+        "location": r"LocalAppData\PanWatch",
+        "clean_before_install": True,
+        "exact_registered_path": True,
+        "no_resource_redirects": True,
+    }
+    require(report["installation"] == expected_installation, "Default clean current-user NSIS registration evidence is missing")
     for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256"):
         require(report["identity"][key] == manifest[key], f"Guest tested a different {key}")
     for key in ("launcher_sha256", "backend_sha256"):
@@ -200,8 +194,38 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
             require(report[key] == manifest[key], f"Guest {key} differs from build metadata")
     require(report["loopback"] == {"static": 200, "no_session": 403, "unrelated_origin": 403, "installed_index_match": True},
             "Desktop same-origin evidence is incomplete")
-    require(report["remote_account"] == f"QA Windows Remote {run[:8]}", "Unexpected remote synthetic account identifier")
-    return report
+    require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}", "Unexpected remote synthetic account identifier")
+
+
+def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
+    manifest = read_json(manifest_path)
+    require(run == manifest["run"], "Guest serial session belongs to a different QA invocation")
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        members = archive.infolist()
+        names = {member.filename for member in members}
+        require(len(members) == len(names), "Duplicate candidate evidence ZIP entries")
+        require(REPORT in names and names <= {REPORT, CORE, GUEST} | IMAGES, "Unexpected candidate evidence files")
+        require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
+        report = json.loads(archive.read(REPORT))
+        verify_receipt_identity(report, manifest_path, run, "windows11-x64-m1-candidate")
+        require(report["result"] == transfer_status, "Serial status disagrees with candidate receipt")
+        output.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            content = archive.read(name)
+            if name in IMAGES:
+                verify_capture(name, content)
+            (output / name).write_bytes(content)
+    core = None
+    if CORE in names:
+        core = read_json(output / CORE)
+        guest = read_json(output / GUEST)
+        verify_receipt_identity(core, manifest_path, run, "windows11-x64-m1-core")
+        verify_pass(core, manifest, guest, names, "core-complete", CHECKS)
+    if report["result"] == "PASS":
+        require(core is not None, "Passing full guest receipt lacks the earlier M1 core checkpoint")
+        checks = CHECKS | EXTENDED if manifest["extended"] else CHECKS
+        verify_pass(report, manifest, guest, names, "complete", checks)
+    return report, core
 
 
 def verify_upstream(upstream_dir, report):
@@ -235,13 +259,18 @@ def collect(args):
     relay = load_asset(args.m0_scripts, "collect-guest-evidence")
     relay.PREFIX = b"PANWATCH_CANDIDATE1 "
     run, result, evidence = relay.read_transfer(args.serial, args.timeout)
-    report = unpack_evidence(evidence, args.manifest, args.output, run, result)
-    upstream = verify_upstream(args.upstream, report)
-    save_json(args.output / "m1-host-result.json", {
-        "role": report["role"], "run": run, "source_commit": report["identity"]["source_commit"],
-        "manifest_sha256": file_sha(args.manifest), "status": "PASS", "upstream": upstream,
-    })
-    print(f"M1 candidate guest and direct upstream verification passed for {run}")
+    report, core = unpack_evidence(evidence, args.manifest, args.output, run, result)
+    if core:
+        upstream = verify_upstream(args.upstream, core)
+        common = {
+            "run": run, "source_commit": core["identity"]["source_commit"],
+            "manifest_sha256": file_sha(args.manifest), "status": "PASS", "upstream": upstream,
+        }
+        save_json(args.output / "m1-core-host-result.json", {"role": core["role"], **common})
+        print(f"M1 core guest checkpoint and direct upstream verification passed for {run}", flush=True)
+    require(report["result"] == "PASS", f"Guest validation stopped at {report['stage']}")
+    save_json(args.output / "m1-host-result.json", {"role": report["role"], **common})
+    print(f"All enabled M1 candidate checks passed for {run}")
 
 
 def main():

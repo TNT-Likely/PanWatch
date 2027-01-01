@@ -13,10 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 46343c6b9b92c2ebcc4b6a1459dcbab6613c3a8a
-  BUILD_RUN_ID: '53084403653'
+  SOURCE_COMMIT: 48e0ef3bf33b8f1281c3d40a531f8d8c15fe6b82
+  BUILD_RUN_ID: '53086128107'
   DESKTOP_VERSION: 0.27.1-rc.5
-  M1_EXTENDED: '0'
+  M1_EXTENDED: '1'
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
@@ -216,9 +216,11 @@ jobs:
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/host-kvm.txt
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/microsoft-media.json
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-m1-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-m1-core.json
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-guest-check.json
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/local-account-window.png
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/remote-account-window.png
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/m1-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/m1-core-host-result.json
           if-no-files-found: warn
           retention-days: 7

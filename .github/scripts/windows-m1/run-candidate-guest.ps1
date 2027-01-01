@@ -378,10 +378,23 @@ function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
     Require ($App.ExitCode -eq 0) 'PanWatch normal quit returned a failure exit code'
 }
 
-function Publish-Receipt {
-    $path = Join-Path $publish 'windows-m1-candidate.json'
-    $json = $report | ConvertTo-Json -Depth 12
+function Write-Receipt([string]$Name, $Data) {
+    $path = Join-Path $publish $Name
+    $json = $Data | ConvertTo-Json -Depth 12
     [IO.File]::WriteAllText($path, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+}
+
+function Publish-CoreReceipt {
+    Stage 'core-complete'
+    $core = [ordered]@{}
+    foreach ($key in $report.Keys) { $core[$key] = $report[$key] }
+    $core.role = 'windows11-x64-m1-core'
+    $core.result = 'PASS'
+    Write-Receipt 'windows-m1-core.json' $core
+}
+
+function Publish-Receipt {
+    Write-Receipt 'windows-m1-candidate.json' $report
     if ($null -eq $serial -or -not $serial.IsOpen) { return }
     $bundle = Join-Path $root 'candidate-evidence.zip'
     Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $bundle
@@ -435,12 +448,42 @@ public static class PanWatchCandidateWindow {
     Require ($inputManifest.app_identifier -match '^[a-zA-Z0-9.-]+$') 'Invalid app identifier'
     $installer = Join-Path $PSScriptRoot 'PanWatch-candidate-setup.exe'
     Assert-File $installer $inputManifest.installer_sha256 'NSIS installer'
-    $install = Join-Path $root 'Program Files\PanWatch'
-    $setup = Start-Process -FilePath $installer -ArgumentList "/S /D=$install" -PassThru -Wait
+    $registryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
+    $install = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'PanWatch'))
+    $userPrefix = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') + '\'
+    $localProfile = Join-Path $env:LOCALAPPDATA $inputManifest.app_identifier
+    Require ($install.StartsWith($userPrefix, [StringComparison]::OrdinalIgnoreCase)) 'Default installer location is outside the clean QA user profile'
+    Require (-not (Test-Path -LiteralPath $registryKey)) 'PanWatch is already registered for the QA user'
+    Require (-not (Test-Path -LiteralPath $install)) 'The default candidate install location is not clean'
+    Require (-not (Test-Path -LiteralPath $localProfile)) 'The normal app profile is not clean'
+    $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
     Require ($setup.ExitCode -eq 0) 'Candidate NSIS installation failed'
-    $script:application = Join-Path $install $inputManifest.launcher_name
-    $backend = Join-Path $install ('backend\' + $inputManifest.backend_name)
-    Require (Test-Path -LiteralPath $script:application -PathType Leaf) 'PanWatch launcher missing from NSIS output'
+    Require (Test-Path -LiteralPath $registryKey) 'NSIS did not register PanWatch for the current user'
+    $registration = Get-ItemProperty -LiteralPath $registryKey
+    Require ($registration.DisplayName -ceq 'PanWatch') 'Installed package is not registered as PanWatch'
+    $registeredRaw = ([string]$registration.InstallLocation).Trim().Trim('"')
+    Require ($registeredRaw -match '^[A-Za-z]:\\') 'Registered InstallLocation is not an absolute drive path'
+    $registeredPath = [IO.Path]::GetFullPath($registeredRaw).TrimEnd('\')
+    Require ([string]::Equals($registeredPath, $install, [StringComparison]::OrdinalIgnoreCase)) 'Registered InstallLocation differs from the default current-user PanWatch directory'
+    $script:application = Join-Path $registeredPath $inputManifest.launcher_name
+    $backendDir = Join-Path $registeredPath 'backend'
+    $backend = Join-Path $backendDir $inputManifest.backend_name
+    $internals = Join-Path $backendDir '_internal'
+    $static = Join-Path $internals 'static'
+    $identityPath = Join-Path $registeredPath 'identity.json'
+    foreach ($itemPath in @($registeredPath, $application, $backendDir, $backend, $internals, $static, $identityPath)) {
+        Require (Test-Path -LiteralPath $itemPath) 'A required registered PanWatch resource was not installed'
+        $item = Get-Item -LiteralPath $itemPath -Force
+        Require (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'A registered PanWatch resource redirects outside its expected path'
+    }
+    $report.installation = [ordered]@{
+        mode = 'current-user-nsis-default'
+        registry = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
+        location = 'LocalAppData\PanWatch'
+        clean_before_install = $true
+        exact_registered_path = $true
+        no_resource_redirects = $true
+    }
     Assert-X64Pe $script:application
     Assert-X64Pe $backend
     $report.launcher_sha256 = Hash-File $script:application
@@ -451,11 +494,10 @@ public static class PanWatchCandidateWindow {
     if ($inputManifest.backend_sha256) {
         Require ($report.backend_sha256 -ceq $inputManifest.backend_sha256) 'Installed backend SHA-256 differs from build evidence'
     }
-    $identity = Get-Content -LiteralPath (Join-Path $install 'identity.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+    $identity = Get-Content -LiteralPath $identityPath -Encoding UTF8 -Raw | ConvertFrom-Json
     foreach ($name in @('source_commit','version','candidate','frontend_sha256','capability_contract_sha256')) {
         Require ([string]$identity.$name -ceq [string]$inputManifest.$name) "Installed identity does not match candidate manifest $name"
     }
-    $static = Join-Path $install 'backend\_internal\static'
     $front = Get-FrontendHash $static
     Require ($front.sha256 -ceq $inputManifest.frontend_sha256) 'Installed frontend fails canonical all-file SHA-256'
     $script:indexSha = Hash-File (Join-Path $static 'index.html')
@@ -469,9 +511,7 @@ public static class PanWatchCandidateWindow {
     $remotePassword = [Guid]::NewGuid().ToString('N')
     $localAccount = "QA Windows Local $($run.Substring(0, 8))"
     $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
-    $localProfile = Join-Path $env:LOCALAPPDATA $inputManifest.app_identifier
     $remoteProfile = Join-Path $root 'remote-profile'
-    Require (-not (Test-Path -LiteralPath $localProfile)) 'The normal app profile is not clean'
 
     Stage 'local-chooser-and-no-key'
     $local = Launch-App
@@ -552,6 +592,7 @@ public static class PanWatchCandidateWindow {
     $report.remote_account = $remoteAccount
     $report.checks.remote_restart_account_readback = 'PASS'
     $report.checks.remote_no_local_business_data = 'PASS'
+    Publish-CoreReceipt
     if ($inputManifest.extended) {
         Stage 'remembered-local-port-conflict'
         $local = Check-PortConflict $localProfile $localWorkspace $localUser $localPassword
