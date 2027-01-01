@@ -22,6 +22,24 @@ function Write-Json([string]$Path, $Object) {
     [IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 }
 
+function Get-CanonicalFrontend([string]$Root) {
+    Require (Test-Path -LiteralPath (Join-Path $Root 'index.html') -PathType Leaf) 'Installed frontend has no index.html'
+    [string[]]$paths = @(Get-ChildItem -LiteralPath $Root -Recurse -Force -File | ForEach-Object {
+        $_.FullName.Substring($Root.Length + 1).Replace('\', '/')
+    })
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    $manifest = [Text.StringBuilder]::new()
+    foreach ($path in $paths) {
+        $digest = (Get-FileHash -LiteralPath (Join-Path $Root $path) -Algorithm SHA256).Hash.ToLowerInvariant()
+        [void]$manifest.Append($digest).Append('  ').Append($path).Append("`n")
+    }
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest.ToString()))
+        return @{ files = $paths.Count; sha256 = [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant() }
+    } finally { $hasher.Dispose() }
+}
+
 function Start-Backend([string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($backend)
     $start.UseShellExecute = $false
@@ -141,8 +159,12 @@ try {
     $backend = Join-Path $installPath 'backend\panwatch-m0.exe'
     Require ((Test-Path -LiteralPath $app -PathType Leaf) -and (Test-Path -LiteralPath $backend -PathType Leaf)) 'Installed launcher or frozen sidecar is missing'
     $identity = Get-Content -LiteralPath (Join-Path $installPath 'identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    Require ($identity.source_commit -eq $SourceCommit -and $identity.frontend_sha256 -eq $FrontendSha256) 'Installed candidate identity differs from the common source or frontend'
     $report.identity = $identity
+    Require ($identity.source_commit -eq $SourceCommit) 'Installed candidate identity differs from the pinned source commit'
+    # The original Windows builder sorted Path objects case-insensitively. Hash
+    # the installed bytes in ordinal path order for the cross-platform comparison.
+    $report.canonical_frontend = Get-CanonicalFrontend (Join-Path $installPath 'backend\_internal\static')
+    Require ($report.canonical_frontend.sha256 -eq $FrontendSha256) 'Installed frontend bytes differ from the common artifact'
     $report.backend_sha256 = (Get-FileHash -LiteralPath $backend -Algorithm SHA256).Hash.ToLowerInvariant()
 
     $nativeEvidence = Join-Path $evidence 'native'

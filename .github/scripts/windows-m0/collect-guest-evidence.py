@@ -23,6 +23,7 @@ EXPECTED_IDENTITY = {
     "frontend_sha256": "10e9c8a8446b1a151d6071d2aaa853385a744912552f5b6e183515a1375e197e",
     "installer_sha256": "3794c804fea0047009dc277a6adf387cbb0e5b7a0f6938ad5460e6ed5c7f9fff",
 }
+WINDOWS_BUNDLE_FRONTEND = "bc0a7eed4583028caea4ed9aab15b0ae779976bd2a07351b851cadbb67c7c7aa"
 ALLOWED = {
     "windows-kvm-result.json",
     "windows-guest-check.json",
@@ -158,9 +159,13 @@ def validate(run, terminal, files):
             and smoke.get("installer_sha256") == EXPECTED_IDENTITY["installer_sha256"]
             and smoke.get("http_restart") == "PASS",
             "installed candidate automation did not pass")
-    for key in ("source_commit", "frontend_sha256"):
-        require(smoke.get("identity", {}).get(key) == EXPECTED_IDENTITY[key],
-                f"installed candidate {key} differs from the pinned input")
+    identity = smoke.get("identity", {})
+    frontend = smoke.get("canonical_frontend", {})
+    require(identity.get("source_commit") == EXPECTED_IDENTITY["source_commit"]
+            and identity.get("frontend_sha256") == WINDOWS_BUNDLE_FRONTEND,
+            "installed candidate metadata differs from the pinned Windows bundle")
+    require(frontend.get("files") == 93 and frontend.get("sha256") == EXPECTED_IDENTITY["frontend_sha256"],
+            "installed frontend bytes differ from the shared artifact")
     position = smoke.get("position", {})
     require(position.get("stock_symbol") == "600987" and position.get("quantity") == 100
             and position.get("cost_price") == 12.25,
