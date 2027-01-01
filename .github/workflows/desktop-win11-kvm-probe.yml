@@ -133,7 +133,7 @@ jobs:
             -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/receipt/client.serial" \
             > "$QA/receipt/qemu.log" 2>&1 &
           vm_pid=$!
-          for cycle in {1..60}; do
+          for cycle in {1..90}; do
             if ! kill -0 "$vm_pid" 2>/dev/null; then
               cat "$QA/receipt/qemu.log"
               exit 1
