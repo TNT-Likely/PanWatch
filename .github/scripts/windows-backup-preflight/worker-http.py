@@ -21,6 +21,12 @@ LISTENER = re.compile(rb"(?m)^M0_LISTENER=(\d{1,5})\r?$")
 RUNTIME = "PANWATCH_DESKTOP_RUNTIME"
 
 
+class RequestTimeout(TimeoutError):
+    def __init__(self, phase):
+        super().__init__(phase)
+        self.phase = phase
+
+
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -38,13 +44,20 @@ def request(port, method, path, headers=None, value=None, timeout=7):
     if value is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(value).encode()
+    phase = "connect"
     try:
+        connection.connect()
+        phase = "send"
         connection.request(method, path, body=data, headers=headers)
+        phase = "response_headers"
         response = connection.getresponse()
+        phase = "response_body"
         body = response.read(16 * 1024 * 1024 + 1)
         if len(body) > 16 * 1024 * 1024:
             raise ValueError("bounded HTTP body")
         return response.status, body, response.getheader("Content-Type"), response.getheader("Content-Security-Policy")
+    except TimeoutError as error:
+        raise RequestTimeout(phase) from error
     finally:
         connection.close()
 
@@ -63,6 +76,8 @@ def each_http(record, name, expected, operation):
     except (OSError, http.client.HTTPException, ValueError) as error:
         entry["result"] = "FAIL"
         entry["exception"] = type(error).__name__
+        if isinstance(error, RequestTimeout):
+            entry["timeout_phase"] = error.phase
         response = None
     entry["duration_ms"] = elapsed(start)
     record[name] = entry
@@ -118,7 +133,7 @@ def auth_and_pat(check, scoped, startup):
     check("mcp_revoked_pat", 401, "POST", "/mcp", only_pat, call)
 
 
-def probe_http(port, production, session, expected_index, record, started):
+def probe_http(port, production, session, expected_index, record, started, protected_checks_before_root):
     scoped = {SESSION_HEADER: session} if production else {}
 
     def check(name, expected, method, path, headers=None, value=None):
@@ -159,6 +174,13 @@ def probe_http(port, production, session, expected_index, record, started):
                 record["scoped_launch_health"]["result"] = "FAIL"
         check("wrong_session_health", 403, "GET", HEALTH, {SESSION_HEADER: secrets.token_urlsafe(32)})
 
+    def protected_checks():
+        check("foreign_origin_root", 403, "GET", "/", {**scoped, "Origin": "https://origin.invalid"})
+        check("scoped_auth_status", 200, "GET", "/api/auth/status", scoped)
+        auth_and_pat(check, scoped, good_health and good_health[0] == 200)
+
+    if production and protected_checks_before_root:
+        protected_checks()
     root = check("installed_index", 200, "GET", "/")
     if root and root[0] == 200:
         observed = hashlib.sha256(root[1]).hexdigest()
@@ -169,12 +191,11 @@ def probe_http(port, production, session, expected_index, record, started):
 
     if production:
         check("no_session_health_after_root", 403, "GET", HEALTH)
-        check("foreign_origin_root", 403, "GET", "/", {**scoped, "Origin": "https://origin.invalid"})
-        check("scoped_auth_status", 200, "GET", "/api/auth/status", scoped)
-        auth_and_pat(check, scoped, good_health and good_health[0] == 200)
+        if not protected_checks_before_root:
+            protected_checks()
 
 
-def run_case(backend, index_hash, directory, production):
+def run_case(backend, index_hash, directory, production, native_firewall, protected_first):
     directory.mkdir()
     data = directory / "本機 Data"
     scratch = directory / "tmp"
@@ -189,8 +210,11 @@ def run_case(backend, index_hash, directory, production):
         session = secrets.token_urlsafe(32)
         environment.update({RUNTIME: "1", "PANWATCH_DESKTOP_SESSION": session})
 
-    command = [str(backend), "--data-dir", str(data), "--port", "0", "--controlled-shutdown", "--offline-fixture"]
-    record = {"production_runtime": production, "protected_session_enabled": bool(session), "http": {}}
+    command = [str(backend), "--data-dir", str(data), "--port", "0", "--controlled-shutdown"]
+    if not native_firewall:
+        command.append("--offline-fixture")
+    record = {"production_runtime": production, "protected_session_enabled": bool(session),
+              "protected_checks_before_root": protected_first, "http": {}}
     started = time.perf_counter()
     port = None
     with log_path.open("wb") as output:
@@ -206,7 +230,7 @@ def run_case(backend, index_hash, directory, production):
                     time.sleep(0.08)
                 record["listener"] = {"result": "PASS" if port else "FAIL", "duration_ms": elapsed(started)}
                 if port:
-                    probe_http(port, production, session, index_hash, record["http"], started)
+                    probe_http(port, production, session, index_hash, record["http"], started, protected_first)
             finally:
                 shutdown = time.perf_counter()
                 sent = False
@@ -249,6 +273,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("work", "install", "receipt", "provenance", "installed-metadata", "published-metadata"):
         parser.add_argument(f"--{key}", type=Path, required=True)
+    parser.add_argument("--native-firewall", action="store_true", help="Run without offline fixture under external executable firewall rules")
     args = parser.parse_args()
     provenance = read_json(args.provenance)
     metadata = read_json(args.installed_metadata)
@@ -265,9 +290,13 @@ def main():
     index_hash = sha(index)
     result = {"role": "rc6-installed-windows-server-worker-http-ab", "source_commit": SOURCE, "version": VERSION,
               "windows_artifact_id": 18382249506, "installed": metadata, "installed_index_sha256": index_hash,
-              "offline_fixture": True, "control_input": "stdin-pipe-explicit-stop", "modes": {}}
-    for label, production in (("unscoped", False), ("desktop", True)):
-        result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production)
+              "offline_fixture": not args.native_firewall, "control_input": "stdin-pipe-explicit-stop", "modes": {}}
+    cases = [("unscoped", False, False), ("desktop", True, False)]
+    if args.native_firewall:
+        cases.append(("desktop-protected-first", True, True))
+    for label, production, protected_first in cases:
+        result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production,
+                                         args.native_firewall, protected_first)
         print(f"{label} installed worker: {result['modes'][label]['result']}", flush=True)
         args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     passed = all(case["result"] == "PASS" for case in result["modes"].values())
