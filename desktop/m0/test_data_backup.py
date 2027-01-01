@@ -238,3 +238,37 @@ def test_upgrade_checkpoint_rejects_links_and_tampering_without_replacing_data(t
     with pytest.raises(BackupError, match="symbolic links"):
         create_upgrade_checkpoint(source_workspace)
     assert not list(tmp_path.glob(".upgrade-checkpoint-*"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS directory junctions are Windows-specific")
+def test_ntfs_junctions_cannot_redirect_backup_or_recovery(tmp_path, source_workspace):
+    def junction(path, target):
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(path), str(target)], check=True)
+
+    unrelated = tmp_path / "unrelated data"
+    unrelated.mkdir()
+    marker = unrelated / "marker.txt"
+    marker.write_text("unrelated fixture")
+
+    linked_workspace = tmp_path / "linked workspace"
+    junction(linked_workspace, source_workspace)
+    with pytest.raises(BackupError, match="real directory"):
+        create_upgrade_checkpoint(linked_workspace)
+
+    nested = source_workspace / "linked directory"
+    junction(nested, unrelated)
+    with pytest.raises(BackupError, match="directory junctions"):
+        create_upgrade_checkpoint(source_workspace)
+
+    data = tmp_path / "installed"
+    transaction = "a" * 32
+    previous = tmp_path / f"installed.before-restore-{transaction}"
+    junction(previous, unrelated)
+    journal = tmp_path / ".installed.restore.json"
+    journal.write_text(json.dumps({"transaction": transaction, "had_data": True}))
+    with workspace_lock(data), pytest.raises(BackupError, match="unexpected paths"):
+        recover_interrupted_restore(data)
+    assert not data.exists()
+    assert journal.is_file()
+    assert previous.is_dir()
+    assert marker.read_text() == "unrelated fixture"

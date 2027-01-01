@@ -107,12 +107,23 @@ _SECRET_CONFIG_FIELD = re.compile(
 )
 
 
+def _is_link(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    # Windows junctions can redirect a directory without appearing as symlinks.
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def _workspace(path: Path) -> Path:
     path = Path(path)
     if not path.name or path.name in {".", ".."}:
         raise BackupError("Select the PanWatch data directory.")
     path = path.parent.resolve(strict=True) / path.name
-    if path.is_symlink() or (path.exists() and not path.is_dir()):
+    if _is_link(path) or (path.exists() and not path.is_dir()):
         raise BackupError("The PanWatch data directory must be a real directory.")
     return path
 
@@ -228,7 +239,7 @@ def _portable_database(path: Path) -> str:
 
 
 def _sqlite_snapshot(database: Path, output: Path) -> None:
-    if database.is_symlink() or not database.is_file():
+    if _is_link(database) or not database.is_file():
         raise BackupError("No PanWatch database exists in this workspace.")
     deadline = time.monotonic() + 60
 
@@ -247,7 +258,7 @@ def _write_snapshot(data: Path, stage: Path) -> list[str]:
     names = [DATABASE]
     if avatar:
         original = data / avatar
-        if original.parent.is_symlink() or original.is_symlink() or not original.is_file():
+        if _is_link(original.parent) or _is_link(original) or not original.is_file():
             raise BackupError("The configured avatar is unavailable.")
         if original.stat().st_size > FILE_LIMITS[avatar]:
             raise BackupError("The configured avatar exceeds the backup size limit.")
@@ -353,7 +364,7 @@ def recover_interrupted_restore(data_dir: Path) -> None:
     journal = data.parent / f".{data.name}.restore.json"
     if not journal.exists():
         return
-    if journal.is_symlink() or not journal.is_file():
+    if _is_link(journal) or not journal.is_file():
         raise BackupError("The local restore record is invalid.")
     try:
         intent = json.loads(journal.read_bytes())
@@ -364,7 +375,7 @@ def recover_interrupted_restore(data_dir: Path) -> None:
     except (TypeError, KeyError, json.JSONDecodeError) as exc:
         raise BackupError("The local restore record is invalid.") from exc
     stage, previous = _restore_paths(data, transaction)
-    if any(path.is_symlink() or (path.exists() and not path.is_dir()) for path in (stage, previous)):
+    if any(_is_link(path) or (path.exists() and not path.is_dir()) for path in (stage, previous)):
         raise BackupError("The interrupted restore has unexpected paths.")
     if not data.exists() and had_data:
         if not previous.exists():
@@ -381,7 +392,7 @@ def recover_interrupted_restore(data_dir: Path) -> None:
 
 def _promote(data: Path, stage: Path, previous: Path, transaction: str) -> str | None:
     journal = data.parent / f".{data.name}.restore.json"
-    if previous.exists() or previous.is_symlink():
+    if previous.exists() or _is_link(previous):
         raise BackupError("A recovery directory with this identity already exists.")
     for path in stage.rglob("*"):
         _sync(path)
@@ -457,8 +468,8 @@ def _copy_checkpoint_files(source: Path, target: Path, *, snapshot: bool) -> dic
             names = [name for name in names if name not in _REBUILDABLE and not name.startswith(f"{DATABASE}.bak.")]
         for name in directories:
             path = origin / name
-            if path.is_symlink():
-                raise BackupError("A recovery directory cannot contain symbolic links.")
+            if _is_link(path):
+                raise BackupError("A recovery directory cannot contain symbolic links or directory junctions.")
             (target / path.relative_to(source)).mkdir(mode=0o700)
         for name in names:
             path = origin / name
@@ -486,7 +497,7 @@ def create_upgrade_checkpoint(data_dir: Path) -> dict:
             return {"recovery_directory": None, "schema_version": None}
         transaction = uuid4().hex
         checkpoint = data.parent / f"{data.name}.upgrade-{transaction}"
-        if checkpoint.exists() or checkpoint.is_symlink():
+        if checkpoint.exists() or _is_link(checkpoint):
             raise BackupError("An upgrade checkpoint with this identity already exists.")
         with tempfile.TemporaryDirectory(prefix=".upgrade-checkpoint-", dir=data.parent) as temporary:
             staged = Path(temporary) / transaction
@@ -521,7 +532,7 @@ def restore_upgrade_checkpoint(data_dir: Path, checkpoint: Path) -> dict:
         raise BackupError("Select a local PanWatch upgrade checkpoint.")
     checkpoint = data.parent / checkpoint.name
     for path in (checkpoint, checkpoint / "data", checkpoint / MANIFEST):
-        if not path.exists() or path.is_symlink():
+        if _is_link(path) or not path.exists():
             raise BackupError("The local PanWatch upgrade checkpoint is incomplete.")
         info = path.stat()
         if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
