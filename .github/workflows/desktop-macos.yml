@@ -241,10 +241,18 @@ jobs:
           $python = "$work/venv/Scripts/python.exe"
           $shared = Join-Path $env:RUNNER_TEMP 'panwatch-frontend'
           $installer = "$work/candidate/PanWatch-Windows-x64-setup.exe"
-          $installDir = "$work/installed"
-          $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installDir") -PassThru -Wait
+          $installKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
+          if (Test-Path -LiteralPath $installKey) { throw 'The Windows runner already has PanWatch installed' }
+          $process = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
           if ($process.ExitCode) { throw "NSIS install failed with exit $($process.ExitCode)" }
-          Copy-Item "$installDir/identity.json" "$work/candidate/identity.json"
+          $registration = Get-ItemProperty -LiteralPath $installKey
+          $installDir = [string]$registration.InstallLocation.Trim('"')
+          $expectedDir = Join-Path $env:LOCALAPPDATA 'PanWatch'
+          if ($installDir -ne $expectedDir -or $registration.MainBinaryName -ne 'PanWatch.exe') {
+            throw "Unexpected current-user NSIS registration: $installDir, $($registration.MainBinaryName)"
+          }
+          Get-ChildItem -LiteralPath $installDir -Name | Set-Content -Encoding utf8 "$work/evidence/installed-entries.txt"
+          Copy-Item -LiteralPath (Join-Path $installDir 'identity.json') "$work/candidate/identity.json"
           & $python desktop/packaging/windows/verify_candidate.py --installed $installDir --installer $installer `
             --frontend-manifest "$shared/identity.json" --output "$work/candidate/windows-candidate.json"
           $os = Get-CimInstance Win32_OperatingSystem
@@ -265,10 +273,11 @@ jobs:
           & $python desktop/m0/test_remote_runtime.py --work-dir "$work/evidence/remote" `
             --expected-frontend "$shared/dist/index.html" --openssl $opensslPath --command $backend
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: windows-x64-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/panwatch-windows/candidate/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
@@ -276,6 +285,7 @@ jobs:
           name: windows-server-x64-evidence-${{ github.sha }}
           path: |
             ${{ runner.temp }}/panwatch-windows/evidence/*.json
+            ${{ runner.temp }}/panwatch-windows/evidence/installed-entries.txt
             ${{ runner.temp }}/panwatch-windows/evidence/python-packages.txt
             ${{ runner.temp }}/panwatch-windows/evidence/native/*
             ${{ runner.temp }}/panwatch-windows/evidence/http/http-probe.json
