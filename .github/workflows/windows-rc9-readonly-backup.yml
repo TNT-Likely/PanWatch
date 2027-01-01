@@ -1,0 +1,97 @@
+name: RC9 Windows Server NTFS ReadOnly backup comparison
+
+on:
+  push:
+    branches: [test/windows-rc9-readonly-backup]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  readonly-backup:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SOURCE_COMMIT: 0de82603ba22ead3a4e2eebc1827c2e76f94bd34
+      BUILD_RUN_ID: '53111310916'
+      WINDOWS_ARTIFACT_ID: '18390228127'
+      EXPECTED_VERSION: '0.27.1-rc.9'
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Bind, install and verify the exact RC9 frozen runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'panwatch-rc9-readonly'
+          $evidence = New-Item -ItemType Directory (Join-Path $work 'evidence')
+          $drive = [IO.Path]::GetPathRoot($work).TrimEnd('\')
+          $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$drive'"
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $os.ProductType -eq 1 -or $disk.FileSystem -ne 'NTFS') {
+            throw 'Expected Windows Server x64 with a local NTFS test workspace'
+          }
+          @{ os = $os.Caption; windows_build = $os.BuildNumber; product_type = $os.ProductType
+             filesystem = $disk.FileSystem; architecture = $env:PROCESSOR_ARCHITECTURE } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'runner.json') -Encoding utf8
+          $inputs = Join-Path $work 'inputs'
+          $provenance = Join-Path $evidence 'build-provenance.json'
+          python .github/scripts/windows-readonly-backup/artifact-inputs.py --repository $env:GITHUB_REPOSITORY `
+            --run-id $env:BUILD_RUN_ID --source-commit $env:SOURCE_COMMIT --output $inputs --receipt $provenance
+          $binding = Get-Content -LiteralPath $provenance -Raw | ConvertFrom-Json
+          if ($binding.artifacts.windows.id -ne [long]$env:WINDOWS_ARTIFACT_ID) { throw 'Windows artifact ID differs' }
+          $installer = Join-Path $inputs 'windows/PanWatch-Windows-x64-setup.exe'
+          $metadata = Get-Content -LiteralPath (Join-Path $inputs 'windows/windows-candidate.json') -Raw | ConvertFrom-Json
+          $expected = Join-Path $env:LOCALAPPDATA 'PanWatch'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
+          if ((Test-Path -LiteralPath $expected) -or (Test-Path -LiteralPath $key)) { throw 'RC9 install target is not clean' }
+          $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "RC9 NSIS returned $($setup.ExitCode)" }
+          $registry = Get-ItemProperty -LiteralPath $key
+          if (([string]$registry.InstallLocation).Trim().Trim('"').TrimEnd('\') -ine $expected -or
+              $registry.MainBinaryName -cne 'PanWatch.exe') { throw 'RC9 registration differs' }
+          $verified = Join-Path $evidence 'installed-identity.json'
+          python desktop/packaging/windows/verify_candidate.py --installed $expected --installer $installer `
+            --frontend-manifest (Join-Path $inputs 'shared/identity.json') --output $verified
+          $identity = Get-Content -LiteralPath $verified -Raw | ConvertFrom-Json
+          foreach ($property in @('source_commit', 'version', 'launcher_sha256', 'backend_sha256', 'frontend_sha256')) {
+            if ($identity.$property -cne $metadata.$property) { throw "RC9 installed $property differs" }
+          }
+          if ($identity.source_commit -cne $env:SOURCE_COMMIT -or $identity.version -cne $env:EXPECTED_VERSION) {
+            throw 'Installed product is a different RC9'
+          }
+          "QA_RC9_READONLY=$work" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "QA_RC9_BACKEND=$(Join-Path $expected 'backend/panwatch-m0.exe')" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Compare clean and ReadOnly seed copies with real maintenance
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_RC9_READONLY
+          $seeds = Join-Path $work 'seeds'
+          python .github/scripts/windows-readonly-backup/seed.py $seeds
+          & .github/scripts/windows-readonly-backup/probe.ps1 -Backend $env:QA_RC9_BACKEND -Seeds $seeds `
+            -Work (Join-Path $work 'private') -Receipt (Join-Path $work 'evidence/readonly-ab.json')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc9-windows-server-readonly-ntfs-evidence
+          path: |
+            ${{ runner.temp }}/panwatch-rc9-readonly/evidence/runner.json
+            ${{ runner.temp }}/panwatch-rc9-readonly/evidence/build-provenance.json
+            ${{ runner.temp }}/panwatch-rc9-readonly/evidence/installed-identity.json
+            ${{ runner.temp }}/panwatch-rc9-readonly/evidence/readonly-ab.json
+          if-no-files-found: warn
+          retention-days: 7
