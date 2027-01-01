@@ -1,6 +1,6 @@
 const copy = {
   en: {
-    workspace: 'Choose a workspace', local: 'On this Mac', remote: 'Remote workspace',
+    workspace: 'Choose a workspace', local: 'Local workspace', remote: 'Remote workspace',
     localHint: 'Keep your data and tasks on this computer.',
     remoteHint: 'Keep tasks running on your PanWatch server.',
     address: 'PanWatch HTTPS address', open: 'Open workspace',
