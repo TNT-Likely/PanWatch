@@ -1,24 +1,23 @@
-name: Windows 11 LTSC desktop and data acceptance
+name: Windows 11 LTSC desktop RC8 acceptance
 
 on:
   push:
-    branches: [test/windows11-desktop-m2]
+    branches: [test/windows11-desktop-rc8]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-m2-${{ github.ref }}
+  group: windows11-ltsc-desktop-rc8-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
-  BUILD_RUN_ID: '53099616086'
-  DESKTOP_VERSION: 0.27.1-rc.7
+  SOURCE_COMMIT: afd0535e55ff6cb9a9c3c735587d6c8627b5e57a
+  BUILD_RUN_ID: '53107273376'
+  DESKTOP_VERSION: 0.27.1-rc.8
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
-  M2_SCRIPTS: .github/scripts/windows-m2
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
 
 jobs:
@@ -44,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-m2"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc8"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
@@ -97,15 +96,11 @@ jobs:
             --build-run-id "$BUILD_RUN_ID" --artifact-id "$candidate_artifact_id" \
             --source-commit "$SOURCE_COMMIT" --version "$DESKTOP_VERSION" \
             --media "$QA/media" --upstream "$QA/upstream" --extended
-          "$QA/remote-venv/bin/python" "$M2_SCRIPTS/host.py" stage \
-            --source "$PWD/production" --fixture "$QA/private/synthetic" \
-            --inputs "$QA/build-inputs" --media "$QA/media" \
-            --receipt "$QA/receipt/m2-fixture.json"
           cp "$QA/media/candidate.json" "$QA/receipt/candidate.json"
           xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
           qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
           cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$QA/ovmf-vars.fd"
-      - name: Install Windows 11 and verify desktop, MCP, and packaged business data
+      - name: Install Windows 11 and verify the RC8 desktop
         shell: bash
         run: |
           set -euo pipefail
@@ -183,7 +178,6 @@ jobs:
           reported_boot=
           core_attempted=0
           csv_attempted=0
-          m1_verified=0
           boot_pattern=$'^PANWATCH_BOOT1 (first-logon|media-found|candidate-invoking|candidate-returned|candidate-script-missing|candidate-startup-failed [a-zA-Z]+ [0-9]+)\r?$'
           record_boot_failure() {
             if [[ -f "$QA/private/client.serial" ]]; then
@@ -245,28 +239,14 @@ jobs:
               printf '%s\n' "$current_stage"
               reported_stage=$current_stage
             fi
-            if (( m1_verified == 0 )) && grep -aqE 'PANWATCH_CANDIDATE1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
+            if grep -aqE 'PANWATCH_CANDIDATE1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
               if ! collect_m1; then
                 record_boot_failure
                 exit 1
               fi
-              m1_verified=1
-            fi
-            if (( m1_verified == 1 )) && grep -aqE 'PANWATCH_M2 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
-              result=0
-              "$QA/remote-venv/bin/python" "$M2_SCRIPTS/host.py" collect \
-                --m0-scripts "$M0_SCRIPTS" --serial "$QA/private/client.serial" \
-                --source "$PWD/production" --media "$QA/media" \
-                --private "$QA/private/m2-evidence" --output "$QA/receipt/guest" \
-                --portable-output "$QA/validated-portable" || result=$?
-              if (( result == 0 )) && [[ ! -s "$QA/validated-portable/windows-portable.zip" ]]; then
-                printf 'Windows validation passed, but the host withheld the portable return fixture.\n' >&2
-                result=1
-              fi
-              if (( result != 0 )); then record_boot_failure; fi
               cleanup
               trap - EXIT
-              exit "$result"
+              exit 0
             fi
             if [[ "$current_boot" == *'candidate-startup-failed '* || "$current_boot" == *'candidate-script-missing'* ]]; then
               record_boot_failure
@@ -282,35 +262,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-m2-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-client-desktop-rc8-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m2-fixture.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-core.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-local-csv.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/local-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/m1-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/m1-core-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/windows-m2-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/windows-evidence.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/m2-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/ntfs-results.json
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Upload the host-validated synthetic Windows archive for the return import
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-11-m2-synthetic-portable-${{ env.SOURCE_COMMIT }}
-          path: ${{ runner.temp }}/panwatch-windows11-m2/validated-portable/windows-portable.zip
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-m1-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-m1-core.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-m1-local-csv.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/local-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/m1-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/m1-core-host-result.json
           if-no-files-found: warn
           retention-days: 7

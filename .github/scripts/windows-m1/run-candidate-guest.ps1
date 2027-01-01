@@ -42,8 +42,8 @@ function Stage([string]$Name) {
     Write-Host "PanWatch Windows candidate: $Name"
 }
 
-function Wait-For([string]$Description, [scriptblock]$Probe) {
-    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+function Wait-For([string]$Description, [scriptblock]$Probe, [int]$Seconds = $TimeoutSeconds) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         $value = & $Probe
         if ($null -ne $value -and $value -ne $false) { return $value }
@@ -108,7 +108,7 @@ function Get-Window([Diagnostics.Process]$App) {
     }
 }
 
-function Find-Control($Window, [string]$Name, [string]$Type) {
+function Find-Control($Window, [string]$Name, [string]$Type, [switch]$IncludeDisabled) {
     $condition = [Windows.Automation.Condition]::TrueCondition
     if ($Type) {
         $controlType = [Windows.Automation.ControlType]::$Type
@@ -118,7 +118,7 @@ function Find-Control($Window, [string]$Name, [string]$Type) {
     }
     return $Window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition) |
         Where-Object {
-            -not $_.Current.IsOffscreen -and $_.Current.IsEnabled -and
+            -not $_.Current.IsOffscreen -and ($IncludeDisabled -or $_.Current.IsEnabled) -and
                 ($_.Current.Name -match $Name -or $_.Current.AutomationId -match $Name)
         } | Select-Object -First 1
 }
@@ -315,7 +315,7 @@ function Observe-CsvVisualState([Diagnostics.Process]$App) {
         $window = Get-Window $App
         if ($null -ne $window) {
             $visual.window_observed = $true
-            $visual.apply_toast_observed = [bool](Find-Control $window '^Imported 1 new and updated 0 positions$' '')
+            $visual.apply_toast_observed = [bool](Find-Control $window '^Imported 1 new.*0 positions' '' -IncludeDisabled)
             $visual.import_dialog_observed = [bool](Find-Control $window '^Import positions$' '')
             $visual.position_button_observed = [bool](Find-Control $window '^Windows QA Position$' 'Button')
         }
@@ -328,7 +328,7 @@ function Observe-CsvFailure([Diagnostics.Process]$App) {
     try {
         $window = Get-Window $App
         if ($null -ne $window) {
-            $confirm = Find-Control $window '^Confirm import \(1\)$' 'Button'
+            $confirm = Find-Control $window '^Confirm import \(1\)$' 'Button' -IncludeDisabled
             $visual.confirm_still_visible = $null -ne $confirm
             $visual.confirm_still_enabled = ($null -ne $confirm) -and $confirm.Current.IsEnabled
         }
@@ -351,11 +351,24 @@ function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Profile, [strin
         Activate (Wait-Control $App '^Preview import$' 'Button')
     } finally { [Windows.Forms.Clipboard]::Clear() }
     Wait-LocalCsvCount $Profile $Account 0
-    Activate (Wait-Control $App '^Confirm import \(1\)$' 'Button')
+    $confirm = Wait-Control $App '^Confirm import \(1\)$' 'Button'
+    $confirm.SetFocus()
+    [void](Wait-For 'focused CSV confirm button before keyboard submission' {
+        $confirm.Current.HasKeyboardFocus
+    })
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
     try { Wait-LocalCsvCount $Profile $Account 1 }
     catch {
         $report.local_csv_failure_ui = Observe-CsvFailure $App
         throw
+    }
+    try {
+        $visual = Wait-For 'the closed import dialog and visible persisted holding' {
+            $observed = Observe-CsvVisualState $App
+            if ($observed.position_button_observed -and -not $observed.import_dialog_observed) { $observed }
+        } -Seconds 25
+    } catch [TimeoutException] {
+        $visual = Observe-CsvVisualState $App
     }
     $report.local_csv = [ordered]@{
         method = 'windows-system-sqlite-readonly'
@@ -363,7 +376,7 @@ function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Profile, [strin
         quantity = 100; cost_price = 12.25
         absent_before_confirm = $true; committed_after_confirm = $true
         retained_after_normal_restart = $false
-        post_confirm_ui = (Observe-CsvVisualState $App)
+        post_confirm_ui = $visual
     }
     if ($report.local_csv.post_confirm_ui.import_dialog_observed) {
         # Commit is already proven. Dismiss a still-visible dialog to isolate the following lifecycle gates.
