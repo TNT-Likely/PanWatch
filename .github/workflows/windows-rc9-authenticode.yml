@@ -1,8 +1,8 @@
-name: RC7 Windows Authenticode unsigned rejection
+name: RC9 Windows Authenticode unsigned rejection
 
 on:
   push:
-    branches: [test/windows-rc7-authenticode]
+    branches: [test/windows-rc9-authenticode]
 
 permissions:
   contents: read
@@ -13,8 +13,8 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 8
     env:
-      SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
-      BUILD_RUN_ID: '53099616086'
+      SOURCE_COMMIT: 0de82603ba22ead3a4e2eebc1827c2e76f94bd34
+      BUILD_RUN_ID: '53111310916'
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     defaults:
@@ -32,32 +32,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $work = (Join-Path $env:RUNNER_TEMP "panwatch-rc7-authenticode")
+          $work = (Join-Path $env:RUNNER_TEMP "panwatch-rc9-authenticode")
           New-Item -ItemType Directory (Join-Path $work 'evidence') | Out-Null
           $name = "windows-x64-candidate-$env:SOURCE_COMMIT"
           $collection = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN_ID/artifacts?per_page=100" | ConvertFrom-Json
           $windows = @($collection.artifacts | Where-Object { $_.name -ceq $name -and -not $_.expired })
-          if ($windows.Count -ne 1) { throw 'Expected one Windows artifact from the fixed RC7 paired build' }
+          if ($windows.Count -ne 1) { throw 'Expected one Windows artifact from the fixed RC9 paired build' }
           $artifactId = [string]$windows[0].id
+          if ($artifactId -cne '18390228127') { throw 'Unexpected RC9 Windows artifact ID.' }
           $fetch = @(
             '--repository', $env:GITHUB_REPOSITORY, '--run-id', $env:BUILD_RUN_ID,
             '--source-commit', $env:SOURCE_COMMIT, '--windows-artifact-id', $artifactId,
             '--output', (Join-Path $work 'inputs'), '--receipt', (Join-Path $work 'evidence/build-provenance.json')
           )
           python .github/scripts/windows-backup-preflight/artifact-inputs.py @fetch
-      - name: Require native rejection of the exact unsigned RC7 installer
+      - name: Require native rejection of the exact unsigned RC9 installer
         run: |
           $ErrorActionPreference = 'Stop'
-          $work = Join-Path $env:RUNNER_TEMP 'panwatch-rc7-authenticode'
+          $work = Join-Path $env:RUNNER_TEMP 'panwatch-rc9-authenticode'
           $report = Join-Path $work 'evidence/authenticode.json'
           $installer = Join-Path $work 'inputs/windows/PanWatch-Windows-x64-setup.exe'
           $build = Get-Content -LiteralPath (Join-Path $work 'evidence/build-provenance.json') -Raw | ConvertFrom-Json
-          if ($build.artifacts.windows.id -ne 18386077400) { throw 'The producer artifact is not the original RC7.' }
+          if ($build.artifacts.windows.id -ne 18390228127) { throw 'The producer artifact is not the original RC9.' }
           $rejected = $false
           try {
             # Only a nonmatching synthetic pin for the negative path. No certificate is created or trusted.
             & .github/scripts/windows-authenticode/verify.ps1 -Installer $installer -Receipt $report `
-              -ExpectedInstallerSha256 'c1de056c8f15360e59b88e07d623b3b1d157fd649536f8ec448aec7926f0062b' `
+              -ExpectedInstallerSha256 '0c9d1fa2cac87ddb8ed3b8dfe673532eab1004c49527db7cec17d56c32641e8c' `
               -ExpectedSignerSha256 ('f' * 64)
           } catch {
             if ($_.Exception.Message -ne 'The installer does not pass Windows Authenticode verification.') { throw }
@@ -69,27 +70,27 @@ jobs:
               $proof.embedded_signature -ne $false -or $proof.signer_leaf_sha256_matches -ne $false -or
               $proof.timestamp_certificate_present -ne $false -or $os.ProductType -eq 1 -or
               $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
-            throw 'The exact RC7 installer did not yield the expected unsigned rejection.'
+            throw 'The exact RC9 installer did not yield the expected unsigned rejection.'
           }
-          if ($null -ne $proof.sdk_signtool_version -and
-              ($proof.sdk_signtool_exit_code -ne 1 -or -not $proof.sdk_signtool_reported_unsigned)) {
+          if ($null -eq $proof.sdk_signtool_version -or
+              $proof.sdk_signtool_exit_code -ne 1 -or -not $proof.sdk_signtool_reported_unsigned) {
             throw 'SDK SignTool did not independently identify the installer as unsigned.'
           }
           $proof | Add-Member -NotePropertyName result -NotePropertyValue PASS
-          $proof | Add-Member -NotePropertyName case -NotePropertyValue 'original unsigned rc7 rejected'
+          $proof | Add-Member -NotePropertyName case -NotePropertyValue 'original unsigned rc9 rejected'
           $proof | Add-Member -NotePropertyName windows_os -NotePropertyValue $os.Caption
           $proof | Add-Member -NotePropertyName windows_build -NotePropertyValue $os.BuildNumber
           $proof | Add-Member -NotePropertyName signed_positive_sample -NotePropertyValue 'NOT_RUN'
           $proof | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding utf8
-          Write-Host 'Exact unsigned RC7 installer was rejected by the Windows signature gate.'
+          Write-Host 'Exact unsigned RC9 installer was rejected by the Windows signature gate.'
           # The native verifier's expected nonzero exit must not become the workflow step result.
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-rc7-authenticode-negative
+          name: windows-rc9-authenticode-negative
           path: |
-            ${{ runner.temp }}/panwatch-rc7-authenticode/evidence/build-provenance.json
-            ${{ runner.temp }}/panwatch-rc7-authenticode/evidence/authenticode.json
+            ${{ runner.temp }}/panwatch-rc9-authenticode/evidence/build-provenance.json
+            ${{ runner.temp }}/panwatch-rc9-authenticode/evidence/authenticode.json
           if-no-files-found: warn
           retention-days: 7
