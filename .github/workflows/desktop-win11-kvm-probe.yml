@@ -1,21 +1,21 @@
-name: Windows 11 LTSC desktop RC8 acceptance
+name: Windows 11 LTSC desktop RC9 acceptance
 
 on:
   push:
-    branches: [test/windows11-desktop-rc8]
+    branches: [test/windows11-desktop-rc9]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-rc8-${{ github.ref }}
+  group: windows11-ltsc-desktop-rc9-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: afd0535e55ff6cb9a9c3c735587d6c8627b5e57a
-  BUILD_RUN_ID: '53107273376'
-  DESKTOP_VERSION: 0.27.1-rc.8
+  SOURCE_COMMIT: 0de82603ba22ead3a4e2eebc1827c2e76f94bd34
+  BUILD_RUN_ID: '53111310916'
+  DESKTOP_VERSION: 0.27.1-rc.9
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
@@ -23,7 +23,7 @@ env:
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-rc8"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc9"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
@@ -90,13 +90,13 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          for _ in {1..60}; do
+          for _ in {1..90}; do
             state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" \
               --jq 'if .status == "completed" then .conclusion else "pending" end') || state=pending
             case "$state" in
               success) break ;;
               pending) sleep 10 ;;
-              *) printf 'Paired RC8 build finished with %s.\n' "$state" >&2; exit 1 ;;
+              *) printf 'Paired RC9 build finished with %s.\n' "$state" >&2; exit 1 ;;
             esac
           done
           [[ "$state" == success ]]
@@ -115,7 +115,7 @@ jobs:
           xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
           qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
           cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$QA/ovmf-vars.fd"
-      - name: Install Windows 11 and verify the RC8 desktop
+      - name: Install Windows 11 and verify the RC9 desktop
         shell: bash
         run: |
           set -euo pipefail
@@ -277,21 +277,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-rc8-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-client-desktop-rc9-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-m1-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-m1-core.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/windows-m1-local-csv.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/local-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/m1-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-rc8/receipt/m1/m1-core-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/windows-m1-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/windows-m1-core.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/windows-m1-local-csv.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/local-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/local-csv-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/m1-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc9/receipt/m1/m1-core-host-result.json
           if-no-files-found: warn
           retention-days: 7

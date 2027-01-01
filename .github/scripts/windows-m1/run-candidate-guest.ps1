@@ -108,7 +108,7 @@ function Get-Window([Diagnostics.Process]$App) {
     }
 }
 
-function Find-Control($Window, [string]$Name, [string]$Type, [switch]$IncludeDisabled) {
+function Find-Control($Window, [string]$Name, [string]$Type, [switch]$IncludeDisabled, [switch]$IncludeOffscreen) {
     $condition = [Windows.Automation.Condition]::TrueCondition
     if ($Type) {
         $controlType = [Windows.Automation.ControlType]::$Type
@@ -118,7 +118,7 @@ function Find-Control($Window, [string]$Name, [string]$Type, [switch]$IncludeDis
     }
     return $Window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition) |
         Where-Object {
-            -not $_.Current.IsOffscreen -and ($IncludeDisabled -or $_.Current.IsEnabled) -and
+            ($IncludeOffscreen -or -not $_.Current.IsOffscreen) -and ($IncludeDisabled -or $_.Current.IsEnabled) -and
                 ($_.Current.Name -match $Name -or $_.Current.AutomationId -match $Name)
         } | Select-Object -First 1
 }
@@ -317,7 +317,18 @@ function Observe-CsvVisualState([Diagnostics.Process]$App) {
             $visual.window_observed = $true
             $visual.apply_toast_observed = [bool](Find-Control $window '^Imported 1 new.*0 positions' '' -IncludeDisabled)
             $visual.import_dialog_observed = [bool](Find-Control $window '^Import positions$' '')
-            $visual.position_button_observed = [bool](Find-Control $window '^Windows QA Position$' 'Button')
+            if (-not $visual.import_dialog_observed) {
+                $position = Find-Control $window '^Windows QA Position$' 'Button' -IncludeOffscreen
+                if ($position) {
+                    $pattern = $null
+                    if ($position.Current.IsOffscreen -and
+                        $position.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) {
+                        try { $pattern.ScrollIntoView() }
+                        catch [InvalidOperationException] { }
+                    }
+                    $visual.position_button_observed = -not $position.Current.IsOffscreen
+                }
+            }
         }
     } catch [Windows.Automation.ElementNotAvailableException] { }
     return $visual
@@ -391,9 +402,36 @@ function Choose-Remote([Diagnostics.Process]$App) {
 }
 
 function Open-Chooser([Diagnostics.Process]$App) {
-    [void](Wait-For 'focused PanWatch window before workspace switch' { Get-Window $App })
-    [Windows.Forms.SendKeys]::SendWait('^,')
-    [void](Wait-Control $App '^Open workspace$' 'Button')
+    $seconds = 30
+    $target = Wait-For 'enabled PanWatch > Workspace menu on the foreground application window' {
+        try {
+            $window = Get-Window $App
+            if ($null -eq $window) { return }
+            $handle = [IntPtr]$window.Current.NativeWindowHandle
+            $command = [PanWatchCandidateWindow]::FindWorkspaceMenuCommand($handle, [uint32]$App.Id)
+            if ($command -ne 0) { return @{ handle = $handle; command = $command } }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    } $seconds
+    $attempt = [ordered]@{
+        stage = $report.stage
+        action = 'native_panwatch_workspace_menu'
+        menu_command_id = $target.command
+        command_queued = $false
+        chooser_confirmed = $false
+    }
+    if (-not $report.Contains('workspace_menu_attempts')) { $report.workspace_menu_attempts = @() }
+    $report.workspace_menu_attempts += $attempt
+    Require ([PanWatchCandidateWindow]::PostWorkspaceMenuCommand($target.handle, [uint32]$App.Id, $target.command)) 'Could not queue the verified native Workspace menu command'
+    $attempt.command_queued = $true
+    [void](Wait-For 'native PanWatch Workspace chooser in the foreground' {
+        try {
+            $window = Get-Window $App
+            if ($null -ne $window -and $window.Current.Name -match '^PanWatch (?:Workspace|\u5de5\u4f5c\u533a)$') {
+                Find-Control $window '^(?:Open workspace|\u6253\u5f00\u5de5\u4f5c\u533a)$' 'Button'
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    } $seconds)
+    $attempt.chooser_confirmed = $true
 }
 
 function Check-PortConflict([string]$Profile, $Workspace, [string]$User, [string]$Password, [string]$Account) {
@@ -445,6 +483,7 @@ function Assert-SameProfileSwitch([string]$Profile, [string]$LocalUser, [string]
 function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
     $worker = Get-Process -Id $WorkerId -ErrorAction SilentlyContinue
     Require ($null -ne $worker) 'The owned worker was absent before explicit quit'
+    [void]$worker.Handle
     $attempt = [ordered]@{
         stage = $report.stage
         action = 'native_panwatch_menu'
@@ -621,7 +660,7 @@ public static class PanWatchCandidateWindow {
                actualOwner == owner;
     }
 
-    public static uint FindQuitMenuCommand(IntPtr window, uint owner) {
+    private static uint FindMenuCommand(IntPtr window, uint owner, string english, string chinese) {
         if (!IsOwnedForegroundWindow(window, owner)) return 0;
         IntPtr bar = GetMenu(window);
         if (bar == IntPtr.Zero) return 0;
@@ -630,8 +669,8 @@ public static class PanWatchCandidateWindow {
             IntPtr menu = GetSubMenu(bar, top);
             if (menu == IntPtr.Zero) return 0;
             for (int row = 0; row < GetMenuItemCount(menu); row++) {
-                string label = MenuLabel(menu, row);
-                if (label != "Quit PanWatch" && label != "\u9000\u51fa PanWatch") continue;
+                string label = MenuLabel(menu, row).TrimEnd('.', '\u2026').TrimEnd();
+                if (label != english && label != chinese) continue;
                 uint flags = GetMenuState(menu, (uint)row, ByPosition);
                 uint id = GetMenuItemID(menu, row);
                 if ((flags & DisabledOrGrayed) == 0 && id > 0 && id < 0xF000) return id;
@@ -642,10 +681,26 @@ public static class PanWatchCandidateWindow {
         return 0;
     }
 
-    public static bool PostQuitMenuCommand(IntPtr window, uint owner, uint commandId) {
-        if (commandId == 0 || FindQuitMenuCommand(window, owner) != commandId) return false;
+    public static uint FindQuitMenuCommand(IntPtr window, uint owner) {
+        return FindMenuCommand(window, owner, "Quit PanWatch", "\u9000\u51fa PanWatch");
+    }
+
+    public static uint FindWorkspaceMenuCommand(IntPtr window, uint owner) {
+        return FindMenuCommand(window, owner, "Workspace", "\u5de5\u4f5c\u533a");
+    }
+
+    private static bool PostVerifiedMenuCommand(IntPtr window, uint commandId, uint verifiedId) {
+        if (commandId == 0 || commandId != verifiedId) return false;
         // Menu invocation uses a zero high word and zero lParam. Muda resolves the low-word ID.
         return PostMessage(window, MenuCommand, new IntPtr((int)commandId), IntPtr.Zero);
+    }
+
+    public static bool PostQuitMenuCommand(IntPtr window, uint owner, uint commandId) {
+        return PostVerifiedMenuCommand(window, commandId, FindQuitMenuCommand(window, owner));
+    }
+
+    public static bool PostWorkspaceMenuCommand(IntPtr window, uint owner, uint commandId) {
+        return PostVerifiedMenuCommand(window, commandId, FindWorkspaceMenuCommand(window, owner));
     }
 }
 
@@ -794,6 +849,10 @@ public static class PanWatchCsvReadback {
     Stage 'local-csv-import'
     Import-SyntheticCsv $local $localProfile $localAccount
     $report.checks.local_csv_preview_apply = 'PASS'
+    if (-not $report.local_csv.post_confirm_ui.import_dialog_observed) {
+        try { Capture-Window $local 'local-csv-window.png' }
+        catch { Write-Warning 'Could not capture the synthetic CSV portfolio workspace.' }
+    }
     Stage 'local-hide-reopen-quit'
     $localWorker = Wait-For 'owned packaged backend' { Get-Worker $local }
     $window = Wait-For 'visible local workbench before close' { Get-Window $local }

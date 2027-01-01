@@ -25,6 +25,7 @@ CORE = "windows-m1-core.json"
 LOCAL_CSV = "windows-m1-local-csv.json"
 GUEST = "windows-guest-check.json"
 IMAGES = {"local-account-window.png", "remote-account-window.png"}
+OPTIONAL_IMAGES = {"local-csv-window.png"}
 CHECKS = {
     "windows_11_24h2_x64",
     "exact_nsis_and_resources",
@@ -249,7 +250,8 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status, *, c
             require(names == core_names, "Unexpected core checkpoint files")
             require(transfer_status == "PASS", "Core checkpoint serial status must pass")
         else:
-            require(REPORT in names and names <= {REPORT, LOCAL_CSV} | core_names, "Unexpected candidate evidence files")
+            require(REPORT in names and names <= {REPORT, LOCAL_CSV} | core_names | OPTIONAL_IMAGES,
+                    "Unexpected candidate evidence files")
         require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
         files = {name: archive.read(name) for name in names}
     report = None
@@ -271,7 +273,7 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status, *, c
         verify_pass(report, manifest, guest, names, "complete", checks)
     if LOCAL_CSV in names:
         verify_csv_checkpoint(files[LOCAL_CSV], manifest_path, manifest, run)
-    for name in names & IMAGES:
+    for name in names & (IMAGES | OPTIONAL_IMAGES):
         verify_capture(name, files[name])
     output.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
