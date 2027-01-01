@@ -50,14 +50,12 @@ body:
         - Internationalization and documentation / 国际化与文档
         - Developer experience / 开发体验
         - Other
-    validations:
-      required: true
   - type: checkboxes
     id: checks
     attributes:
       label: Checklist / 检查清单
       options:
         - label: I searched existing issues and discussions. / 我已搜索现有 Issue 和讨论。
-          required: true
+          required: false
         - label: This request does not contain private portfolio data or credentials. / 本建议不包含持仓隐私数据或凭据。
           required: true
