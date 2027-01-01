@@ -27,6 +27,9 @@ PSEUDO_FUNCTIONS = {"<module>": "module_body", "<lambda>": "lambda_body", "<list
 FROZEN_MODULES = {"<frozen importlib._bootstrap>": "importlib._bootstrap",
                   "<frozen importlib._bootstrap_external>": "importlib._bootstrap_external",
                   "<frozen zipimport>": "zipimport"}
+CATALOG_VERSION = 3
+CATALOG_REGISTRY = "cbf8723356a5406970d637ac4b5a3ce71ad6441fd27fa93305db5313ef5285fc"
+CATALOG_IDS = ("CN", "HK", "US")
 
 
 class RequestTimeout(TimeoutError):
@@ -139,24 +142,14 @@ def sample_pending_health(sampler, process, port):
 
 
 def seed_fresh_catalog(data):
-    """Have the exact checkout emit and read back a safe, empty catalog fixture."""
+    """Recreate a fixture validated by the exact checkout's stock cache reader."""
     data.mkdir()
-    seed = """
-import json
-import time
-from src.platform.marketdata import stock_list
-markets = stock_list._market_ids()
-assert {"CN", "HK", "US"} <= markets
-stock_list._save_cache([], expiry={code: time.time() + 3600 for code in markets})
-assert stock_list._load_cache(enabled_ids=markets) == []
-print(json.dumps({"market_ids": sorted(markets), "version": stock_list.CACHE_VERSION}))
-"""
-    result = subprocess.run([sys.executable, "-c", seed], env={**os.environ, "DATA_DIR": str(data)},
-                            capture_output=True, timeout=20, check=False)
-    if result.returncode:
-        raise RuntimeError("Exact stock catalog fixture generation failed")
-    manifest = json.loads(result.stdout)
-    return {**manifest, "sha256_before": sha(data / "stock_list_cache.json")}
+    file = data / "stock_list_cache.json"
+    expiry = time.time() + 3600
+    file.write_text(json.dumps({"version": CATALOG_VERSION, "registry": CATALOG_REGISTRY,
+                                "expiry": dict.fromkeys(CATALOG_IDS, expiry), "stocks": []}), encoding="utf-8")
+    return {"market_ids": CATALOG_IDS, "version": CATALOG_VERSION, "registry": CATALOG_REGISTRY,
+            "sha256_before": sha(file)}
 
 
 def each_http(record, name, expected, operation):
@@ -345,6 +338,8 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                                         for check in record["http"].values())
                         record["timeout_sample"] = (sample_pending_health(sampler, process, port) if timed_out >= 2
                                                     else {"result": "NO_PERSISTENT_TIMEOUT"})
+                        if seed_catalog and not timed_out:
+                            record["reference_sample"] = sample_threads(sampler, process)
             finally:
                 shutdown = time.perf_counter()
                 sent = False

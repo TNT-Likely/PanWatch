@@ -51,9 +51,9 @@ jobs:
              filesystem = $disk.FileSystem; architecture = $env:PROCESSOR_ARCHITECTURE; validator_cpython = '3.11.16'
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'evidence/runner.json') -Encoding utf8
           $packages = Get-Content desktop/packaging/macos/requirements-resolved.txt |
-            Where-Object { $_ -match '^(annotated-doc|annotated-types|anyio|certifi|click|fastapi|h11|httpcore|httpx|idna|pydantic|pydantic-core|pyyaml|sniffio|starlette|typing-extensions|typing-inspection|tzdata|uvicorn|websockets|zstandard)==' }
+            Where-Object { $_ -match '^(annotated-doc|annotated-types|anyio|click|fastapi|h11|idna|pydantic|pydantic-core|sniffio|starlette|typing-extensions|typing-inspection|uvicorn|websockets|zstandard)==' }
           $packages += Get-Content desktop/packaging/windows/requirements-resolved.txt | Where-Object { $_ -match '^colorama==' }
-          if ($packages.Count -ne 22) { throw 'Expected the exact runtime pins for the source control' }
+          if ($packages.Count -ne 17) { throw 'Expected the exact runtime pins for the source control' }
           uv pip install --python $python @packages
           'py-spy==0.4.1 --hash=sha256:d92e522bd40e9bf7d87c204033ce5bb5c828fca45fa28d970f58d71128069fdc' |
             Set-Content -LiteralPath (Join-Path $work 'sampler-requirements.txt') -Encoding ascii
