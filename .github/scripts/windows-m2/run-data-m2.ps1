@@ -47,6 +47,7 @@ function Assert-McpLifecycle([string]$Profile, [string]$Principal, [string]$Cred
     $address = "http://127.0.0.1:$($space.port)/mcp"
     $denied = Invoke-Mcp $address '' 'tools/list' 2 @{}
     Require ($denied.status -eq 401) 'The external MCP endpoint accepted a request without a token'
+    Activate (Wait-Control $initial '^Account and settings$' 'Button')
     Activate (Wait-Control $initial '^MCP$' 'Hyperlink')
     Set-Field (Wait-Control $initial '(?i)^Purpose, for example' 'Edit') 'Windows synthetic read'
     Activate (Wait-Control $initial '^Create token$' 'Button')
@@ -68,6 +69,7 @@ function Assert-McpLifecycle([string]$Profile, [string]$Principal, [string]$Cred
     $persisted = Get-Workspace $Profile 'local'
     Require ($space.id -eq $persisted.id -and $space.port -eq $persisted.port) 'MCP loopback URL changed across normal restart'
     Read-McpTool $address $token
+    Activate (Wait-Control $restarted '^Account and settings$' 'Button')
     Activate (Wait-Control $restarted '^MCP$' 'Hyperlink')
     [void](Wait-Control $restarted '^Windows synthetic read$')
     Activate (Wait-Control $restarted '^Revoke$' 'Button')

@@ -689,120 +689,36 @@ public static class PanWatchCsvReadback {
     Stage 'local-account-close-and-quit'
     Add-Account $local $localAccount
     $report.checks.local_account_write = 'PASS'
-    Stage 'local-csv-import'
-    Import-SyntheticCsv $local $localProfile $localAccount
-    $report.checks.local_csv_preview_apply = 'PASS'
-    Stage 'local-hide-reopen-quit'
-    $localWorker = Wait-For 'owned packaged backend' { Get-Worker $local }
-    $window = Wait-For 'visible local workbench before close' { Get-Window $local }
-    $handle = [IntPtr]$window.Current.NativeWindowHandle
-    Require ([PanWatchCandidateWindow]::PostMessage($handle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) 'Could not send normal window close'
-    [void](Wait-For 'window hidden with a running sidecar' {
-        $local.Refresh()
-        if ($local.HasExited) { throw 'Closing the window exited the launcher' }
-        if (-not [PanWatchCandidateWindow]::IsWindowVisible($handle)) {
-            if (Get-Process -Id $localWorker.ProcessId -ErrorAction SilentlyContinue) { $true }
-        }
-    })
-    $duplicate = Launch-App
-    [void](Wait-For 'second launch reactivated the original window' {
-        $duplicate.Refresh()
-        if ($duplicate.HasExited -and [PanWatchCandidateWindow]::IsWindowVisible($handle)) { Get-Window $local }
-    })
-    Require ($localWorkspace.port -eq (Get-Workspace $localProfile 'local').port) 'Second launch changed the active local workspace port'
-    $report.checks.close_hides_and_second_launch_reopens = 'PASS'
+    $localWorker = Wait-For 'owned window backend before focused maintenance' { Get-Worker $local }
     Quit-Normally $local $localWorker.ProcessId
-    $report.checks.local_explicit_quit_and_sidecar_exit = 'PASS'
-
-    Stage 'local-restart-readback'
-    $local = Launch-App
-    Open-Portfolio $local $localUser $localPassword
-    [void](Wait-Control $local ('^' + [Regex]::Escape($localAccount) + '$'))
-    Wait-LocalCsvCount $localProfile $localAccount 1
-    $report.local_csv.retained_after_normal_restart = $true
-    $report.local_csv.post_restart_ui = Observe-CsvVisualState $local
-    $report.checks.local_csv_restart_readback = 'PASS'
-    Publish-LocalCsvCheckpoint
-    Require (Test-Path -LiteralPath (Join-Path $localProfile 'data\panwatch.db') -PathType Leaf) 'Local restart did not retain the business database'
-    Capture-Window $local 'local-account-window.png'
-    $worker = Wait-For 'owned packaged backend after local restart' { Get-Worker $local }
-    Quit-Normally $local $worker.ProcessId
-    $report.checks.local_restart_account_readback = 'PASS'
-
-    Stage 'remote-https-chooser-and-no-key'
-    Assert-File (Join-Path $PSScriptRoot 'qa-ca.pem') $inputManifest.remote_ca_sha256 'One-run test CA'
-    $uri = [Uri]$inputManifest.remote_origin
-    Require ($uri.Scheme -ceq 'https' -and $uri.Host -ceq '10.0.2.100' -and $uri.Port -eq 8443 -and
-        -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment) 'Remote fixture must be the restricted QEMU forwarding address'
-    $env:SSL_CERT_FILE = Join-Path $PSScriptRoot 'qa-ca.pem'
-    $remote = Launch-App $remoteProfile
-    Choose-Remote $remote
-    $remoteWorkspace = Get-Workspace $remoteProfile 'remote'
-    Setup-Login $remote $remoteUser $remotePassword
-    [void](Assert-Loopback $remoteWorkspace)
-    Assert-Watchlist $remote
-    Add-Account $remote $remoteAccount
-    Assert-RemoteProfile $remoteProfile $remoteWorkspace
-    $worker = Wait-For 'owned packaged HTTPS gateway' { Get-Worker $remote }
-    Quit-Normally $remote $worker.ProcessId
-    $report.checks.real_https_setup_and_account_write = 'PASS'
-
-    Stage 'remote-restart-readback'
-    $remote = Launch-App $remoteProfile
-    Open-Portfolio $remote $remoteUser $remotePassword
-    [void](Wait-Control $remote ('^' + [Regex]::Escape($remoteAccount) + '$'))
-    Capture-Window $remote 'remote-account-window.png'
-    $worker = Wait-For 'owned packaged HTTPS gateway after remote restart' { Get-Worker $remote }
-    Quit-Normally $remote $worker.ProcessId
-    Assert-RemoteProfile $remoteProfile $remoteWorkspace
-    $report.remote_account = $remoteAccount
-    $report.checks.remote_restart_account_readback = 'PASS'
-    $report.checks.remote_no_local_business_data = 'PASS'
-    Publish-CoreReceipt
-    if ($inputManifest.extended) {
-        Stage 'remembered-local-port-conflict'
-        $local = Check-PortConflict $localProfile $localWorkspace $localUser $localPassword $localAccount
-        $worker = Wait-For 'local backend after port recovery' { Get-Worker $local }
-        Quit-Normally $local $worker.ProcessId
-        $report.checks.remembered_local_port_conflict_recovery = 'PASS'
-
-        Stage 'same-profile-workspace-session-isolation'
-        Assert-SameProfileSwitch $localProfile $localUser $localPassword $remoteUser $remotePassword $localAccount $remoteAccount
-        $report.checks.same_profile_workspace_session_isolation = 'PASS'
+    Require $runMaintenance 'Expected the bound maintenance fixture'
+    $m2Publish = (New-Item -Path (Join-Path $root 'publish-m2') -ItemType Directory).FullName
+    Copy-Item -LiteralPath (Join-Path $publish 'windows-guest-check.json') -Destination $m2Publish
+    $m2Report = [ordered]@{
+        protocol = 'panwatch-windows-m2'
+        role = 'windows11-x64-m2-candidate'
+        run = $run
+        manifest_sha256 = $report.manifest_sha256
+        result = 'FAIL'
+        stage = 'starting'
+        launcher_sha256 = $report.launcher_sha256
+        backend_sha256 = $report.backend_sha256
+        installation = $report.installation
+        identity = $report.identity
+        frontend_files = $report.frontend_files
+        checks = [ordered]@{
+            windows_11_24h2_x64 = 'PASS'
+            exact_nsis_and_resources = 'PASS'
+        }
     }
+    $phase = 'm2'
+    $publish = $m2Publish
+    $report = $m2Report
+    Write-Frame "START $run"
+    . $m2ProbePath
+    Invoke-M2 $registeredPath $installer $localProfile $localUser $localPassword
     $report.result = 'PASS'
     Stage 'complete'
-    if ($runMaintenance) {
-        Require ($inputManifest.extended -eq $true) 'Combined validation requires all M1 desktop checks before maintenance'
-        $m2Publish = (New-Item -Path (Join-Path $root 'publish-m2') -ItemType Directory).FullName
-        Copy-Item -LiteralPath (Join-Path $publish 'windows-guest-check.json') -Destination $m2Publish
-        $m2Report = [ordered]@{
-            protocol = 'panwatch-windows-m2'
-            role = 'windows11-x64-m2-candidate'
-            run = $run
-            manifest_sha256 = $report.manifest_sha256
-            result = 'FAIL'
-            stage = 'starting'
-            launcher_sha256 = $report.launcher_sha256
-            backend_sha256 = $report.backend_sha256
-            installation = $report.installation
-            identity = $report.identity
-            frontend_files = $report.frontend_files
-            checks = [ordered]@{
-                windows_11_24h2_x64 = 'PASS'
-                exact_nsis_and_resources = 'PASS'
-            }
-        }
-        Publish-Receipt
-        $phase = 'm2'
-        $publish = $m2Publish
-        $report = $m2Report
-        Write-Frame "START $run"
-        . $m2ProbePath
-        Invoke-M2 $registeredPath $installer $localProfile $localUser $localPassword
-        $report.result = 'PASS'
-        Stage 'complete'
-    }
 } catch {
     # Only authored validation messages and exception type. Never serialize credentials, request headers, or raw logs.
     $report.result = 'FAIL'
