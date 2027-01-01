@@ -1,4 +1,4 @@
-"""Preflight the RC6 NSIS installed backup executable on Windows Server."""
+"""Preflight the RC7 NSIS installed backup executable on Windows Server."""
 
 import argparse
 from contextlib import closing
@@ -13,25 +13,24 @@ import sys
 import zipfile
 
 import probe
+from return_payload import verify_return_payload
 
 HERE = Path(__file__).resolve().parent
-SOURCE = "556e3ba79a24af0a853429d988a055684c27a9a1"
-VERSION = "0.27.1-rc.6"
-ARTIFACT_ID = 18382249506
-BUILD_RUN = 53092161961
-FIXTURES = {
-    "macos": ("9e3717ef042719a994debecfd20ddd4325bf6bef0d1a876e0d8b18bbc94b7838", 321),
-    "docker": ("3c6ebcb4d27ed6947496e56e6409e8a15d240700e1378ff5080babad7a84b56e", 323),
-}
-MAC_INSTALLER = "65fbb162fff1ece3dfd2b9e610b5343d23a5b3311bf680db1730570dfa4b2c28"
-MAC_BACKEND = "27745cf52d55193c7856c15cea99793f904b61ea11a9a8568942305540760277"
-DOCKER_IMAGE = "sha256:6c8e8c71c6e8411e4b6a1b8f1c9a32636fa7a2e8aee15ef613205092ffcb8874"
-FRONTEND = "ce8fdec6f9e0c7048f83f56e60ce4c694087c42bde674c26408a18cf97183842"
-CAPABILITIES = "6298669a0bf584fa9bf0759237f0bc35ddcb855c330662beef8eafa0b57a9277"
+ARTIFACT_ID = 18386077400
 
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+PAIR = read_json(HERE / "paired-rc7-identity.json")
+SOURCE = PAIR["source_commit"]
+VERSION = PAIR["version"]
+BUILD_RUN = int(PAIR["hosted_build_run_id"])
+FIXTURES = {
+    "macos": (PAIR["mac_fixture_archive_sha256"], 321),
+    "docker": (PAIR["docker_fixture_archive_sha256"], PAIR["docker_fixture_sample_quantity"]),
+}
 
 
 def inspect_archive(path, scratch, quantity):
@@ -75,12 +74,14 @@ def audit(args):
     args.work.mkdir(parents=True)
     results = {}
     for kind, (digest, quantity) in FIXTURES.items():
-        fixture = HERE / f"paired-{kind}-rc6.zip"
+        fixture = HERE / f"paired-{kind}-rc7.zip"
         probe.check(probe.digest(fixture) == digest, f"Unexpected {kind} fixture SHA-256")
         results[kind] = {"archive_sha256": digest, "state": inspect_archive(fixture, args.work / kind, quantity)}
     probe.save(args.receipt, {
-        "role": "redacted-synthetic-rc6-fixture-audit", "source_commit": SOURCE, "version": VERSION,
-        "macos_installer_sha256": MAC_INSTALLER, "macos_backend_sha256": MAC_BACKEND, "production_docker_image": DOCKER_IMAGE,
+        "role": "redacted-synthetic-rc7-fixture-audit", "source_commit": SOURCE, "version": VERSION,
+        "macos_installer_sha256": PAIR["macos_installer_sha256"],
+        "macos_backend_sha256": PAIR["macos_backend_sha256"],
+        "production_docker_image": PAIR["docker_production_image_sha256"],
         "states": results,
     })
 
@@ -91,10 +92,15 @@ def verify_identity(args):
                 and bindings["artifacts"]["windows"]["id"] == ARTIFACT_ID, "Unexpected paired GitHub build or Windows artifact")
     published = read_json(args.inputs / "windows/windows-candidate.json")
     shared = read_json(args.inputs / "shared/identity.json")
-    expected = {"source_commit": SOURCE, "version": VERSION, "frontend_sha256": FRONTEND,
-                "capability_contract_sha256": CAPABILITIES}
-    probe.check(shared == expected, "Shared frontend belongs to a different RC6 build")
-    probe.check(read_json(args.installed_metadata) == published, "Installed NSIS bytes differ from published Windows metadata")
+    expected = {name: PAIR[name] for name in ("source_commit", "version", "frontend_sha256", "capability_contract_sha256")}
+    probe.check(PAIR["result"] == "PASS" and shared == expected, "Shared frontend belongs to a different RC7 build")
+    probe.check(read_json(args.installed_metadata) == published == (expected | {
+        "arch": "x86_64", "candidate": "windows-desktop", "minimum_system": "11", "os": "windows",
+        "signed": PAIR["windows_signed_for_distribution"],
+        "backend_sha256": PAIR["windows_producer_backend_sha256"],
+        "launcher_sha256": PAIR["windows_producer_launcher_sha256"],
+        "assets": {"PanWatch-Windows-x64-setup.exe": PAIR["windows_installer_sha256"]},
+    }), "Installed NSIS bytes differ from exact paired Windows metadata")
     audit_receipt = read_json(args.fixture_audit)
     probe.check(audit_receipt["source_commit"] == SOURCE and audit_receipt["version"] == VERSION
                 and {kind: item["archive_sha256"] for kind, item in audit_receipt["states"].items()}
@@ -108,7 +114,7 @@ def run(args):
     candidate = verify_identity(args)
     probe.prepare(args.source.resolve(), args.work)
     report = {
-        "role": "installed-rc6-windows-server-frozen-maintenance-preflight",
+        "role": "installed-rc7-windows-server-frozen-maintenance-preflight",
         "status": "FAIL", "source_commit": SOURCE, "version": VERSION, "build_run_id": BUILD_RUN,
         "windows_artifact_id": ARTIFACT_ID, "installed": candidate, "operations": {},
     }
@@ -116,11 +122,12 @@ def run(args):
     probe.check(probe.digest(backend) == candidate["backend_sha256"], "Actual installed backend differs from published bytes")
     seed = args.work / "源组合 Source" / "panwatch.db"
     prior = args.work / "Prior 322" / "panwatch.db"
-    fixture = {kind: HERE / f"paired-{kind}-rc6.zip" for kind in FIXTURES}
+    fixture = {kind: HERE / f"paired-{kind}-rc7.zip" for kind in FIXTURES}
     corrupt = args.work / "damaged archive.zip"
     probe.mutate_archive(fixture["macos"], corrupt)
     runtime = args.work / "runtime"
     runtime.mkdir()
+    outgoing = args.work / "Windows 组合.zip"
     environment = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT") if k in os.environ}
     environment.update(TEMP=str(runtime), TMP=str(runtime), HOME=str(runtime), PYTHONUTF8="1")
     current = ""
@@ -169,7 +176,6 @@ def run(args):
             target / "panwatch.db", portable=True, quantity=quantity), "retained_previous": previous(saved, prior, 322)}
 
     def export_and_reopen():
-        outgoing = args.work / "Windows 组合.zip"
         invoke(seed.parent, "--export-backup", outgoing)
         before = probe.digest(outgoing)
         invoke(seed.parent, "--export-backup", outgoing, code=1)
@@ -238,11 +244,30 @@ def run(args):
     observe("interrupted_promotion_recovered", recover_interrupted)
     observe("owned_directory_junction_rejected", reject_junction)
     passed = all(value["result"] == "PASS" for value in report["operations"].values())
+    report["return_handoff"] = {"status": "WITHHELD"}
+    if passed:
+        baseline = args.work / "redacted-source-reference.zip"
+        source = args.source.resolve() / "desktop/m0/backend.py"
+        try:
+            subprocess.run(
+                [sys.executable, str(source), "--data-dir", str(seed.parent), "--export-backup", str(baseline)],
+                cwd=runtime, env=environment, capture_output=True, check=True, timeout=60,
+            )
+            verify_return_payload(outgoing, baseline)
+            expected = report["operations"]["windows_portable_export_no_overwrite_and_reimport"]["observed"]["archive_sha256"]
+            probe.check(probe.digest(outgoing) == expected, "The outgoing ZIP changed after validation.")
+            with args.return_zip.open("xb") as destination, outgoing.open("rb") as original:
+                shutil.copyfileobj(original, destination)
+            probe.check(probe.digest(args.return_zip) == expected, "The staged ZIP differs from the validated Windows export.")
+            report["return_handoff"] = {"status": "VERIFIED", "sha256": expected}
+        except (KeyError, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile):
+            args.return_zip.unlink(missing_ok=True)
+            report["return_handoff"]["reason"] = "Exact synthetic ZIP payload verification or staging failed."
     report["status"] = "PASS" if passed else "FAIL"
     probe.save(args.receipt, report)
     for label, outcome in report["operations"].items():
         print(f"{label}: {outcome['result']}")
-    probe.check(passed, "One or more installed RC6 maintenance checks failed")
+    probe.check(passed, "One or more installed RC7 maintenance checks failed")
 
 
 if __name__ == "__main__":
@@ -252,7 +277,7 @@ if __name__ == "__main__":
     for name in ["work", "receipt"]:
         audit_parser.add_argument(f"--{name}", required=True, type=Path)
     run_parser = commands.add_parser("run")
-    for name in ["work", "receipt", "source", "install", "provenance", "inputs", "installed-metadata", "fixture-audit"]:
+    for name in ["work", "receipt", "source", "install", "provenance", "inputs", "installed-metadata", "fixture-audit", "return-zip"]:
         run_parser.add_argument(f"--{name}", required=True, type=Path)
     args = parser.parse_args()
     try:
