@@ -95,7 +95,7 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | **研报与监控** | `get_stock_suggestions` | 查询单只标的近期 AI 建议与分析摘录。 |
 | | `list_analysis_reports` | 检索已保存的分析报告（含 `tradingagents`、`daily_report`、`premarket_outlook`）。可按标的、市场、Agent 或单个 `analysis_date` 精确筛选；`symbol` 传 `*` 只看整份市场报告。 |
 | | `get_analysis_report` | 读取单份报告的截断正文（按 `report_id` 或 `symbol`，自动脱敏凭据片段）。只传 `agent_name` 返回该 Agent 最新一份整份市场报告，可再加 `analysis_date` 或 `symbol` 缩小范围。 |
-| | `list_price_alerts` | 列出价格提醒规则，支持按标的/市场/启停过滤。 |
+| | `list_price_alerts` | 按标的、市场或启停状态筛选价格提醒。匹配总数为 `total`，其中已启用的数量为 `enabled_count`。`count` 只表示本页条数（默认 20，最多 50）。当 `has_more` 为真时，保持筛选条件不变，将 `next_offset` 作为下一次查询的 `offset`。 |
 | | `list_alert_hits` | 查询价格提醒命中历史（默认今日命中，或按 `rule_id` 查单条规则历史与投递数）。 |
 | | `get_monitoring_health` | 只读查询提醒扫描心跳、规则健康、日触发额度与分渠道投递统计。 |
 | | `get_notification_channels` | 列出已配置通知渠道的 ID、名称、类型、启用与默认标记（不含密钥）。 |
@@ -111,6 +111,8 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | `create_account` / `update_account` | 创建或更新实盘券商账户。 |
 | `upsert_position` / `delete_position` | 新增、更新或删除单条实盘持仓（数量支持正数且最多 8 位小数，港股代码自动补零）。 |
 | `import_positions` | 批量导入实盘持仓，支持中英文字段名。默认 `dry_run: true` 仅预览不写库；`dry_run: false` 事务落库，未列出的既有持仓保持不变。 |
+
+`upsert_position` 和 `import_positions` 省略 `trading_style` 时，已有持仓保留原交易风格，新持仓默认使用 `swing`。要修改风格，请明确传入 `short`、`swing` 或 `long`。批量导入预览会同时显示原风格 `previous_trading_style` 和导入后的风格 `trading_style`。
 
 ## 5. 代码规范与协议说明
 

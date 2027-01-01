@@ -87,7 +87,7 @@ function isAllowedAttachmentUrl(rawUrl, repo = null) {
 
 function extractQaReport(body, repo = null) {
   const parts = sections(body);
-  const scope = [parts.validation || '', parts['acceptance evidence'] || ''].join('\n');
+  const scope = [parts.validation || parts.testing || '', parts['acceptance evidence'] || ''].join('\n');
   const urls = [...scope.matchAll(/https:\/\/[^\s)<>"']+\.zip(?=[)\s>"']|$)/gi)].map(match => match[0]);
   const allowedUrl = urls.find(url => isAllowedAttachmentUrl(url, repo)) || null;
   const shaMatch = scope.match(/(?:^|\n)\s*(?:[-*]\s+)?(?:ZIP|QA\s+report)\s+SHA256:\s*`?([a-f0-9]{64})`?/i);
@@ -377,27 +377,88 @@ async function downloadAttachmentZip(url, {maxZipBytes = config.qaReport?.maxZip
   throw new AttachmentDownloadError('QA report attachment exceeded maximum redirect hops.');
 }
 
+// Keep the existing gate active during the read-only comparison period.
+function meaningful(text = '') {
+  return text.replace(/<!--[\s\S]*?-->/g, '').split('\n').some(line => {
+    const value = line.trim().replace(/^(?:[-*]\s*)?(?:\[[ xX]\]\s*)?/, '')
+      .replace(/^[`_*]+|[`_*!.。\s]+$/g, '');
+    return !/^(?:#|~{3}|`{3}|>)/.test(line.trim()) &&
+      !/^(?:no(?: response)?|yes|无|暂无|待补充|[-–—]+)$/i.test(value) && substantive(value);
+  });
+}
+
+function riskFor(files) {
+  const paths = files.flatMap(f => [f.filename, f.previous_filename]).filter(Boolean);
+  const code = paths.filter(p => productionFile(p) || /(?:lock\.yaml|lock\.json|\.lock)$/i.test(p));
+  const high = code.some(p => [
+    /^\.github\/|^Dockerfile|^requirements.*\.txt$|^pyproject\.toml$/,
+    /(?:^|\/)(?:package(?:-lock)?\.json|pnpm-lock\.yaml|[^/]+\.lock|pyproject\.toml)$/,
+    /^src\/(?:platform\/(?:persistence|notifications|marketdata\/fx)|modules\/(?:portfolio|strategy|paper_trading|mobile|administration\/mcp_write))/,
+    /(?:^|\/)(?:auth|security|permissions|migration|backup|credentials|device_grant|pairing|price_alert|notif|import|positions?|holdings?|valuation|trading)[^/]*[/.]/i,
+  ].some(re => re.test(p)));
+  const ui = code.some(p => /^frontend\/.*\.(?:tsx|jsx|css)$/.test(p));
+  const tests = files.some(f => f.additions > 0 && /(?:^|\/)(?:tests?\/|__tests__\/|test_[^/]+\.py$)|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f.filename));
+  return {high, ui, tests, kind: high ? 'high risk' : ui ? 'UI' : code.length ? 'standard' : tests ? 'tests' : 'docs'};
+}
+
+function lintMaterials(pr, risk, parts, problems) {
+  const validation = parts.validation || parts.testing || '';
+  const changes = parts.changes || parts.summary || '';
+  const evidence = parts['acceptance evidence'] || '';
+  const docs = risk.kind === 'docs';
+  const shortDocs = docs && !Object.keys(parts).length && meaningful(pr.body || '') &&
+    /\b(?:checked|verified|rendered|previewed|tested|validated)\b.{4,}/i.test((pr.body || '').replace(/<!--[\s\S]*?-->/g, ''));
+  if (!shortDocs && !meaningful(changes)) problems.push('Describe the behavior change under Changes or Summary.');
+  if (!docs && risk.kind !== 'tests' && !meaningful(parts.background || parts.why)) {
+    problems.push('Explain the user impact under Background or Why.');
+  }
+  const tested = field(validation, 'Tested commit').replace(/`/g, '');
+  if (tested && (!/^[a-f0-9]{7,40}$/i.test(tested) || !pr.head.sha.startsWith(tested.toLowerCase()))) {
+    problems.push('Refresh stale manual evidence for this head or remove the obsolete Tested commit field.');
+  }
+  const results = /^[-*\s]*Commands and results:/im.test(validation)
+    ? field(validation, 'Commands and results')
+    : validation.replace(/^(?:[-*\s]*)(?:Tested commit|ZIP SHA256|QA report SHA256):.*$/gim, '');
+  if (!shortDocs && !meaningful(results.replace(/^\s*(?:Evidence|Regression):\s*/gim, ''))) problems.push('Describe the checks and actual outcomes under Validation or Testing.');
+  const steps = ['Steps', 'Expected', 'Observed', 'Evidence'].every(key => meaningful(field(evidence, key)));
+  if (risk.kind !== 'docs' && /^fix\(|^hotfix\(/.test(pr.title) && !risk.tests && !steps &&
+      !meaningful(field(validation, 'Regression'))) {
+    problems.push('Add a regression test or describe a repeatable before/after check on a Regression: line.');
+  }
+  if (risk.ui && !risk.tests && !meaningful(field(evidence, 'Evidence') || field(validation, 'Evidence'))) {
+    problems.push('Show the UI change with a focused test or sanitized Evidence: link or reproduction.');
+  }
+  if (risk.high && (!meaningful(parts['boundaries and risks'] || parts.risks) || !steps)) {
+    problems.push('Describe Risks and recovery, plus Steps, Expected, Observed and Evidence in Acceptance evidence.');
+  }
+}
+
 function evaluate(pr, files, scopeApproved = false, options = {}) {
   if (pr.changed_files !== files.length) throw new Error(`Incomplete file list for #${pr.number}: ${files.length}/${pr.changed_files}`);
   const production = files.filter(file => productionFile(file.filename) || (file.previous_filename && productionFile(file.previous_filename)));
   const changes = production.reduce((sum, file) => sum + file.additions + file.deletions, 0);
   const problems = [];
-  if (!/^(?:feat|fix|refactor|perf|test|docs|chore|build|ci|hotfix|release)\([a-z0-9][a-z0-9-]*\): [\x20-\x7e]+$/.test(pr.title)) {
+  if (!/^(?:feat|fix|refactor|perf|test|docs|chore|build|ci|hotfix|release)\([a-z0-9][a-z0-9-]*\): [\x21-\x7e][\x20-\x7e]*$/.test(pr.title)) {
     problems.push('Use an English Conventional Commit title: type(scope): subject.');
   }
   const parts = sections(pr.body);
-  for (const name of SECTIONS) {
-    const value = parts[name.toLowerCase()] || '';
-    if (name === 'Follow-up' ? !value.trim() : !substantive(value)) problems.push(`Fill the "${name}" section; comments/placeholders do not count.`);
-  }
-  const validation = parts.validation || '';
-  const tested = field(validation, 'Tested commit').replace(/`/g, '');
-  if (!/^[a-f0-9]{7,40}$/i.test(tested) || !pr.head.sha.startsWith(tested.toLowerCase())) {
-    problems.push('Validation must name the current PR head in "Tested commit:" (7–40 hexadecimal characters).');
-  }
-  if (!substantive(field(validation, 'Commands and results'))) problems.push('Validation needs "Commands and results:" with actual outcomes, or a justified non-applicability statement.');
-  for (const name of ['Steps', 'Expected', 'Observed', 'Evidence']) {
-    if (!substantive(field(parts['acceptance evidence'] || '', name))) problems.push(`Acceptance evidence needs "${name}:"; link evidence or include sanitized output where appropriate.`);
+  const risk = riskFor(files);
+  if (options.lint) {
+    lintMaterials(pr, risk, parts, problems);
+  } else {
+    for (const name of SECTIONS) {
+      const value = parts[name.toLowerCase()] || '';
+      if (name === 'Follow-up' ? !value.trim() : !substantive(value)) problems.push(`Fill the "${name}" section; comments/placeholders do not count.`);
+    }
+    const validation = parts.validation || '';
+    const tested = field(validation, 'Tested commit').replace(/`/g, '');
+    if (!/^[a-f0-9]{7,40}$/i.test(tested) || !pr.head.sha.startsWith(tested.toLowerCase())) {
+      problems.push('Validation must name the current PR head in "Tested commit:" (7–40 hexadecimal characters).');
+    }
+    if (!substantive(field(validation, 'Commands and results'))) problems.push('Validation needs "Commands and results:" with actual outcomes, or a justified non-applicability statement.');
+    for (const name of ['Steps', 'Expected', 'Observed', 'Evidence']) {
+      if (!substantive(field(parts['acceptance evidence'] || '', name))) problems.push(`Acceptance evidence needs "${name}:"; link evidence or include sanitized output where appropriate.`);
+    }
   }
   if (!scopeApproved && (production.length > config.maxProductionFiles || changes > config.maxProductionChanges)) {
     problems.push(`Scope exceeds the budget: ${production.length} production files / ${changes} added+deleted lines; split into independently usable PRs or request a maintainer scope exception.`);
@@ -405,21 +466,26 @@ function evaluate(pr, files, scopeApproved = false, options = {}) {
 
   const qaConfig = options.qaConfig || config.qaReport;
   const qaExemptApproved = Boolean(options.qaExemptApproved);
-  const qaReportRequired = isQaReportRequired(pr, production.length, qaExemptApproved, qaConfig);
+  const qaReportRequired = options.lint
+    ? risk.high && qaConfig.required && !qaExemptApproved
+    : isQaReportRequired(pr, production.length, qaExemptApproved, qaConfig);
   const qaReport = qaReportRequired ? extractQaReport(pr.body, options.repo || null) : null;
   if (qaReportRequired) {
     if (!qaReport.url) {
       problems.push(
         qaReport.invalidUrl
-          ? `QA report link must be a GitHub PR attachment ZIP (https://github.com/user-attachments/files/.../*.zip); rejected external link (${qaReport.invalidUrl}).`
-          : 'External production PRs must run isolated QA (.agents/skills/panwatch-local-delivery) and attach the sanitized report ZIP link (https://github.com/user-attachments/files/.../*.zip) in Validation or Acceptance evidence.'
+          ? `QA report link must be a GitHub PR attachment ZIP (https://github.com/user-attachments/files/.../*.zip); rejected external link.`
+          : 'PRs requiring isolated QA must run isolated QA (.agents/skills/panwatch-local-delivery) and attach the sanitized report ZIP link (https://github.com/user-attachments/files/.../*.zip) in Validation or Acceptance evidence.'
       );
     }
     if (!qaReport.sha256) {
-      problems.push('External production PRs must include "ZIP SHA256: <64-hex>" matching the attached isolated QA report ZIP.');
+      problems.push('PRs requiring isolated QA must include "ZIP SHA256: <64-hex>" matching the attached isolated QA report ZIP.');
     }
     if (Array.isArray(options.qaZipProblems) && options.qaZipProblems.length) {
-      problems.push(...options.qaZipProblems);
+      // ZIP paths and manifest strings are untrusted, including in Markdown summaries.
+      problems.push(options.qaZipProblems.some(p => p.includes('base_sha'))
+        ? 'QA report base_sha does not match the current PR head.'
+        : 'The QA attachment failed verification. Check ZIP integrity, the manifest, checksums and redaction.');
     }
   }
 
@@ -428,6 +494,9 @@ function evaluate(pr, files, scopeApproved = false, options = {}) {
   if (labels.has(config.labels.needsEvidence)) problems.push('A maintainer requested acceptance evidence (pr:needs-evidence); ask for re-review after supplying it.');
   return {
     problems,
+    risk: risk.kind,
+    draft: Boolean(pr.draft),
+    head: pr.head.sha,
     productionFiles: production.length,
     productionChanges: changes,
     hold: labels.has(config.labels.hold),
@@ -437,15 +506,14 @@ function evaluate(pr, files, scopeApproved = false, options = {}) {
 }
 
 function nextState(result, previous = {}, now = new Date(), scopeSha = null, qaExemptSha = null) {
-  const since = result.problems.length && !result.hold ? (previous.since || now.toISOString()) : null;
+  const waiting = result.problems.length && !result.hold && !result.draft;
+  const moved = previous.head && previous.head !== result.head;
+  const since = waiting ? (!moved && previous.since || now.toISOString()) : null;
   const age = since ? (now - new Date(since)) / DAY : 0;
   return {
-    since,
-    scopeSha,
-    qaExemptSha,
-    remindedAt: since && since === previous.since ? previous.remindedAt || null : null,
+    since, scopeSha, qaExemptSha, head: result.head,
     reminder: age >= config.reminderDays,
-    close: age >= config.closeDays && !result.hold,
+    review: age >= config.reviewDays,
   };
 }
 
@@ -460,21 +528,26 @@ function readState(comment) {
 }
 
 function notice(result, state, policyUrl) {
-  const message = result.hold ? 'A maintainer has put this PR on hold. Automatic closure is paused; merge readiness is still checked.'
-    : result.problems.length ? 'This PR needs changes before review.' : 'The mechanical PR requirements are satisfied. Product acceptance, evidence quality and code review remain maintainer decisions.';
-  const deadline = state.since ? new Date(Date.parse(state.since) + config.closeDays * DAY).toISOString() : null;
-  return [MARKER, `<!-- state:${JSON.stringify({since: state.since, scopeSha: state.scopeSha, qaExemptSha: state.qaExemptSha || null, remindedAt: state.remindedAt || null})} -->`, '### PanWatch contribution check', message,
-    `Scope: ${result.productionFiles} production files, ${result.productionChanges} added + deleted production lines. Tests, Markdown docs and known lockfiles are excluded.`,
-    ...result.problems.map(problem => `- ${problem}`),
-    ...(deadline ? [`${state.reminder ? '**Reminder:** ' : ''}Please resolve the items by **${deadline}** (${config.closeDays} days from the first notice). Comments and pushes do not extend this deadline. A maintainer may apply \`pr:hold\` when more time is justified; removing it grants a fresh window.`,
-      'If unresolved, this PR will be closed on a daily sweep. The branch is preserved; reopen or submit smaller PRs when ready. Existing PRs receive the same full notice period.'] : []),
-    `[Contribution policy](${policyUrl})`, '本检查只核对材料、隔离测试报告完整性与改动规模，不代表产品或实现已经验收。首次提示后有14天整改窗口；第7天提醒，逾期仍未达标自动关闭。维护者可用 pr:hold 暂停、pr:qa-exempt 豁免隔离报告；关闭后仍可重开或提交拆分版本。'
-  ].join('\n\n');
+  const {since, scopeSha, qaExemptSha, head} = state;
+  const message = result.draft ? 'Draft preview. No action is required until this is ready for review.'
+    : result.hold ? 'A maintainer has paused this PR.'
+    : state.review ? 'Waiting for maintainer triage. This PR stays open.'
+    : state.reminder ? 'Reminder — please address the outstanding checks when ready.'
+    : result.problems.length ? 'Please address the following checks.' : 'Materials checked. Awaiting maintainer review.';
+  const issues = result.draft ? [] : result.problems.slice(0, 3);
+  return [MARKER, `<!-- state:${JSON.stringify({since, scopeSha, qaExemptSha, head})} -->`,
+    '### PanWatch contribution check', message,
+    `${result.productionFiles} production files, ${result.productionChanges} lines added or removed.`,
+    ...issues.map(problem => '- ' + problem),
+    ...(result.problems.length > issues.length && !result.draft ? ['See the Actions summary for additional findings.'] : []),
+    `[Contribution policy](${policyUrl})`].join('\n\n');
 }
 
-async function run({github, context, core, fetchZip = downloadAttachmentZip}) {
+async function run({github, context, core, fetchZip = downloadAttachmentZip, lintMode = process.env.PR_LINT_MODE || 'audit'}) {
   const mode = process.env.PR_POLICY_MODE || 'audit';
-  if (!['audit', 'enforce'].includes(mode)) throw new Error(`Unknown PR_POLICY_MODE: ${mode}`);
+  if (!['audit', 'enforce'].includes(mode) || !['audit', 'enforce'].includes(lintMode)) {
+    throw new Error('Unknown PR policy or lint mode');
+  }
   const repo = context.repo;
   const mutate = mode === 'enforce';
   const sweep = !context.payload.pull_request;
@@ -502,8 +575,11 @@ async function run({github, context, core, fetchZip = downloadAttachmentZip}) {
     const justQaExempt = Boolean(config.labels.qaExempt) && context.payload.action === 'labeled' && context.payload.label?.name === config.labels.qaExempt && context.payload.pull_request?.head.sha === pr.head.sha;
     const qaExemptSha = Boolean(config.labels.qaExempt) && labels.has(config.labels.qaExempt) && (justQaExempt || previous.qaExemptSha === pr.head.sha) ? pr.head.sha : null;
 
-    let result = evaluate(pr, files, Boolean(scopeSha), {qaExemptApproved: Boolean(qaExemptSha), repo});
-    if (result.qaReportRequired && result.qaReport?.url && result.qaReport?.sha256) {
+    const options = {qaExemptApproved: Boolean(qaExemptSha), repo};
+    const preview = evaluate(pr, files, Boolean(scopeSha), {...options, lint: true});
+    const enforcing = lintMode === 'enforce';
+    let result = enforcing ? preview : evaluate(pr, files, Boolean(scopeSha), options);
+    if (!pr.draft && result.qaReportRequired && result.qaReport?.url && result.qaReport?.sha256) {
       let qaZipProblems = [];
       try {
         const zipBuffer = await fetchZip(result.qaReport.url, {repo});
@@ -519,50 +595,40 @@ async function run({github, context, core, fetchZip = downloadAttachmentZip}) {
         }
       }
       if (qaZipProblems.length) {
-        result = evaluate(pr, files, Boolean(scopeSha), {qaExemptApproved: Boolean(qaExemptSha), repo, qaZipProblems});
+        result = evaluate(pr, files, Boolean(scopeSha), {...options, lint: enforcing, qaZipProblems});
       }
     }
 
-    const renewed = context.payload.action === 'reopened' || (context.payload.action === 'unlabeled' && context.payload.label?.name === config.labels.hold);
+    const renewed = ['reopened', 'edited', 'ready_for_review'].includes(context.payload.action) ||
+      (context.payload.action === 'unlabeled' && context.payload.label?.name === config.labels.hold);
     const state = nextState(result, renewed ? {...previous, since: null} : previous, new Date(), scopeSha, qaExemptSha);
-    summary.push(`#${pr.number}: ${result.problems.length} item(s), ${result.productionFiles} files / ${result.productionChanges} lines${state.close ? ', due for closure' : ''}`);
+    const lint = enforcing ? result : preview;
+    summary.push(`#${pr.number} @ ${pr.head.sha} / ${lint.risk} / ${result.productionFiles} production files / ${result.productionChanges} lines`,
+      `Lint (${lintMode}): ${lint.problems.length} finding(s)${pr.draft ? ' / draft' : ''}${state.review ? ' / manual triage' : ''}`,
+      ...lint.problems.map(p => '- ' + p),
+      ...(!enforcing ? ['Current gate:', ...result.problems.map(p => '- ' + p)] : []));
     if (!mutate) continue;
+    const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
+    const fingerprint = p => JSON.stringify([p.head.sha, p.base.sha, p.draft, p.title, p.body, p.labels.map(l => l.name).sort()]);
+    if (latest.state !== 'open' || fingerprint(pr) !== fingerprint(latest)) continue;
     // Head-bound maintainer exceptions cover one reviewed head; a new push must be reviewed again.
     if (labels.has(config.labels.scopeApproved) && !scopeSha) await github.rest.issues.removeLabel({...repo, issue_number: pr.number, name: config.labels.scopeApproved});
     if (config.labels.qaExempt && labels.has(config.labels.qaExempt) && !qaExemptSha) await github.rest.issues.removeLabel({...repo, issue_number: pr.number, name: config.labels.qaExempt});
-    if (result.problems.length && !labels.has(config.labels.needsWork)) await github.rest.issues.addLabels({...repo, issue_number: pr.number, labels: [config.labels.needsWork]});
-    if (!result.problems.length && labels.has(config.labels.needsWork)) await github.rest.issues.removeLabel({...repo, issue_number: pr.number, name: config.labels.needsWork});
+    if (!pr.draft && result.problems.length && !labels.has(config.labels.needsWork)) await github.rest.issues.addLabels({...repo, issue_number: pr.number, labels: [config.labels.needsWork]});
+    if ((pr.draft || !result.problems.length) && labels.has(config.labels.needsWork)) await github.rest.issues.removeLabel({...repo, issue_number: pr.number, name: config.labels.needsWork});
     const policyUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/blob/${pr.base.repo.default_branch}/docs/pr-policy.md`;
-    if (sweep && state.reminder && !state.remindedAt && !state.close) {
-      await github.rest.issues.createComment({...repo, issue_number: pr.number, body: 'Reminder: this PR still has unresolved contribution requirements. Please follow the policy notice above before its 14-day deadline, or ask a maintainer for a hold.\n\n整改提醒：请在首次提示后的14天期限内解决上述事项；需要更多时间时可联系维护者暂停计时。'});
-      state.remindedAt = new Date().toISOString();
-    }
     const body = notice(result, state, policyUrl);
     let target = comment?.html_url || pr.html_url;
     if (comment && comment.body !== body) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});
-    else if (!comment && (result.problems.length || scopeSha || qaExemptSha || result.hold)) {
+    else if (!comment && ((!pr.draft && (result.problems.length || result.hold)) || scopeSha || qaExemptSha)) {
       const {data: created} = await github.rest.issues.createComment({...repo, issue_number: pr.number, body});
       target = created.html_url;
     }
     await github.rest.repos.createCommitStatus({...repo, sha: pr.head.sha, context: config.statusContext,
-      state: result.hold ? 'pending' : result.problems.length ? 'failure' : 'success', target_url: target,
-      description: result.hold ? 'Maintainer hold; automatic closure paused' : result.problems.length ? `${result.problems.length} contribution requirement(s) need attention` : 'Materials and scope checked; maintainer review required'});
-    if (sweep && state.close) {
-      // Re-fetch metadata and files before closing: never close on a stale snapshot.
-      const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
-      const fingerprint = item => JSON.stringify([item.head.sha, item.base.sha, item.changed_files, item.title, item.body, item.labels.map(label => label.name).sort()]);
-      // Bot-managed and head-bound labels changed above; ignore only those labels.
-      const ownedLabels = new Set([config.labels.needsWork, config.labels.scopeApproved, config.labels.qaExempt].filter(Boolean));
-      const withoutOwnedLabel = item => ({...item, labels: item.labels.filter(label => !ownedLabels.has(label.name))});
-      if (latest.state !== 'open' || fingerprint(withoutOwnedLabel(latest)) !== fingerprint(withoutOwnedLabel(pr))) continue;
-      if (latest.labels.some(label => label.name === config.labels.hold)
-        || (!scopeSha && latest.labels.some(label => label.name === config.labels.scopeApproved))
-        || (config.labels.qaExempt && !qaExemptSha && latest.labels.some(label => label.name === config.labels.qaExempt))) continue;
-      await github.rest.issues.createComment({...repo, issue_number: pr.number, body: 'Closing after the 14-day contribution notice: the items above remain unresolved. This preserves your branch and work. Please reopen after addressing them, or submit independently usable smaller PRs.\n\n整改提示已满14天，以上事项仍未解决，因此关闭此PR。分支与改动保留；补齐验收材料后可以重开，也欢迎按独立可用的范围拆分提交。'});
-      await github.rest.pulls.update({...repo, pull_number: pr.number, state: 'closed'});
-    }
+      state: pr.draft || result.hold ? 'pending' : result.problems.length ? 'failure' : 'success', target_url: target,
+      description: pr.draft ? 'Draft preview; waiting for review readiness' : result.hold ? 'Maintainer hold; automatic closure paused' : result.problems.length ? `${result.problems.length} contribution requirement(s) need attention` : 'Materials and scope checked; maintainer review required'});
   }
-  core.info(summary.join('\n'));
+  core.info(`Checked ${prs.length} PR(s). See the job summary for results.`);
   await core.summary.addHeading(`PR policy: ${mode}`).addCodeBlock(summary.join('\n'), 'text').write();
 }
 
@@ -572,6 +638,8 @@ module.exports = {
   sections,
   field,
   productionFile,
+  riskFor,
+  meaningful,
   isExemptAuthor,
   isQaReportRequired,
   isAllowedAttachmentUrl,

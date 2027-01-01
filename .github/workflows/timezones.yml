@@ -1,16 +1,7 @@
 name: Timezone contracts
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/timezones.yml'
-      - 'Dockerfile'
-      - 'requirements*.txt'
-      - 'frontend/**'
-      - 'src/**'
-      - 'packages/marketdata/**'
-      - 'tests/**'
-      - 'docs/timezones*'
+  workflow_call:
   push:
     branches: [main]
     paths:

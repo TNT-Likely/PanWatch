@@ -1,0 +1,40 @@
+name: Issue lint
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  schedule:
+    - cron: '31 2 * * 1'
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: issue-lint-${{ github.event.issue.number || 'weekly' }}
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    if: >-
+      github.event_name == 'schedule' ||
+      (!github.event.issue.pull_request && github.event.issue.state == 'open' &&
+       github.event.sender.type != 'Bot' && github.event.issue.user.type != 'Bot' &&
+       (!github.event.comment || github.event.issue.user.id == github.event.comment.user.id))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          ISSUE_LINT_MODE: ${{ vars.ISSUE_LINT_MODE || 'audit' }}
+        with:
+          script: |
+            const { run } = require('./.github/scripts/issue-lint.cjs');
+            await run({ github, context, core });
