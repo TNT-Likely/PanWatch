@@ -2,7 +2,9 @@ name: Windows 11 LTSC RC9 cloud task after native exit
 
 on:
   push:
-    branches: [test/windows11-desktop-rc9-d14]
+    branches: [test/windows11-desktop-rc9-d14-curl]
+    paths:
+      - .github/workflows/desktop-win11-kvm-probe.yml
 
 permissions:
   contents: read
@@ -15,6 +17,7 @@ concurrency:
 env:
   SOURCE_COMMIT: 0de82603ba22ead3a4e2eebc1827c2e76f94bd34
   BUILD_RUN_ID: '53111310916'
+  TRANSPORT_PREFLIGHT: '53124210499'
   DESKTOP_VERSION: 0.27.1-rc.9
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
@@ -23,7 +26,7 @@ env:
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +48,16 @@ jobs:
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
+      - name: Require the validated Windows inbox transport
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TRANSPORT_PREFLIGHT" \
+            --jq '{id,head_sha,conclusion}' > "$QA/receipt/windows-transport-run.json"
+          jq -e '.conclusion == "success" and .head_sha == "02083368235e3bc6ffe6500112712ea3a6d12f7d"' \
+            "$QA/receipt/windows-transport-run.json" >/dev/null
       - name: Prepare the isolated Windows client and test media
         shell: bash
         run: |
@@ -136,25 +149,48 @@ jobs:
           upstream_pid=
           mkfifo "$QA/private/cloud-control"
           exec 9<>"$QA/private/cloud-control"
+          process_ended() {
+            local pid=$1 cycles=$2 cycle
+            for ((cycle=0; cycle<cycles; cycle++)); do
+              if ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+              sleep .2
+            done
+            ! kill -0 "$pid" 2>/dev/null
+          }
+          dispose_runner_process() {
+            local label=$1 pid=$2
+            if [[ -z "$pid" ]]; then return 0; fi
+            printf 'Disposing the isolated %s process.\n' "$label"
+            kill -TERM "$pid" 2>/dev/null || true
+            if ! process_ended "$pid" 25; then
+              kill -KILL "$pid" 2>/dev/null || true
+            fi
+            if process_ended "$pid" 10; then
+              wait "$pid" 2>/dev/null || true
+            else
+              printf 'Isolated %s teardown reached its bound.\n' "$label" >&2
+            fi
+          }
           cleanup() {
-            if [[ -n "$vm_pid" ]]; then kill "$vm_pid" 2>/dev/null || true; wait "$vm_pid" 2>/dev/null || true; fi
+            dispose_runner_process "Windows test VM" "$vm_pid"
+            vm_pid=
             if [[ -n "$upstream_pid" ]]; then
+              printf 'Stopping the isolated cloud through its controlled stdin.\n'
               printf 'stop\n' >&9 || true
-              for _ in {1..60}; do
-                if ! kill -0 "$upstream_pid" 2>/dev/null; then break; fi
-                sleep .2
-              done
               cloud_exit=0
-              if kill -0 "$upstream_pid" 2>/dev/null; then
-                kill "$upstream_pid" 2>/dev/null || true
-                wait "$upstream_pid" 2>/dev/null || true
-                cloud_exit=124
-              else
+              if process_ended "$upstream_pid" 60; then
                 wait "$upstream_pid" || cloud_exit=$?
+              else
+                cloud_exit=124
+                dispose_runner_process "cloud after exceeding controlled shutdown" "$upstream_pid"
               fi
               printf '%s\n' "$cloud_exit" > "$QA/private/cloud-exit.txt"
+              printf 'Isolated cloud teardown recorded exit %s.\n' "$cloud_exit"
+              upstream_pid=
             fi
-            kill "$tpm_pid" 2>/dev/null || true
+            exec 9>&-
+            dispose_runner_process "virtual TPM" "$tpm_pid"
+            tpm_pid=
           }
           trap cleanup EXIT
           "$QA/remote-venv/bin/python" "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" serve \
@@ -254,7 +290,9 @@ jobs:
               printf '%s\n' "$current_stage"
               reported_stage=$current_stage
             fi
-            if grep -aqE 'PANWATCH_CANDIDATE1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
+            final_frame=$(LC_ALL=C grep -aoE '^PANWATCH_CANDIDATE1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial" | tail -n 1 || true)
+            if [[ -n "$final_frame" ]]; then
+              printf '%s received.\n' "$final_frame"
               result=0
               python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" collect \
                 --serial "$QA/private/client.serial" --manifest "$QA/media/candidate.json" \
@@ -301,6 +339,7 @@ jobs:
             ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/candidate.json
             ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/windows11-remote-upstream-write.json
             ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/d14-host-preflight.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/windows-transport-run.json
             ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/d14-windows11-cloud-evidence.json
             ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/host-kvm.txt
             ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/microsoft-media.json

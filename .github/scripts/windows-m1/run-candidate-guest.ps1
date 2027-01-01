@@ -297,29 +297,8 @@ function Choose-Remote([Diagnostics.Process]$App) {
 }
 
 function Invoke-CloudJson([string]$Path, [string]$Method = 'GET', $Data = $null, [string]$Token = '', [string]$Control = '') {
-    Require ($Path.StartsWith('/') -and -not $Path.StartsWith('//')) 'Cloud request path is not relative to the fixed HTTPS origin'
-    $request = [Net.HttpWebRequest]::Create($inputManifest.remote_origin + $Path)
-    $request.Proxy = $null
-    $request.Method = $Method
-    $request.AllowAutoRedirect = $false
-    [PanWatchCandidateWindow]::PinSyntheticCloudLeaf($request, $inputManifest.remote_leaf_sha256)
-    $request.Timeout = 7000
-    $request.ReadWriteTimeout = 7000
-    if ($Token) { $request.Headers['Authorization'] = "Bearer $Token" }
-    if ($Control) { $request.Headers['X-PanWatch-QA-Key'] = $Control }
-    if ($null -ne $Data) {
-        $encoded = [Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 8 -Compress))
-        $request.ContentType = 'application/json'
-        $request.ContentLength = $encoded.Length
-        $stream = $request.GetRequestStream()
-        try { $stream.Write($encoded, 0, $encoded.Length) } finally { $stream.Dispose() }
-    }
-    $response = $request.GetResponse()
-    try {
-        $reader = [IO.StreamReader]::new($response.GetResponseStream(), [Text.Encoding]::UTF8)
-        try { return ($reader.ReadToEnd() | ConvertFrom-Json) }
-        finally { $reader.Dispose() }
-    } finally { $response.Dispose() }
+    Invoke-D14CurlJson -Origin $inputManifest.remote_origin -CaFile $env:SSL_CERT_FILE `
+        -PublicKeyPin $inputManifest.remote_public_key_pin -Path $Path -Method $Method -Data $Data -Token $Token -Control $Control
 }
 
 function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
@@ -415,33 +394,11 @@ try {
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Net;
-using System.Net.Security;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
-
-    public static void PinSyntheticCloudLeaf(HttpWebRequest request, string expected) {
-        if (request.RequestUri.Scheme != "https" || request.RequestUri.Host != "10.0.2.100" ||
-            request.RequestUri.Port != 8443 || expected == null || expected.Length != 64) {
-            throw new InvalidOperationException("Invalid synthetic QA HTTPS endpoint or certificate pin.");
-        }
-        request.ServerCertificateValidationCallback = (sender, certificate, chain, errors) => {
-            if (certificate == null || (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None)
-                return false;
-            using (var leaf = new X509Certificate2(certificate))
-            using (var sha256 = SHA256.Create()) {
-                var now = DateTime.UtcNow;
-                return leaf.NotBefore.ToUniversalTime() <= now && now <= leaf.NotAfter.ToUniversalTime() &&
-                    String.Equals(BitConverter.ToString(sha256.ComputeHash(leaf.RawData)).Replace("-", ""),
-                        expected, StringComparison.OrdinalIgnoreCase);
-            }
-        };
-    }
 
     private const uint ByPosition = 0x400;
     private const uint DisabledOrGrayed = 0x3;
@@ -576,6 +533,7 @@ public static class PanWatchCandidateWindow {
     Require ($uri.Scheme -ceq 'https' -and $uri.Host -ceq '10.0.2.100' -and $uri.Port -eq 8443 -and
         -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment) 'Remote fixture must be the restricted QEMU forwarding address'
     $env:SSL_CERT_FILE = Join-Path $PSScriptRoot 'qa-ca.pem'
+    . (Join-Path $PSScriptRoot 'd14-curl.ps1')
     $d14Control = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'd14-private.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     Require ($d14Control.run -ceq $run -and $d14Control.control_key -cmatch '^[a-f0-9]{48}$') 'Unexpected cloud scheduling control material'
     $remote = Launch-App

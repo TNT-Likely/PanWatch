@@ -112,9 +112,6 @@ def stage(args):
     upstream = load_asset(args.m0_scripts, "real-upstream")
     upstream.SERVICE_VERSION = args.version
     upstream.prepare(args.upstream, args.openssl)
-    leaf_der = subprocess.check_output(
-        [args.openssl, "x509", "-in", args.upstream / "server.pem", "-outform", "DER"],
-    )
     run = uuid.uuid4().hex
     receipt = dict(
         expected,
@@ -124,7 +121,7 @@ def stage(args):
         backend_sha256=backend_sha, launcher_sha256=launcher_sha,
         backend_name=args.backend_name, launcher_name=args.launcher_name,
         app_identifier=args.app_identifier, remote_ca_sha256=file_sha(args.upstream / "qa-ca.pem"),
-        remote_origin=ORIGIN, scope=SCOPE, remote_leaf_sha256=hashlib.sha256(leaf_der).hexdigest(),
+        remote_origin=ORIGIN, scope=SCOPE, remote_public_key_pin=upstream.public_key_pin(args.upstream / "server.pem", args.openssl),
     )
     control = {"run": run, "control_key": secrets.token_hex(24)}
     for destination in (args.upstream, args.media):
@@ -154,6 +151,7 @@ def stage(args):
         (args.upstream / "qa-ca.pem", "qa-ca.pem"),
         (ROOT / "start-candidate-guest.ps1", "start-candidate-guest.ps1"),
         (ROOT / "run-candidate-guest.ps1", "run-candidate-guest.ps1"),
+        (args.m0_scripts / "d14-curl.ps1", "d14-curl.ps1"),
         (args.m0_scripts / "windows-guest-check.ps1", "windows-guest-check.ps1"),
     ):
         shutil.copyfile(source, args.media / destination)
