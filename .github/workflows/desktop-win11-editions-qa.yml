@@ -1,8 +1,8 @@
-name: PanWatch Lite restart diagnostic on native Windows 11
+name: PanWatch Full local startup diagnostic on native Windows 11
 
 on:
   push:
-    branches: [test/desktop-lite-full-win11-diagnostic]
+    branches: [test/desktop-lite-full-win11-full-diagnostic]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [lite-existing]
+        scenario: [full-offline]
     name: Native Windows 11 (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}
