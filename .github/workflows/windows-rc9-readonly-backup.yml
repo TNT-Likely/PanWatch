@@ -29,6 +29,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install the pinned dependency for the existing candidate verifier
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pin = @(Get-Content desktop/packaging/macos/requirements-resolved.txt | Where-Object { $_ -match '^zstandard==' })
+          if ($pin.Count -ne 1) { throw 'Expected the release-pinned zstandard verifier dependency' }
+          python -m pip install --disable-pip-version-check $pin[0]
       - name: Bind, install and verify the exact RC9 frozen runtime
         env:
           GH_TOKEN: ${{ github.token }}
