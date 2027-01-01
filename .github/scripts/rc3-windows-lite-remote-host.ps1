@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$Report)
+param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$Report, [switch]$Chooser)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $source = 'ba3f8a301011293964bbfe8addde346dca0dd7cd'
@@ -12,7 +12,7 @@ $receipt = [ordered]@{
   version = $version
   producer_artifact = 18407380068
   producer_run = 53150318042
-  scope = 'server_2025_preseeded_remote_native_qa'
+  scope = if ($Chooser) { 'server_2025_prior_local_chooser_native_qa' } else { 'server_2025_preseeded_remote_native_qa' }
 }
 $work = Join-Path $env:RUNNER_TEMP ('panwatch-lite-probe-' + [Guid]::NewGuid().ToString('N'))
 $fixture = $null
@@ -81,7 +81,24 @@ function Native-Quit([Diagnostics.Process]$Process) {
   $command = [PanWatchCandidateWindow]::FindQuitMenuCommand($handle, [uint32]$Process.Id)
   ([PanWatchCandidateWindow]::PostQuitMenuCommand($handle, [uint32]$Process.Id, $command) -and $Process.WaitForExit(7000))
 }
-function Test-Launch([string]$Stage, [string]$Operation) {
+function Read-SharedPreferences {
+  $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  $file = [IO.File]::Open($seedFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
+  try {
+    $reader = [IO.StreamReader]::new($file)
+    try { $reader.ReadToEnd() | ConvertFrom-Json }
+    finally { $reader.Dispose() }
+  } finally { $file.Dispose() }
+}
+function Invoke-Chooser([Diagnostics.Process]$App, [switch]$InspectOnly) {
+  $helper = Join-Path $PSScriptRoot 'rc3-windows-lite-chooser-uia.ps1'
+  $args = @('-NoProfile', '-STA', '-File', $helper, '-LauncherId', $App.Id, '-Origin', $origin)
+  if ($InspectOnly) { $args += '-InspectOnly' }
+  $raw = & powershell.exe @args
+  if ($LASTEXITCODE -ne 0) { return @{ helper_exit_code = $LASTEXITCODE } }
+  $raw | ConvertFrom-Json
+}
+function Test-Launch([string]$Stage, [string]$Operation, [switch]$UseChooser) {
   $receipt.stage = $Stage
   Write-Host "Begin $Stage"
   $state = [ordered]@{ started = $false }
@@ -91,13 +108,30 @@ function Test-Launch([string]$Stage, [string]$Operation) {
   $drains = @{}
   $process = Start-Native $debugPort $drains
   $state.started = $true
+  $currentPort = $port
+  $currentId = $id
   try {
+    if ($UseChooser) {
+      $state.chooser_automation = Invoke-Chooser $process
+      Require ($state.chooser_automation.retained_label -and $state.chooser_automation.address_exact_readback -and
+               $state.chooser_automation.invoke_returned) 'chooser_value_or_invoke_not_verified'
+      $currentPort = 0
+      $currentId = $null
+    }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
       if ($process.HasExited) { break }
       $process.Refresh()
       $main = $process.MainWindowTitle -ceq 'PanWatch' -and $process.MainWindowHandle -ne 0
-      $root = Read-Status $port '/'
+      if ($UseChooser -and $currentPort -eq 0) {
+        $saved = Read-SharedPreferences
+        $remote = $saved.workspaces | Where-Object {
+          $_.id -ceq $saved.active -and $_.id -cne $id -and $_.selection.mode -ceq 'remote' -and
+          $_.selection.origin -ceq $origin -and [int]$_.port -ge 1 -and [int]$_.port -le 65535
+        } | Select-Object -First 1
+        if ($remote) { $currentPort = [int]$remote.port; $currentId = [string]$remote.id }
+      }
+      if ($currentPort -gt 0) { $root = Read-Status $currentPort '/' }
       if ($main -and $root.status -eq 200) { break }
       Start-Sleep -Milliseconds 220
     } while ($clock.Elapsed.TotalSeconds -lt 35)
@@ -106,19 +140,33 @@ function Test-Launch([string]$Stage, [string]$Operation) {
     $state.workspace_chooser = ($process.MainWindowTitle -match 'Workspace|\u5de5\u4f5c\u533a')
     $state.root = $root
     $state.upstream_version_probes = (Read-Events 'version') - $priorVersions
+    if ($UseChooser) {
+      $state.new_remote_persisted = $currentPort -gt 0 -and [bool]$currentId
+      if (-not $state.main_window -and -not $process.HasExited) {
+        $state.chooser_after_submit = Invoke-Chooser $process -InspectOnly
+      }
+    }
     Require ($state.main_window -and $root.matches_installed_index) 'exact_native_window_or_index_missing'
-    $state.sessionless_health = (Read-Status $port '/_desktop/health').status
-    $state.listener_owned_by_launcher = [bool](Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Where-Object OwningProcess -eq $process.Id)
+    $state.sessionless_health = (Read-Status $currentPort '/_desktop/health').status
+    $state.listener_owned_by_launcher = [bool](Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $currentPort -State Listen -ErrorAction SilentlyContinue | Where-Object OwningProcess -eq $process.Id)
     $state.local_worker_present = [bool](Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" | Where-Object Name -ieq 'panwatch-m0.exe')
-    $saved = [IO.File]::ReadAllText($seedFile) | ConvertFrom-Json
-    $matching = @($saved.workspaces | Where-Object { $_.id -ceq $id -and $_.port -eq $port -and
+    $saved = Read-SharedPreferences
+    $matching = @($saved.workspaces | Where-Object { $_.id -ceq $currentId -and $_.port -eq $currentPort -and
                          $_.selection.mode -ceq 'remote' -and $_.selection.origin -ceq $origin })
-    $state.same_saved_workspace = $saved.active -ceq $id -and $matching.Count -eq 1
-    $state.local_db_present = Test-Path -LiteralPath (Join-Path $profile 'data/panwatch.db')
+    $state.same_saved_workspace = $saved.active -ceq $currentId -and $matching.Count -eq 1
+    $db = Join-Path $profile 'data/panwatch.db'
+    $state.local_db_present = Test-Path -LiteralPath $db
+    if ($UseChooser) {
+      $state.prior_local_settings_retained = [bool]($saved.workspaces | Where-Object {
+        $_.id -ceq $id -and $_.port -eq $port -and $_.selection.mode -ceq 'local'
+      } | Select-Object -First 1)
+      $state.local_db_unchanged = $state.local_db_present -and (Hash-File $db) -ceq $originalDbSha
+      $dbInvariant = $state.prior_local_settings_retained -and $state.local_db_unchanged
+    } else { $dbInvariant = -not $state.local_db_present }
     Require ($state.upstream_version_probes -ge 1 -and $state.sessionless_health -eq 403 -and
              $state.listener_owned_by_launcher -and -not $state.local_worker_present -and
-             -not $state.local_db_present -and $state.same_saved_workspace) 'incomplete_remote_launch_invariants'
-    if (Get-Command node -ErrorAction SilentlyContinue) {
+             $dbInvariant -and $state.same_saved_workspace) 'incomplete_remote_launch_invariants'
+    if (-not $UseChooser -and (Get-Command node -ErrorAction SilentlyContinue)) {
       try {
         $result = & node (Join-Path $PSScriptRoot 'rc3-windows-lite-remote-host.mjs') $debugPort $port $Operation 2>$null
         $state.renderer_account_check = if ($result -cmatch '^(pass|probe_returned_false|no_devtools_target|devtools_error)$') { $result } else { 'probe_failed' }
@@ -132,8 +180,8 @@ function Test-Launch([string]$Stage, [string]$Operation) {
       $state.cleanup_forced = $true
     }
     if ($process.HasExited) { $state.exit_code = $process.ExitCode }
-    $state.listener_closed = ((Read-Status $port '/').status -eq 0 -and
-        -not (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue))
+    $state.listener_closed = ($currentPort -gt 0 -and (Read-Status $currentPort '/').status -eq 0 -and
+        -not (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $currentPort -State Listen -ErrorAction SilentlyContinue))
     $process.Dispose()
   }
   Require ($state.normal_menu_quit -and $state.exit_code -eq 0 -and $state.listener_closed) 'native_quit_not_confirmed'
@@ -217,16 +265,28 @@ try {
   $seedFile = Join-Path $profile 'state/workspaces.json'
   $port = New-ProbePort
   $id = [Guid]::NewGuid().ToString()
-  $preferences = @{version=1; active=$id; workspaces=@(@{id=$id; port=$port; selection=@{mode='remote';origin=$origin}})}
+  $selection = if ($Chooser) { @{mode='local'} } else { @{mode='remote';origin=$origin} }
+  $preferences = @{version=1; active=$id; workspaces=@(@{id=$id; port=$port; selection=$selection})}
   [IO.File]::WriteAllText($seedFile, ($preferences | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
-  Test-Launch 'native_launch' 'write'
-  $receipt.account_write_after_first_exit = Read-Events 'account_write'
-  Test-Launch 'same_port_reopen' 'read'
+  if ($Chooser) {
+    New-Item -ItemType Directory -Path (Join-Path $profile 'data') | Out-Null
+    $seedDB = Join-Path $profile 'data/panwatch.db'
+    & $python -c 'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute("create table synthetic (id integer)"); db.execute("insert into synthetic values (7)"); db.commit(); db.close()' $seedDB
+    Require ($LASTEXITCODE -eq 0) 'synthetic_db_seed_failed'
+    $originalDbSha = Hash-File $seedDB
+    Test-Launch 'native_chooser' 'none' -UseChooser
+    $receipt.local_db_sha_unchanged_after_quit = (Hash-File $seedDB) -ceq $originalDbSha
+    Require ($receipt.local_db_sha_unchanged_after_quit) 'local_db_changed_after_chooser'
+  } else {
+    Test-Launch 'native_launch' 'write'
+    $receipt.account_write_after_first_exit = Read-Events 'account_write'
+    Test-Launch 'same_port_reopen' 'read'
+    $receipt.account_reads = Read-Events 'account_read'
+    $receipt.renderer_post_exit_readback = $receipt.native_launch.renderer_account_check -ceq 'pass' -and
+        $receipt.same_port_reopen.renderer_account_check -ceq 'pass' -and $receipt.account_write_after_first_exit -ge 1
+  }
   $receipt.unexpected_upstream_html_or_asset_requests = Read-Events 'unexpected_ui_request'
   Require ($receipt.unexpected_upstream_html_or_asset_requests -eq 0) 'unexpected_upstream_ui_fetch'
-  $receipt.account_reads = Read-Events 'account_read'
-  $receipt.renderer_post_exit_readback = $receipt.native_launch.renderer_account_check -ceq 'pass' -and
-      $receipt.same_port_reopen.renderer_account_check -ceq 'pass' -and $receipt.account_write_after_first_exit -ge 1
   $receipt.result = 'PASS'
 } catch {
   $receipt.result = 'FAIL'
