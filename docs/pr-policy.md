@@ -18,7 +18,7 @@ Exceeding the budget requires a smaller independently usable change or an explic
 
 A maintainer applies `pr:scope-approved` to allow a justified cross-cutting change for the current head. The exception expires on a new push and must be reapplied after reviewing the new scope. It waives only the size limit, not evidence, correctness or an explicit request to split.
 
-## Acceptance report
+## Current requirements during the trial
 
 Use the repository PR template. The body must contain meaningful `Background`, `Changes`, `Scope`, `Validation`, `Acceptance evidence`, `Boundaries and risks`, and `Follow-up` sections. Write the body in English; discussion can use either language. Use `type(scope): subject` for the English title. `None` is valid for Follow-up.
 
@@ -56,42 +56,22 @@ Automatic exemptions:
 - Pull requests with 0 production files (tests, Markdown documentation, or lockfiles only) are exempted.
 - Maintainers can apply `pr:qa-exempt` to waive the ZIP requirement for one reviewed head on small external changes; pushing a new commit automatically revokes the label.
 
-## Automated notices and closure
+## Checks and rollout
 
-The workflow initially runs in **audit** mode: it reads PR metadata/files and logs results without writing labels, comments, statuses or closing PRs. Maintainers activate enforcement separately.
+**PR materials lint** runs on open, edit, reopen, push, draft transitions and label changes, plus a daily reconciliation. It loads trusted policy from the default branch. Keep `PR_POLICY_MODE=enforce` and the existing required `PR policy` context. `PR_LINT_MODE` defaults to `audit`, which shows the new material rules in the job summary alongside the existing gate. The trial projects the attachment requirement. Only the active policy downloads and verifies reports.
 
-In **enforce** mode, the bot:
+Observe for at least seven days. Review docs, small fixes, high-risk changes, forks, drafts, pushes and failing CI. A maintainer can then set `PR_LINT_MODE=enforce` and dispatch the workflow to reconcile open PRs. Restore `audit` to roll back the material rules. There is no time-based switch.
 
-1. Checks current-head metadata, report structure and size on PR changes and a daily sweep.
-2. Posts one persistent notice listing unmet requirements, marks `pr:needs-work`, and reports `PR policy` against the PR head.
-3. Gives **14 days from the first notice**, posts a separate reminder after 7 days, and closes a still-unresolved PR on a daily sweep after the deadline. Comments/pushes do not extend the clock. Becoming compliant clears it; reopening starts a fresh window.
-4. Rechecks head/body/labels immediately before closing. An API failure or incomplete file list prevents that decision.
+### Risk-based materials after promotion
 
-The same full notice period applies to old PRs. The PR creation date is never a closure deadline. Drafts also receive notices: use an issue for long-term planning and ask for a hold when an unfinished draft has an agreed purpose. Closure preserves the branch; the author can reopen after addressing the requests or submit smaller PRs.
+- Use an English `type(scope): subject` title and English body. Keep the seven sections or use `## Why`, `## Summary` and `## Testing`. Docs and tests may omit Why. For docs alone, a brief description and verified outcome suffice. Scope and revision are computed. Any manual tested SHA must match the current head.
+- Fixes need an added regression test, a repeatable before/after check on a `Regression:` line in Testing, or the four acceptance fields. UI changes need tests or an `Evidence:` line pointing to the changed interaction, screenshots or recording.
+- Sensitive paths include permissions, holdings and imports, strategies, simulated trading, migrations, notifications, dependencies and workflows. Renames check both paths. For these changes every author supplies `## Risks` with boundaries and recovery, the four fields in `## Acceptance evidence` and the isolated ZIP described above. A maintainer can verify alternative integration evidence and grant `pr:qa-exempt` for that head only. Ordinary changes need no ZIP. A human still reviews evidence quality.
 
-A compliant PR awaiting maintainer review is not closed automatically. CI awaiting approval, unavailable infrastructure or an unrelated baseline failure alone do not trigger closure. Explain such limitations in the report; they may still prevent merge readiness. Correct code and real evidence require human review even with a green policy status.
+The bot maintains `pr:needs-work`. Maintainers request scope or evidence changes with `pr:needs-split` or `pr:needs-evidence`. Drafts and `pr:hold` pause the clock with a pending status. Compliance clears it. Edits and new heads start a fresh wait. The same notice is updated on day seven and flagged for manual triage on day 30. No PR is automatically closed.
 
-Maintainer labels:
+### Code checks
 
-| Label | Effect |
-| --- | --- |
-| `pr:needs-work` | Bot-owned indicator of unmet requirements |
-| `pr:needs-split` | Human scope decision; blocks readiness until a maintainer clears it |
-| `pr:needs-evidence` | Human evidence-quality decision; blocks readiness until cleared |
-| `pr:scope-approved` | Size exception for one reviewed head; not an evidence waiver |
-| `pr:qa-exempt` | Waives the isolated QA report ZIP requirement for one reviewed head on external PRs |
-| `pr:hold` | Pauses automatic closure, clears the deadline and keeps readiness pending; removing it starts a fresh window if still noncompliant |
+`Application regression` runs with read-only permissions on `pull_request`. `PR lint` records the submitted head and tested merge revision, aggregating Ruff, ESLint and applicable application, timezone and native runtime jobs. Unmatched jobs are explicitly skipped. Missing, failed or cancelled applicable jobs cannot pass. Diagnostics are compared within a file by rule, message and trimmed source line, counting repeated instances on both revisions.
 
-Authors should ask for re-review after addressing human requests. Maintainers can use a hold while that re-review is pending; an unchanged blocking label remains an unmet requirement.
-
-## Maintainer rollout
-
-1. Merge the policy PR with `PR_POLICY_MODE` unset (read-only audit). Inspect a manual workflow run and adjust thresholds if necessary.
-2. Publish tailored transition feedback to current contributors. For already-discussed large PRs, repeat the accepted minimum scope rather than sending an unexplained rejection.
-3. Set repository Actions variable `PR_POLICY_MODE=enforce` and manually run **PR contribution policy**. It creates the five policy labels if needed, posts initial notices and starts fresh clocks.
-4. After verifying the status on a real PR, require **PR policy** for `main` through branch protection/a ruleset. Without this repository setting, the workflow can report failures but cannot prevent a maintainer from merging. Keep existing required checks; do not replace them with this metadata check.
-5. Verify repository Actions event policies allow this metadata-only `pull_request_target` workflow. GitHub's event-policy defaults can block it; inspect repository policy settings during activation.
-
-The privileged workflow checks out only trusted default-branch policy code, never a contributor's head or artifacts. It executes no commands taken from a PR report. Policy regression tests run separately with read-only permissions. GitHub schedules can run late, so closure occurs on the first successful daily sweep after the deadline, not at an exact wall-clock time.
-
-Related GitHub documentation: [trusted pull_request_target handling](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target), [commit statuses](https://docs.github.com/en/rest/commits/statuses), [required status checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets).
+Add `PR lint` to branch protection separately after observing every path. To roll back, remove that additional requirement before disabling the job. Keep `PR policy` required.

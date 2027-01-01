@@ -190,7 +190,7 @@ docs(readme): clarify Docker startup behavior
 
 ## Pull requests
 
-Pull-request titles and descriptions must be written in English. Titles should also use Conventional Commits. The body must include:
+Use an English Conventional Commits title and an English description. Keep these seven sections during the audit. The short format becomes available after promotion.
 
 1. **Background** — the problem and user impact.
 2. **Changes** — implementation and behavior changes grouped by module.
@@ -202,7 +202,7 @@ Pull-request titles and descriptions must be written in English. Titles should a
 
 Use `<type>/<short-english-kebab-case>` branches, for example `fix/report-symbol` or `feature/market-enablement`. The repository normally uses squash merge.
 
-The initial scope budget is 20 production files and 800 added + deleted production lines, excluding tests, Markdown docs and known lockfiles. Maintainers can approve a current-head exception. See the [complete policy](docs/pr-policy.md) for evidence proportional to risk, read-only rollout, 7-day reminders, 14-day closure notices, and hold/exception labels. Existing PRs receive a full notice period; compliant PRs waiting for maintainer review are not automatically closed.
+The initial scope budget is 20 production files and 800 added + deleted production lines, excluding tests, Markdown docs and known lockfiles. Maintainers can approve a current-head exception. See the [complete policy](docs/pr-policy.md) for evidence by risk, a day-seven reminder and manual triage at day 30. PRs stay open.
 
 ## Reporting bugs and security issues
 
