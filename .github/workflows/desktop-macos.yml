@@ -211,10 +211,12 @@ jobs:
 
           & $python desktop/packaging/windows/stage_weasyprint.py --lock desktop/packaging/windows/native-lock.json --output "$work/pdf"
           Copy-Item "$work/pdf/resource-evidence.json" "$work/evidence/pdf-resources.json"
-          Copy-Item -Recurse "$shared/dist" "$work/assets/static"
+          Copy-Item -Recurse -Force "$shared/dist" "$work/assets/static"
           Copy-Item -Recurse "$work/pdf/fonts" "$work/assets/fonts"
           Copy-Item -Recurse "$work/pdf/native" "$work/assets/native"
           Copy-Item -Recurse "$work/pdf/licenses" "$work/assets/native/licenses"
+          $env:WEASYPRINT_DLL_DIRECTORIES = "$work/assets/native"
+          $env:FONTCONFIG_FILE = "$work/pdf/fonts.conf"
           $env:PLAYWRIGHT_BROWSERS_PATH = "$work/assets/browsers"
           & $python -m playwright install chromium --only-shell
           & $python desktop/m0/build_backend.py --assets "$work/assets" --work "$work/pyinstaller" --output "$work/frozen"

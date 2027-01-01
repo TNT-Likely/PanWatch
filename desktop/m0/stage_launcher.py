@@ -71,8 +71,17 @@ def main() -> None:
     if options.frontend_dist:
         output.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
         return
-    if options.frontend_manifest and identity != json.loads(options.frontend_manifest.read_bytes()):
-        parser.error("The staged frontend, source, version or capabilities differ from the shared manifest")
+    if options.frontend_manifest:
+        shared = json.loads(options.frontend_manifest.read_bytes())
+        if not isinstance(shared, dict):
+            parser.error("The shared frontend manifest must be a JSON object")
+        if identity != shared:
+            absent = object()
+            changed = [
+                field for field in sorted(identity.keys() | shared.keys())
+                if identity.get(field, absent) != shared.get(field, absent)
+            ]
+            parser.error(f"The staged candidate differs from the shared manifest in: {', '.join(changed)}")
 
     platform = "windows" if executables[0].endswith(".exe") else "macos"
     public_key = None

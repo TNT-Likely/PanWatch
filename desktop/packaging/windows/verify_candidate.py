@@ -13,6 +13,12 @@ from desktop.m0.stage_launcher import digest_frontend
 from desktop.packaging.windows.stage_weasyprint import require_x64_dll
 
 
+def x64_digest(binary: Path) -> str:
+    contents = binary.read_bytes()
+    require_x64_dll(contents, binary.name)
+    return hashlib.sha256(contents).hexdigest()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installed", type=Path, required=True)
@@ -22,8 +28,8 @@ def main() -> None:
     options = parser.parse_args()
 
     backend = options.installed / "backend"
-    for binary in (options.installed / "PanWatch.exe", backend / "panwatch-m0.exe"):
-        require_x64_dll(binary.read_bytes(), binary.name)
+    launcher_sha256 = x64_digest(options.installed / "PanWatch.exe")
+    backend_sha256 = x64_digest(backend / "panwatch-m0.exe")
 
     expected = json.loads(options.frontend_manifest.read_bytes())
     identity = json.loads((options.installed / "identity.json").read_bytes())
@@ -41,6 +47,8 @@ def main() -> None:
         "arch": "x86_64",
         "minimum_system": "11",
         "signed": False,
+        "launcher_sha256": launcher_sha256,
+        "backend_sha256": backend_sha256,
         "assets": {options.installer.name: digest},
     }
     options.output.write_text(json.dumps(candidate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
