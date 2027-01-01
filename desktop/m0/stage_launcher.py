@@ -34,7 +34,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-commit", help="Source identity for an exported QA checkout")
     parser.add_argument("--snapshot-sha256", help="Content digest for an uncommitted QA checkout")
-    parser.add_argument("--version", help="PanWatch release version, including a candidate suffix")
+    parser.add_argument("--version", help="PanWatch desktop release version, including a candidate suffix")
+    parser.add_argument("--server-compatibility-version", help="PanWatch server version supported by the packaged client")
     parser.add_argument("--updater-public-key", type=Path, help="File containing the Tauri updater public key")
     options = parser.parse_args()
     source = Path(__file__).resolve().parent
@@ -52,6 +53,11 @@ def main() -> None:
         parser.error("--snapshot-sha256 must be a SHA-256 digest")
     if options.version and re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", options.version) is None:
         parser.error("--version must be a PanWatch version")
+    if options.server_compatibility_version and (
+        not options.version or
+        re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", options.server_compatibility_version) is None
+    ):
+        parser.error("--server-compatibility-version requires --version and a stable PanWatch server version")
     if options.frontend_dist:
         if not options.version or options.snapshot_sha256 or options.updater_public_key or options.frontend_manifest:
             parser.error("Record the shared frontend with a committed source and version")
@@ -67,6 +73,8 @@ def main() -> None:
         contract = repository / "desktop/capability-contract.json"
         identity.update(version=options.version,
                         capability_contract_sha256=hashlib.sha256(contract.read_bytes()).hexdigest())
+    if options.server_compatibility_version:
+        identity["server_compatibility_version"] = options.server_compatibility_version
 
     if options.frontend_dist:
         output.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")

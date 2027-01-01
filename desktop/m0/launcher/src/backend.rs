@@ -152,6 +152,7 @@ fn launch_child(
     profile: &Path,
     workspace: &Workspace,
     app_version: &str,
+    server_compatibility_version: &str,
     session: Option<&str>,
 ) -> io::Result<Child> {
     let working_path = profile.join("workspaces").join(workspace.id.to_string());
@@ -173,7 +174,10 @@ fn launch_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::from(open_log(profile, workspace)?));
     if let Some(origin) = workspace.selection.remote() {
-        command.arg("--remote-origin").arg(origin);
+        command
+            .arg("--remote-origin")
+            .arg(origin)
+            .env("PANWATCH_DESKTOP_SERVER_VERSION", server_compatibility_version);
     }
     if let Some(session) = session {
         command
@@ -317,6 +321,7 @@ pub fn start(
     profile: &Path,
     workspace: &Workspace,
     app_version: &str,
+    server_compatibility_version: &str,
     smoke: bool,
     quitting: &AtomicBool,
 ) -> Result<Ready, Failure> {
@@ -337,6 +342,7 @@ pub fn start(
         profile,
         workspace,
         app_version,
+        server_compatibility_version,
         session.as_deref(),
     )
     .map_err(|_| Failure::new("launch_failed"))?;

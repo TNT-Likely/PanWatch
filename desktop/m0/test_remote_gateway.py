@@ -42,16 +42,23 @@ def test_health_and_spa_use_installed_assets_without_contacting_upstream(static_
         assert client.get("/.well-known/oauth-protected-resource").status_code == 404
 
 
-def test_installed_workspace_requires_the_launch_session_and_checks_remote_version(static_dir):
+@pytest.mark.parametrize(("app_version", "compatible_version", "remote_version"), [
+    ("0.27.0-m0", None, "0.27.1"),
+    ("0.1.0", "0.27.0", "0.27.0"),
+])
+def test_installed_workspace_requires_the_launch_session_and_checks_remote_version(
+    static_dir, app_version, compatible_version, remote_version,
+):
     requests = []
 
     def handler(request):
         requests.append(request)
         assert SESSION_HEADER not in request.headers
-        return httpx.Response(200, json={"data": {"version": "0.27.1"}})
+        return httpx.Response(200, json={"data": {"version": remote_version}})
 
     app = create_remote_app(
         static_dir, REMOTE, local_port=PORT, session=SESSION, transport=httpx.MockTransport(handler),
+        app_version=app_version, server_compatibility_version=compatible_version,
     )
     with TestClient(app, base_url=LOCAL) as client:
         assert client.get("/_desktop/health").status_code == 403
@@ -61,7 +68,7 @@ def test_installed_workspace_requires_the_launch_session_and_checks_remote_versi
         assert page.status_code == 200 and "script-src 'self'" in page.headers["content-security-policy"]
         assert client.get("/assets/app.js").status_code == 200
         assert client.get("/_desktop/health", headers={SESSION_HEADER: SESSION}).json() == {
-            "status": "ok", "serviceVersion": "0.27.1",
+            "status": "ok", "serviceVersion": remote_version,
         }
         assert client.get("/api/auth/status", headers={SESSION_HEADER: SESSION}).status_code == 200
 
@@ -71,6 +78,7 @@ def test_installed_workspace_requires_the_launch_session_and_checks_remote_versi
 @pytest.mark.parametrize("response", [
     httpx.Response(200, json={"data": {"version": "0.26.9"}}),
     httpx.Response(200, json={"data": {"version": "0.28.0"}}),
+    httpx.Response(200, json={"data": {"version": "0.1.0", "server_compatibility_version": "0.27.0"}}),
     httpx.Response(200, text="<html>unrelated service</html>"),
     httpx.Response(301, headers={"Location": "https://different.invalid/"}),
 ])
@@ -82,6 +90,7 @@ def test_readiness_rejects_unmatched_servers_without_forwarding_credentials(stat
 
     app = create_remote_app(
         static_dir, REMOTE, local_port=PORT, session=SESSION, transport=httpx.MockTransport(handler),
+        app_version="0.1.0", server_compatibility_version="0.27.0",
     )
     with TestClient(app, base_url=LOCAL) as client:
         readiness = client.get("/_desktop/health", headers={SESSION_HEADER: SESSION})

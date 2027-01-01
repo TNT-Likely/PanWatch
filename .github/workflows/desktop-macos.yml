@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: PanWatch stable or release-candidate version
+        description: PanWatch desktop app version
         type: string
-        default: 0.27.1-rc.9
+        default: 0.1.0
       sign:
         description: Use the protected macOS signing environment
         type: boolean
@@ -26,7 +26,8 @@ concurrency:
 env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
   RUSTUP_TOOLCHAIN: '1.101.0'
-  DESKTOP_VERSION: ${{ inputs.version || '0.27.1-rc.9' }}
+  DESKTOP_VERSION: ${{ inputs.version || '0.1.0' }}
+  SERVER_COMPATIBILITY_VERSION: '0.27.0'
 
 jobs:
   frontend:
@@ -58,7 +59,8 @@ jobs:
           mkdir "$shared"
           mv frontend/dist "$shared/dist"
           python desktop/m0/stage_launcher.py --frontend-dist "$shared/dist" --output "$shared/identity.json" \
-            --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION"
+            --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION" \
+            --server-compatibility-version "$SERVER_COMPATIBILITY_VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-frontend-${{ github.sha }}
@@ -107,6 +109,7 @@ jobs:
           fi
           "$python" desktop/m0/stage_launcher.py --backend "$work/frozen/panwatch-m0" --output "$work/launcher" \
             --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION" \
+            --server-compatibility-version "$SERVER_COMPATIBILITY_VERSION" \
             --frontend-manifest "$RUNNER_TEMP/panwatch-frontend/identity.json" "${options[@]}"
           export CARGO_TARGET_DIR="$work/cargo"
           (cd "$work/launcher" && npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles app -- --locked)
@@ -221,7 +224,8 @@ jobs:
           & $python -m playwright install chromium --only-shell
           & $python desktop/m0/build_backend.py --assets "$work/assets" --work "$work/pyinstaller" --output "$work/frozen"
           & $python desktop/m0/stage_launcher.py --backend "$work/frozen/panwatch-m0" --output "$work/launcher" `
-            --source-commit $env:GITHUB_SHA --version $env:DESKTOP_VERSION --frontend-manifest "$shared/identity.json"
+            --source-commit $env:GITHUB_SHA --version $env:DESKTOP_VERSION `
+            --server-compatibility-version $env:SERVER_COMPATIBILITY_VERSION --frontend-manifest "$shared/identity.json"
 
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
           $env:CARGO_TARGET_DIR = "$work/cargo"

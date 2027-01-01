@@ -104,6 +104,7 @@ def main() -> int:
         return serve_candidate(
             lambda port: create_remote_app(
                 static_dir.resolve(), options.remote_origin, local_port=port, session=session, app_version=app_version,
+                server_compatibility_version=os.environ.get("PANWATCH_DESKTOP_SERVER_VERSION"),
             ),
             port=options.port,
             controlled_shutdown=options.controlled_shutdown,

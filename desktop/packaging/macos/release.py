@@ -145,10 +145,19 @@ def verify_update_archive(archive: Path) -> None:
             raise ValueError("The updater archive does not contain a macOS app")
 
 
-def package(app: Path, output: Path, version: str, source: str, profile: str | None) -> None:
+def package(
+    app: Path, output: Path, version: str, source: str, profile: str | None, *, manual_preview: bool = False,
+) -> None:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Package on an Apple Silicon Mac")
-    identity = verify_identity(app, version, source, signed=bool(profile))
+    if manual_preview and not profile:
+        raise ValueError("A manual macOS preview requires Developer ID notarization")
+    updater_enabled = bool(profile) and not manual_preview
+    identity = verify_identity(app, version, source, signed=updater_enabled)
+    if manual_preview and (
+        identity.get("candidate") != "macos-desktop" or "updater_public_key_sha256" in identity
+    ):
+        raise ValueError("Use the exact macOS desktop candidate without updater configuration for a manual preview")
     minimums = verify_minimum(app)
     output.mkdir(parents=True, exist_ok=False)
     with TemporaryDirectory(prefix=".package-", dir=output) as temporary:
@@ -157,13 +166,16 @@ def package(app: Path, output: Path, version: str, source: str, profile: str | N
         run("/usr/bin/ditto", app, signed_app)
         if profile:
             signing_identity = os.environ.get("APPLE_SIGNING_IDENTITY", "")
-            if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY") and not os.environ.get("TAURI_SIGNING_PRIVATE_KEY_PATH"):
+            if updater_enabled and not (
+                os.environ.get("TAURI_SIGNING_PRIVATE_KEY") or os.environ.get("TAURI_SIGNING_PRIVATE_KEY_PATH")
+            ):
                 raise ValueError("Provide the separate Tauri update signing key")
             sign_nested(signed_app, signing_identity, scratch)
             archive = scratch / "notarize.zip"
             run("/usr/bin/ditto", "-c", "-k", "--keepParent", signed_app, archive)
             notarize(archive, profile, output / "app-notarization.json")
             run("/usr/bin/xcrun", "stapler", "staple", signed_app)
+            run("/usr/bin/xcrun", "stapler", "validate", signed_app)
             run("/usr/sbin/spctl", "--assess", "--type", "execute", signed_app)
         else:
             run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", signed_app)
@@ -180,11 +192,14 @@ def package(app: Path, output: Path, version: str, source: str, profile: str | N
             notarize(installer, profile, output / "dmg-notarization.json")
             run("/usr/bin/xcrun", "stapler", "staple", installer)
             run("/usr/bin/xcrun", "stapler", "validate", installer)
+        if updater_enabled:
             run("/usr/bin/tar", "--disable-copyfile", "-czf", output / UPDATE, "-C", scratch, app.name)
             verify_update_archive(output / UPDATE)
             run("npx", "--yes", "@tauri-apps/cli@2.13.1", "signer", "sign", "--app-version", version, output / UPDATE)
     run("/usr/bin/hdiutil", "verify", installer)
-    artifacts = [DMG, UPDATE, SIGNATURE] if profile else [DMG]
+    if manual_preview:
+        run("/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", installer)
+    artifacts = [DMG, UPDATE, SIGNATURE] if updater_enabled else [DMG]
     write_json(output / "macos-candidate.json", {
         **identity, "arch": "arm64", "os": "macos", "minimum_system": "14.0", "signed": bool(profile),
         "declared_minimums": minimums, "assets": {name: digest(output / name) for name in artifacts},
@@ -248,6 +263,7 @@ def main() -> None:
     build.add_argument("--app", type=Path, required=True)
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--notary-profile")
+    build.add_argument("--manual-preview", action="store_true", help="Notarize only the manually installed preview")
     verify = commands.add_parser("verify-release")
     verify.add_argument("--output", type=Path, required=True)
     verify.add_argument("--evidence", type=Path, required=True)
@@ -258,7 +274,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         if args.command == "package":
-            package(args.app.resolve(), args.output.resolve(), args.version, args.source_commit, args.notary_profile)
+            package(
+                args.app.resolve(), args.output.resolve(), args.version, args.source_commit, args.notary_profile,
+                manual_preview=args.manual_preview,
+            )
         else:
             verify_release(args.output.resolve(), args.evidence.resolve(), args.public_key.resolve(), args.version, args.source_commit)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:

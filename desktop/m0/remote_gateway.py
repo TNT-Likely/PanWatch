@@ -103,7 +103,7 @@ class _ProxyResponse(StreamingResponse):
                 await self.upstream.aclose()
 
 
-async def _probe_version(client: httpx.AsyncClient, origin: httpx.URL, app_version: str) -> str:
+async def _probe_version(client: httpx.AsyncClient, origin: httpx.URL, server_compatibility_version: str) -> str:
     try:
         with anyio.fail_after(8):
             async with client.stream(
@@ -131,8 +131,9 @@ async def _probe_version(client: httpx.AsyncClient, origin: httpx.URL, app_versi
         compatibility = workspace_version(version)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise ValueError("The address did not return a PanWatch version. Check the service address.") from exc
-    if compatibility != workspace_version(app_version):
-        expected = ".".join(map(str, workspace_version(app_version)))
+    expected_compatibility = workspace_version(server_compatibility_version)
+    if compatibility != expected_compatibility:
+        expected = ".".join(map(str, expected_compatibility))
         raise ValueError(f"This desktop version requires PanWatch {expected}.x on the server.")
     return version
 
@@ -145,6 +146,7 @@ def create_remote_app(
     transport: httpx.AsyncBaseTransport | None = None,
     session: str | None = None,
     app_version: str = "0.27.0-m0",
+    server_compatibility_version: str | None = None,
 ) -> Starlette:
     """Serve local assets and stream API traffic to the configured HTTPS origin."""
     origin = _https_origin(upstream)
@@ -173,7 +175,11 @@ def create_remote_app(
         if session is None:
             return JSONResponse({"status": "ok"}, headers=headers)
         try:
-            version = await _probe_version(_request.app.state.upstream_client, origin, app_version)
+            version = await _probe_version(
+                _request.app.state.upstream_client,
+                origin,
+                app_version if server_compatibility_version is None else server_compatibility_version,
+            )
         except ValueError as exc:
             return JSONResponse({"status": "error", "message": str(exc)}, status_code=502, headers=headers)
         return JSONResponse({"status": "ok", "serviceVersion": version}, headers=headers)

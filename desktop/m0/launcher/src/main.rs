@@ -64,6 +64,7 @@ struct Host {
     profile: PathBuf,
     resources: PathBuf,
     app_version: String,
+    server_compatibility_version: String,
     backup_menu: Mutex<Vec<MenuItem<tauri::Wry>>>,
     #[cfg(target_os = "macos")]
     instance: Mutex<Option<single_instance::Instance>>,
@@ -369,19 +370,23 @@ impl RunningWorkspace {
     }
 }
 
-fn read_app_version(resources: &Path, fallback: &str) -> String {
-    std::fs::read(resources.join("identity.json"))
+fn read_workspace_versions(resources: &Path, fallback: &str) -> (String, String) {
+    let identity = std::fs::read(resources.join("identity.json"))
         .ok()
-        .and_then(|contents| serde_json::from_slice::<serde_json::Value>(&contents).ok())
-        .and_then(|identity| {
-            identity
-                .get("version")?
-                .as_str()?
-                .parse::<semver::Version>()
-                .ok()
-        })
-        .map(|version| version.to_string())
-        .unwrap_or_else(|| fallback.to_owned())
+        .and_then(|contents| serde_json::from_slice::<serde_json::Value>(&contents).ok());
+    let version = |key| {
+        identity
+            .as_ref()?
+            .get(key)?
+            .as_str()?
+            .parse::<semver::Version>()
+            .ok()
+            .map(|version| version.to_string())
+    };
+    let app_version = version("version").unwrap_or_else(|| fallback.to_owned());
+    let server_version =
+        version("server_compatibility_version").unwrap_or_else(|| app_version.clone());
+    (app_version, server_version)
 }
 
 fn open_main(
@@ -632,6 +637,7 @@ fn run_workspaces(
                 &host.profile,
                 &workspace,
                 &host.app_version,
+                &host.server_compatibility_version,
                 smoke,
                 &host.quitting,
             )?;
@@ -892,7 +898,8 @@ fn main() {
                 instance
             };
             let resources = app.path().resource_dir()?;
-            let app_version = read_app_version(&resources, &app.package_info().version.to_string());
+            let (app_version, server_compatibility_version) =
+                read_workspace_versions(&resources, &app.package_info().version.to_string());
             let preferences = Preferences::load(&profile.join("state/workspaces.json"));
             let selection = if smoke {
                 match std::env::var("PANWATCH_M0_REMOTE_ORIGIN") {
@@ -922,6 +929,7 @@ fn main() {
                 profile,
                 resources,
                 app_version,
+                server_compatibility_version,
                 backup_menu: Mutex::new(Vec::new()),
                 #[cfg(target_os = "macos")]
                 instance: Mutex::new(Some(instance)),
