@@ -1,0 +1,238 @@
+param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$Report)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$source = 'ba3f8a301011293964bbfe8addde346dca0dd7cd'
+$version = '0.2.0-rc.3'
+$installerSha = 'ca97085a52d10ed74bac7ef1bbcec59b92525e29e2c547f9d21801cc5686d88b'
+$manifestSha = '2620b62d546136e3695624eb4a840395fd16a2fb9c02d72acbc34998ca1c0994'
+$receipt = [ordered]@{
+  os = (Get-CimInstance Win32_OperatingSystem).Caption
+  image_version = $env:ImageVersion
+  source_commit = $source
+  version = $version
+  producer_artifact = 18407380068
+  producer_run = 53150318042
+  scope = 'server_2025_preseeded_remote_native_qa'
+}
+$work = Join-Path $env:RUNNER_TEMP ('panwatch-lite-probe-' + [Guid]::NewGuid().ToString('N'))
+$fixture = $null
+$thumbprint = $null
+$rootImported = $false
+
+function Require($Condition, [string]$Category) {
+  if (-not $Condition) { throw [InvalidOperationException]::new($Category) }
+}
+function Hash-File([string]$Path) {
+  (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function New-ProbePort {
+  $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  try { [int]$listener.LocalEndpoint.Port } finally { $listener.Stop() }
+}
+function Read-Status([int]$Port, [string]$Path) {
+  $request = [Net.HttpWebRequest]::Create("http://127.0.0.1:${Port}$Path")
+  $request.Proxy = $null
+  $request.KeepAlive = $false
+  $request.Timeout = 800
+  $request.ReadWriteTimeout = 2000
+  try { $response = $request.GetResponse() }
+  catch [Net.WebException] { $response = $_.Exception.Response }
+  if (-not $response) { return @{ status = 0 } }
+  try {
+    $state = @{ status = [int]$response.StatusCode }
+    if ($state.status -eq 200 -and $Path -eq '/') {
+      $sha = [Security.Cryptography.SHA256]::Create()
+      try {
+        $digest = [Convert]::ToHexString($sha.ComputeHash($response.GetResponseStream())).ToLowerInvariant()
+        $state.matches_installed_index = ($digest -ceq $indexSha)
+      } finally { $sha.Dispose() }
+    }
+    return $state
+  } finally { $response.Dispose() }
+}
+function Read-Events([string]$Name) {
+  $events = @(Get-Content -LiteralPath (Join-Path $work 'events.txt') -ErrorAction SilentlyContinue |
+       Where-Object { $_ -ceq $Name })
+  $events.Count
+}
+function Start-Native([int]$DebugPort, $State) {
+  $app = [Diagnostics.ProcessStartInfo]::new($launcher)
+  $app.UseShellExecute = $false
+  $app.WorkingDirectory = $profile
+  $app.RedirectStandardOutput = $true
+  $app.RedirectStandardError = $true
+  foreach ($name in @('PANWATCH_M0_SMOKE','PANWATCH_M0_REMOTE_ORIGIN','PANWATCH_DESKTOP_RUNTIME','PANWATCH_DESKTOP_TEST_PROFILE')) {
+    [void]$app.Environment.Remove($name)
+  }
+  $app.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$DebugPort --remote-debugging-address=127.0.0.1"
+  [void]$app.ArgumentList.Add('--desktop-test-profile')
+  [void]$app.ArgumentList.Add($profile)
+  $process = [Diagnostics.Process]::Start($app)
+  $State.stdout_drain = $process.StandardOutput.ReadToEndAsync()
+  $State.stderr_drain = $process.StandardError.ReadToEndAsync()
+  $process
+}
+function Native-Quit([Diagnostics.Process]$Process) {
+  if ($Process.HasExited) { return $false }
+  $Process.Refresh()
+  $handle = $Process.MainWindowHandle
+  $command = [PanWatchCandidateWindow]::FindQuitMenuCommand($handle, [uint32]$Process.Id)
+  ([PanWatchCandidateWindow]::PostQuitMenuCommand($handle, [uint32]$Process.Id, $command) -and $Process.WaitForExit(7000))
+}
+function Test-Launch([string]$Stage, [string]$Operation) {
+  $receipt.stage = $Stage
+  $state = [ordered]@{ started = $false }
+  $receipt[$Stage] = $state
+  $priorVersions = Read-Events 'version'
+  $debugPort = New-ProbePort
+  $drains = @{}
+  $process = Start-Native $debugPort $drains
+  $state.started = $true
+  try {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+      if ($process.HasExited) { break }
+      $process.Refresh()
+      $main = $process.MainWindowTitle -ceq 'PanWatch' -and $process.MainWindowHandle -ne 0
+      $root = Read-Status $port '/'
+      if ($main -and $root.status -eq 200) { break }
+      Start-Sleep -Milliseconds 220
+    } while ($clock.Elapsed.TotalSeconds -lt 35)
+    $state.elapsed_ms = $clock.ElapsedMilliseconds
+    $state.main_window = [bool]$main
+    $state.workspace_chooser = ($process.MainWindowTitle -match 'Workspace|\u5de5\u4f5c\u533a')
+    $state.root = $root
+    $state.upstream_version_probes = (Read-Events 'version') - $priorVersions
+    Require ($state.main_window -and $root.matches_installed_index) 'exact_native_window_or_index_missing'
+    $state.sessionless_health = (Read-Status $port '/_desktop/health').status
+    $state.listener_owned_by_launcher = [bool](Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Where-Object OwningProcess -eq $process.Id)
+    $state.local_worker_present = [bool](Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" | Where-Object Name -ieq 'panwatch-m0.exe')
+    $saved = [IO.File]::ReadAllText($seedFile) | ConvertFrom-Json
+    $matching = @($saved.workspaces | Where-Object { $_.id -ceq $id -and $_.port -eq $port -and
+                         $_.selection.mode -ceq 'remote' -and $_.selection.origin -ceq $origin })
+    $state.same_saved_workspace = $saved.active -ceq $id -and $matching.Count -eq 1
+    $state.local_db_present = Test-Path -LiteralPath (Join-Path $profile 'data/panwatch.db')
+    Require ($state.upstream_version_probes -ge 1 -and $state.sessionless_health -eq 403 -and
+             $state.listener_owned_by_launcher -and -not $state.local_worker_present -and
+             -not $state.local_db_present -and $state.same_saved_workspace) 'incomplete_remote_launch_invariants'
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+      try {
+        $result = & node (Join-Path $PSScriptRoot 'rc3-windows-lite-remote-host.mjs') $debugPort $port $Operation 2>$null
+        $state.renderer_account_check = if ($result -cmatch '^(pass|probe_returned_false|no_devtools_target|devtools_error)$') { $result } else { 'probe_failed' }
+      } catch { $state.renderer_account_check = 'probe_failed' }
+    }
+  } finally {
+    $state.normal_menu_quit = Native-Quit $process
+    if (-not $process.HasExited) {
+      $process.Kill($true)
+      [void]$process.WaitForExit(5000)
+      $state.cleanup_forced = $true
+    }
+    if ($process.HasExited) { $state.exit_code = $process.ExitCode }
+    $state.listener_closed = ((Read-Status $port '/').status -eq 0 -and
+        -not (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue))
+    $process.Dispose()
+  }
+  Require ($state.normal_menu_quit -and $state.exit_code -eq 0 -and $state.listener_closed) 'native_quit_not_confirmed'
+}
+
+try {
+  New-Item -ItemType Directory -Path $work | Out-Null
+  Add-Type -Path (Join-Path $PSScriptRoot 'desktop-lite-full-diagnostic-window.cs')
+  $receipt.stage = 'install'
+  $candidate = @(Get-ChildItem -LiteralPath $InputRoot -Filter 'PanWatch-Lite-Windows-x64-setup.exe' -File -Recurse)
+  Require ($candidate.Count -eq 1) 'expected_one_lite_installer'
+  $manifestFile = Join-Path $candidate[0].DirectoryName 'windows-candidate.json'
+  Require ((Hash-File $manifestFile) -ceq $manifestSha) 'producer_manifest_sha_mismatch'
+  $artifact = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  Require ($artifact.source_commit -ceq $source -and $artifact.version -ceq $version -and
+           $artifact.edition -ceq 'lite' -and $artifact.os -ceq 'windows' -and $artifact.arch -ceq 'x86_64' -and
+           $artifact.signed -eq $false -and $artifact.assets.'PanWatch-Lite-Windows-x64-setup.exe' -ceq $installerSha -and
+           (Hash-File $candidate[0].FullName) -ceq $installerSha) 'unexpected_producer_lite_artifact'
+  $receipt.installer_sha256 = $installerSha
+  $receipt.producer_manifest_sha256 = $manifestSha
+  $installed = Join-Path $env:LOCALAPPDATA 'PanWatch'
+  Require (-not (Test-Path -LiteralPath $installed)) 'runner_application_directory_not_empty'
+  $setup = Start-Process -FilePath $candidate[0].FullName -ArgumentList '/S' -PassThru -Wait
+  $receipt.nsis_exit = $setup.ExitCode
+  Require ($setup.ExitCode -eq 0) 'nsis_failed'
+  $identity = Get-Content -LiteralPath (Join-Path $installed 'identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  Require ($identity.source_commit -ceq $source -and $identity.version -ceq $version -and
+           $identity.edition -ceq 'lite' -and $identity.frontend_sha256 -ceq $artifact.frontend_sha256 -and
+           $identity.server_compatibility_version -ceq '0.27.0') 'installed_identity_mismatch'
+  $launcher = Join-Path $installed 'PanWatch.exe'
+  $receipt.launcher_sha256 = Hash-File $launcher
+  Require ($receipt.launcher_sha256 -ceq $artifact.launcher_sha256) 'installed_launcher_sha_mismatch'
+  $indexSha = Hash-File (Join-Path $installed 'static/index.html')
+  $receipt.index_sha256 = $indexSha
+  $receipt.backend_directory_present = Test-Path -LiteralPath (Join-Path $installed 'backend')
+  Require (-not $receipt.backend_directory_present) 'unexpected_python_backend'
+
+  $receipt.stage = 'trusted_fixture'
+  $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
+  if (-not (Test-Path -LiteralPath $openssl)) { $openssl = (Get-Command openssl -ErrorAction Stop).Source }
+  $python = (Get-Command python -ErrorAction Stop).Source
+  $processInfo = [Diagnostics.ProcessStartInfo]::new($python)
+  $processInfo.UseShellExecute = $false
+  $processInfo.RedirectStandardOutput = $true
+  $processInfo.RedirectStandardError = $true
+  foreach ($arg in @((Join-Path $PSScriptRoot 'rc3-windows-lite-remote-host.py'), $work, $openssl)) {
+    [void]$processInfo.ArgumentList.Add($arg)
+  }
+  $fixture = [Diagnostics.Process]::Start($processInfo)
+  $fixtureDrain = @($fixture.StandardOutput.ReadToEndAsync(), $fixture.StandardError.ReadToEndAsync())
+  $portPath = Join-Path $work 'port.txt'
+  $deadline = [DateTime]::UtcNow.AddSeconds(25)
+  while (-not (Test-Path -LiteralPath $portPath) -and -not $fixture.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 180
+  }
+  Require ((Test-Path -LiteralPath $portPath) -and -not $fixture.HasExited) 'fixture_did_not_start'
+  $origin = 'https://127.0.0.1:' + (Get-Content -LiteralPath $portPath -Raw).Trim()
+  $ca = Join-Path $work 'ca.pem'
+  $der = Join-Path $work 'ca.der'
+  & $openssl x509 -in $ca -outform DER -out $der 2>$null
+  Require ($LASTEXITCODE -eq 0) 'fixture_certificate_conversion_failed'
+  $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
+  try { $thumbprint = $certificate.Thumbprint } finally { $certificate.Dispose() }
+  Require (-not (Test-Path -LiteralPath "Cert:/CurrentUser/Root/$thumbprint")) 'fixture_ca_already_present'
+  & certutil.exe -user -f -addstore Root $der | Out-Null
+  $rootImported = Test-Path -LiteralPath "Cert:/CurrentUser/Root/$thumbprint"
+  Require ($LASTEXITCODE -eq 0 -and $rootImported) 'fixture_ca_import_failed'
+  $receipt.fixture_scope = 'disposable_runner_current_user_root_loopback_only'
+
+  $profile = Join-Path $work 'profile'
+  New-Item -ItemType Directory -Path (Join-Path $profile 'state') -Force | Out-Null
+  $seedFile = Join-Path $profile 'state/workspaces.json'
+  $port = New-ProbePort
+  $id = [Guid]::NewGuid().ToString()
+  $preferences = @{version=1; active=$id; workspaces=@(@{id=$id; port=$port; selection=@{mode='remote';origin=$origin}})}
+  [IO.File]::WriteAllText($seedFile, ($preferences | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+  Test-Launch 'native_launch' 'write'
+  $receipt.account_write_after_first_exit = Read-Events 'account_write'
+  Test-Launch 'same_port_reopen' 'read'
+  $receipt.unexpected_upstream_html_or_asset_requests = Read-Events 'unexpected_ui_request'
+  Require ($receipt.unexpected_upstream_html_or_asset_requests -eq 0) 'unexpected_upstream_ui_fetch'
+  $receipt.account_reads = Read-Events 'account_read'
+  $receipt.renderer_post_exit_readback = $receipt.native_launch.renderer_account_check -ceq 'pass' -and
+      $receipt.same_port_reopen.renderer_account_check -ceq 'pass' -and $receipt.account_write_after_first_exit -ge 1
+  $receipt.result = 'PASS'
+} catch {
+  $receipt.result = 'FAIL'
+  $receipt.failure_category = if ($_.Exception.Message -cmatch '^[a-z0-9_]{1,80}$') { $_.Exception.Message } else { $_.Exception.GetType().Name }
+  $receipt.failure_line = $_.InvocationInfo.ScriptLineNumber
+} finally {
+  if ($fixture) {
+    if (-not $fixture.HasExited) { $fixture.Kill($true); [void]$fixture.WaitForExit(5000) }
+    $fixture.Dispose()
+  }
+  if ($rootImported) {
+    & certutil.exe -user -delstore Root $thumbprint | Out-Null
+    $receipt.fixture_ca_removed = -not (Test-Path -LiteralPath "Cert:/CurrentUser/Root/$thumbprint")
+    if (-not $receipt.fixture_ca_removed) { $receipt.result = 'FAIL' }
+  }
+  $payload = $receipt | ConvertTo-Json -Depth 12
+  [IO.File]::WriteAllText($Report, $payload + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+  Write-Host $payload
+}
+if ($receipt.result -ne 'PASS') { throw 'RC3 Lite hosted remote diagnostic failed' }

@@ -1,0 +1,38 @@
+name: RC3 Windows Lite native HTTPS and reopen
+
+on:
+  push:
+    branches: ['test/desktop-lite-full-host-diagnostic']
+    paths:
+      - '.github/workflows/rc3-windows-lite-remote-host.yml'
+      - '.github/scripts/rc3-windows-lite-remote-host.*'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 18407380068
+          run-id: 53150318042
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/panwatch-rc3-lite-input
+      - name: Launch exact installed Lite on the disposable hosted runner
+        shell: pwsh
+        run: |
+          ./.github/scripts/rc3-windows-lite-remote-host.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc3-lite-input" -Report "$env:RUNNER_TEMP/panwatch-rc3-lite-host.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: rc3-windows-lite-native-remote-receipt
+          path: ${{ runner.temp }}/panwatch-rc3-lite-host.json
+          if-no-files-found: error
+          retention-days: 3
