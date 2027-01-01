@@ -5,7 +5,7 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import secrets
 import socket
@@ -22,6 +22,11 @@ RUNTIME = "PANWATCH_DESKTOP_RUNTIME"
 FRAME_COMPONENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]{0,63}$")
 STACK_PACKAGES = {"anyio", "asyncio", "fastapi", "starlette", "uvicorn", "src", "concurrent",
                   "sqlalchemy", "httpx", "httpcore", "requests", "urllib3", "py_mini_racer", "logging"}
+PSEUDO_FUNCTIONS = {"<module>": "module_body", "<lambda>": "lambda_body", "<listcomp>": "list_comprehension",
+                    "<dictcomp>": "dict_comprehension", "<genexpr>": "generator_expression"}
+FROZEN_MODULES = {"<frozen importlib._bootstrap>": "importlib._bootstrap",
+                  "<frozen importlib._bootstrap_external>": "importlib._bootstrap_external",
+                  "<frozen zipimport>": "zipimport"}
 
 
 class RequestTimeout(TimeoutError):
@@ -69,28 +74,38 @@ def elapsed(start):
     return round((time.perf_counter() - start) * 1000)
 
 
+def normalized_frame(frame):
+    function = PSEUDO_FUNCTIONS.get(frame["name"], frame["name"])
+    filename = frame["filename"]
+    if filename in FROZEN_MODULES:
+        path = FROZEN_MODULES[filename].split(".")
+    else:
+        path = re.split(r"[/\\]", filename)
+        if not path[-1].endswith(".py") or not path[-1][:-3]:
+            return None
+        path[-1] = path[-1][:-3]
+        for index, part in enumerate(path[:-1]):
+            if part in STACK_PACKAGES:
+                path = path[index:]
+                break
+            if part in {"_internal", "site-packages"}:
+                path = path[index + 1:]
+                break
+        else:
+            if PureWindowsPath(filename).is_absolute() or PurePosixPath(filename).is_absolute() or ".." in path:
+                path = path[-1:]
+    if not FRAME_COMPONENT.fullmatch(function) or not all(FRAME_COMPONENT.fullmatch(part) for part in path):
+        return None
+    return {"module": ".".join(path), "function": function, "line": int(frame["line"])}
+
+
 def normalized_traces(traces):
     """Retain only Python function and module identifiers from a local sample."""
     normalized = []
     if not isinstance(traces, list):
         raise ValueError("Expected thread traces")
     for trace in traces[:24]:
-        frames = []
-        for frame in trace["frames"][:30]:
-            function = frame["name"]
-            path = re.split(r"[/\\]", frame["filename"])
-            if not path[-1].endswith(".py") or not path[-1][:-3]:
-                continue
-            path[-1] = path[-1][:-3]
-            for index, part in enumerate(path[:-1]):
-                if part in STACK_PACKAGES:
-                    path = path[index:]
-                    break
-            else:
-                path = path[-1:]
-            if not FRAME_COMPONENT.fullmatch(function) or not all(FRAME_COMPONENT.fullmatch(part) for part in path):
-                continue
-            frames.append({"module": ".".join(path), "function": function, "line": int(frame["line"])})
+        frames = [value for frame in trace["frames"][:48] if (value := normalized_frame(frame)) is not None]
         normalized.append({"active": trace["active"] is True, "owns_gil": trace["owns_gil"] is True,
                            "frames": frames})
     return normalized
@@ -107,6 +122,41 @@ def sample_threads(sampler, process):
         return {"result": "SAMPLED", "threads": traces}
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
         return {"result": "UNAVAILABLE", "exception": type(error).__name__}
+
+
+def sample_pending_health(sampler, process, port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
+            connection.sendall(f"GET {HEALTH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
+            connection.settimeout(0.4)
+            try:
+                connection.recv(1, socket.MSG_PEEK)
+            except TimeoutError:
+                return {"health_request_pending_during_capture": True, **sample_threads(sampler, process)}
+            return {"health_request_pending_during_capture": False, **sample_threads(sampler, process)}
+    except OSError as error:
+        return {"result": "UNAVAILABLE", "exception": type(error).__name__}
+
+
+def seed_fresh_catalog(data):
+    """Have the exact checkout emit and read back a safe, empty catalog fixture."""
+    data.mkdir()
+    seed = """
+import json
+import time
+from src.platform.marketdata import stock_list
+markets = stock_list._market_ids()
+assert {"CN", "HK", "US"} <= markets
+stock_list._save_cache([], expiry={code: time.time() + 3600 for code in markets})
+assert stock_list._load_cache(enabled_ids=markets) == []
+print(json.dumps({"market_ids": sorted(markets), "version": stock_list.CACHE_VERSION}))
+"""
+    result = subprocess.run([sys.executable, "-c", seed], env={**os.environ, "DATA_DIR": str(data)},
+                            capture_output=True, timeout=20, check=False)
+    if result.returncode:
+        raise RuntimeError("Exact stock catalog fixture generation failed")
+    manifest = json.loads(result.stdout)
+    return {**manifest, "sha256_before": sha(data / "stock_list_cache.json")}
 
 
 def each_http(record, name, expected, operation):
@@ -252,7 +302,7 @@ def probe_http(port, production, session, expected_index, record, started, prote
 
 
 def run_case(backend, index_hash, directory, production, native_firewall, protected_first, prelude=None,
-             sampler=None):
+             sampler=None, seed_catalog=False):
     directory.mkdir()
     data = directory / "本機 Data"
     scratch = directory / "tmp"
@@ -272,6 +322,8 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
         command.append("--offline-fixture")
     record = {"production_runtime": production, "protected_session_enabled": bool(session),
               "protected_checks_before_root": protected_first, "prelude": prelude, "http": {}}
+    if seed_catalog:
+        record["fresh_stock_catalog"] = seed_fresh_catalog(data)
     started = time.perf_counter()
     port = None
     with log_path.open("wb") as output:
@@ -291,7 +343,7 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                     if sampler is not None:
                         timed_out = sum(check.get("timeout_phase") == "response_headers"
                                         for check in record["http"].values())
-                        record["timeout_sample"] = (sample_threads(sampler, process) if timed_out >= 2
+                        record["timeout_sample"] = (sample_pending_health(sampler, process, port) if timed_out >= 2
                                                     else {"result": "NO_PERSISTENT_TIMEOUT"})
             finally:
                 shutdown = time.perf_counter()
@@ -319,6 +371,11 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                                   "forced": forced, "socket_closed": closed, "duration_ms": elapsed(shutdown),
                                   "result": "PASS" if sent and process.returncode == 0 and not forced and closed else "FAIL"}
 
+    if seed_catalog:
+        fixture = record["fresh_stock_catalog"]
+        cache = data / "stock_list_cache.json"
+        fixture["sha256_after"] = sha(cache) if cache.is_file() else None
+        fixture["unchanged"] = fixture["sha256_before"] == fixture["sha256_after"]
     expected = {"first_http", "installed_index"}
     if production:
         expected |= {"no_session_health_before_root", "scoped_launch_health", "wrong_session_health",
@@ -330,6 +387,7 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                          "mcp_missing_pat", "mcp_pat_only_list", "mcp_pat_only_read", "pat_revoke", "mcp_revoked_pat"}
     record["result"] = "PASS" if (record["listener"]["result"] == "PASS" and record["stop"]["result"] == "PASS"
                                   and expected <= record["http"].keys()
+                                  and (not seed_catalog or record["fresh_stock_catalog"]["unchanged"])
                                   and all(item["result"] == "PASS" for item in record["http"].values())) else "FAIL"
     return record
 
@@ -341,6 +399,7 @@ def main():
     parser.add_argument("--native-firewall", action="store_true", help="Run without offline fixture under external executable firewall rules")
     parser.add_argument("--prelude-matrix", action="store_true", help="Compare individual warmup requests under the executable firewall")
     parser.add_argument("--stack-sampler", type=Path, help="Sample the exact worker after repeated header timeouts")
+    parser.add_argument("--catalog-cache-matrix", action="store_true", help="Compare fresh startup with a valid synthetic catalog")
     args = parser.parse_args()
     if args.prelude_matrix and not args.native_firewall:
         parser.error("--prelude-matrix requires --native-firewall")
@@ -360,7 +419,16 @@ def main():
     result = {"role": "rc6-installed-windows-server-worker-http-ab", "source_commit": SOURCE, "version": VERSION,
               "windows_artifact_id": 18382249506, "installed": metadata, "installed_index_sha256": index_hash,
               "offline_fixture": not args.native_firewall, "control_input": "stdin-pipe-explicit-stop", "modes": {}}
-    if args.stack_sampler is not None:
+    cache_modes = set()
+    if args.catalog_cache_matrix:
+        if args.stack_sampler is None or not args.native_firewall:
+            parser.error("--catalog-cache-matrix requires --stack-sampler and --native-firewall")
+        cases = [("cold-root-first", True, False, "foreign-origin"),
+                 ("seeded-root-first", True, False, "foreign-origin"),
+                 ("cold-sync-first", True, False, "/api/auth/status"),
+                 ("seeded-sync-first", True, False, "/api/auth/status")]
+        cache_modes = {"seeded-root-first", "seeded-sync-first"}
+    elif args.stack_sampler is not None:
         cases = [("desktop-root-first", True, False, "foreign-origin"),
                  ("desktop-sync-first", True, False, "/api/auth/status")]
     elif args.prelude_matrix:
@@ -375,7 +443,8 @@ def main():
             cases.append(("desktop-protected-first", True, True, None))
     for label, production, protected_first, prelude in cases:
         result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production,
-                                         args.native_firewall, protected_first, prelude, args.stack_sampler)
+                                         args.native_firewall, protected_first, prelude, args.stack_sampler,
+                                         label in cache_modes)
         print(f"{label} installed worker: {result['modes'][label]['result']}", flush=True)
         print(json.dumps({"mode": label, **result["modes"][label]}), flush=True)
         args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
