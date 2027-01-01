@@ -446,6 +446,14 @@ fn open_main(
     Ok(label)
 }
 
+fn destroy_window(window: &WebviewWindow) {
+    // Win32 destroys an attached menu with its window. Detach the app-wide
+    // menu first so it survives the transition to the next workspace window.
+    #[cfg(target_os = "windows")]
+    let _ = window.remove_menu();
+    let _ = window.destroy();
+}
+
 fn close_main(app: &AppHandle, host: &Host) {
     let label = host.state.lock().expect("desktop state").main_window.take();
     if let Some(label) = label {
@@ -455,7 +463,7 @@ fn close_main(app: &AppHandle, host: &Host) {
                 let _ = show_chooser(&handle);
             }
             if let Some(window) = handle.get_webview_window(&label) {
-                let _ = window.destroy();
+                destroy_window(&window);
             }
         });
     }
@@ -506,7 +514,7 @@ fn display_ready(
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(chooser) = handle.get_webview_window(CHOOSER) {
-            let _ = chooser.destroy();
+            destroy_window(&chooser);
         }
     });
     Ok(())
