@@ -98,7 +98,26 @@ jobs:
             sleep .2
           done
           test -S "$QA/tpm.sock"
-          qemu-system-x86_64 -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
+          # Assign only this disposable runner access and keep it through udev events.
+          printf 'KERNEL=="kvm", OWNER="%s", MODE="0600"\n' "$(id -un)" | sudo tee /etc/udev/rules.d/99-panwatch-qa-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --sysname-match=kvm --action=change
+          sudo udevadm settle --timeout=10
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          {
+            id
+            stat -Lc 'KVM type=%F owner=%U group=%G mode=%a' /dev/kvm
+            getfacl -p /dev/kvm
+            /usr/bin/qemu-system-x86_64 --version
+            /usr/bin/python3 - <<'PY'
+          import fcntl, os
+          with open("/dev/kvm","rb+",buffering=0) as kvm:
+              assert fcntl.ioctl(kvm,0xAE00) == 12
+              os.close(fcntl.ioctl(kvm,0xAE01,0))
+              print("Runner can open and initialize KVM at guest launch")
+          PY
+          } >> "$QA/receipt/host-kvm.txt" 2>&1
+          /usr/bin/qemu-system-x86_64 -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
             -global driver=cfi.pflash01,property=secure,value=on \
             -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
             -drive "if=pflash,unit=1,format=raw,file=$QA/ovmf-vars.fd" \
