@@ -6,3 +6,6 @@ contact_links:
   - name: Contributing guide / 贡献指南
     url: https://github.com/TNT-Likely/PanWatch/blob/main/CONTRIBUTING.md
     about: Read the development, testing, and pull-request expectations. / 查看开发、测试和 PR 约定。
+  - name: Issue triage / 问题分流
+    url: https://github.com/TNT-Likely/PanWatch/blob/main/docs/issue-lint.md
+    about: How automated checks use your report / 了解自动检查如何处理反馈。

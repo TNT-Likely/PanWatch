@@ -23,14 +23,10 @@ body:
     id: app_version
     attributes:
       label: App version and build / App 版本与构建号
-    validations:
-      required: true
   - type: input
     id: server_version
     attributes:
       label: PanWatch server version / PanWatch 服务版本
-    validations:
-      required: true
   - type: textarea
     id: reproduction
     attributes:

@@ -24,7 +24,7 @@ body:
     id: reproduction
     attributes:
       label: Steps to reproduce / 复现步骤
-      description: Provide the smallest repeatable set of steps. / 请提供最小可复现步骤。
+      description: Share the shortest sequence or one concrete failure example. / 请提供最少步骤或一次具体失败的例子。
       placeholder: |
         1. Go to ...
         2. Configure ...
@@ -37,16 +37,12 @@ body:
     attributes:
       label: Expected behavior / 预期行为
       description: What should have happened? / 正确行为应是什么？
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
       label: PanWatch version or commit / PanWatch 版本或提交
       description: Docker image tag, release version, or Git commit. / Docker 镜像标签、发布版本或 Git 提交。
       placeholder: "e.g. latest, v0.0.0, or abc1234"
-    validations:
-      required: true
   - type: dropdown
     id: install
     attributes:
@@ -56,8 +52,6 @@ body:
         - Docker Compose
         - Source checkout
         - Other
-    validations:
-      required: true
   - type: dropdown
     id: area
     attributes:
@@ -73,8 +67,6 @@ body:
         - Internationalization / 国际化
         - Documentation / 文档
         - Other
-    validations:
-      required: true
   - type: textarea
     id: logs
     attributes:
