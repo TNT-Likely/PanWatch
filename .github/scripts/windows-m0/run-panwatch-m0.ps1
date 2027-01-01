@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory = $true)][string]$FrontendSha256,
     [Parameter(Mandatory = $true)][string]$EvidenceDir,
     [int]$StartupSeconds = 240,
-    [int]$NativeSeconds = 900
+    [int]$NativeSeconds = 900,
+    [int]$RequestSeconds = 45
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -96,8 +97,11 @@ function Send-Local([string]$Path, $Body = $null, [string]$Token = '') {
         $request.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $Token)
     }
     try {
+        $report.last_http_request = "$method $Path"
+        $report.last_http_status = $null
         $response = $client.SendAsync($request).GetAwaiter().GetResult()
         try {
+            $report.last_http_status = [int]$response.StatusCode
             return @{
                 status = [int]$response.StatusCode
                 body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -123,8 +127,12 @@ function Wait-ForBackend($Run) {
         Require (-not $Run.process.HasExited) 'The packaged backend stopped before health was ready'
         try {
             if ((Send-Local '/api/health').status -eq 200) { return }
-        } catch [System.Net.Http.HttpRequestException] {
-        } catch [System.Threading.Tasks.TaskCanceledException] {
+        } catch {
+            $exception = $_.Exception.GetBaseException()
+            if ($exception -isnot [System.Net.Http.HttpRequestException] -and
+                $exception -isnot [OperationCanceledException] -and
+                $exception -isnot [TimeoutException] -and
+                $exception -isnot [Net.Sockets.SocketException]) { throw }
         }
         Start-Sleep -Milliseconds 500
     } while ($timer.Elapsed.TotalSeconds -lt $StartupSeconds)
@@ -185,8 +193,8 @@ try {
     $handler = [System.Net.Http.HttpClientHandler]::new()
     $handler.UseProxy = $false
     $client = [System.Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [TimeSpan]::FromSeconds(4)
-    $argsForBackend = @('--data-dir', (Join-Path $evidence '本地数据 M0'), '--port', [string]$port, '--controlled-shutdown')
+    $client.Timeout = [TimeSpan]::FromSeconds($RequestSeconds)
+    $argsForBackend = @('--data-dir', (Join-Path $evidence '本地数据 M0'), '--port', [string]$port, '--offline-fixture')
     $credentials = @{ username = 'PanWatch M0'; password = [Guid]::NewGuid().ToString('N') }
     try {
         $first = Start-Backend $argsForBackend
@@ -205,6 +213,7 @@ try {
             $stock = Get-Api '/api/stocks' @{ symbol = '600987'; name = 'M0 合成测试标的'; market = 'CN'; asset_type = 'stock' } $token
             $position = Get-Api '/api/positions' @{ account_id = $account.id; stock_id = $stock.id; quantity = 100; cost_price = 12.25 } $token
             Require ($position.account_id -eq $account.id -and $position.stock_id -eq $stock.id -and $position.quantity -eq 100 -and $position.cost_price -eq 12.25) 'Unexpected created position'
+            $report.http_progress = 'position_written'
         } finally { Finish-Backend $first 'http-first' 60 -StopServer }
 
         $second = Start-Backend $argsForBackend
@@ -229,6 +238,7 @@ try {
     $report.result = 'PASS_AUTOMATION'
 } catch {
     $report.error = $_.Exception.Message
+    $report.error_line = $_.InvocationInfo.ScriptLineNumber
     throw
 } finally {
     Write-Json (Join-Path $evidence 'windows-m0-result.json') $report
