@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import secrets
 import ssl
 import sys
 
@@ -20,6 +21,27 @@ class Handler(FixtureHandler):
             if self.path == "/api/version" and self.command == "GET":
                 event = "version"
                 self.send_data(200, {"version": "0.27.0-hosted-qa"})
+            elif self.path == "/api/auth/status" and self.command == "GET":
+                event = "auth_status_initialized" if state.auth_initialized else "auth_status_uninitialized"
+                self.send_data(200, {"initialized": state.auth_initialized})
+            elif self.path == "/api/auth/setup" and self.command == "POST":
+                payload = self.read_data()
+                if state.auth_initialized or payload != state.credentials or self.headers.get("X-PanWatch-Desktop-Session"):
+                    event = "auth_setup_rejected"
+                    self.send_data(400, {"error": "fixture setup did not match"})
+                else:
+                    state.auth_initialized = True
+                    event = "auth_setup_exact_200"
+                    self.send_data(200, {"token": state.token, "expires_at": "2099-01-01T00:00:00Z"})
+            elif self.path == "/api/onboarding" and self.command == "GET":
+                if not state.auth_initialized or self.headers.get("Authorization") != f"Bearer {state.token}":
+                    event = "auth_followup_rejected"
+                    self.send_data(401, {"error": "fixture requires the returned session"})
+                else:
+                    event = "auth_followup_bearer_200"
+                    self.send_data(200, {"active_track": "main", "tracks": [], "deferred": True,
+                                         "started": True, "tour_step": None, "steps": [], "completed": False,
+                                         "models": [], "channels": [], "completed_count": 0, "required_count": 0})
             elif self.path == "/api/accounts" and self.command == "POST":
                 if self.read_data() != ACCOUNT:
                     self.send_data(422, {"error": "bad synthetic record"})
@@ -52,6 +74,9 @@ def main():
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(args.work / "server.pem", args.work / "server.key")
     state = FixtureState()
+    state.auth_initialized = False
+    state.credentials = {"username": "desktopqa" + secrets.token_hex(5), "password": "Qa9" + secrets.token_hex(16)}
+    (args.work / "auth-ui.json").write_text(json.dumps(state.credentials), encoding="ascii")
     state.events = args.work / "events.txt"
     state.events.touch()
 

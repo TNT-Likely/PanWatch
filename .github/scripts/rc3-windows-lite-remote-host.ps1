@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$Report, [switch]$Chooser)
+param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$Report, [switch]$Chooser, [switch]$AuthSetup)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $source = 'ba3f8a301011293964bbfe8addde346dca0dd7cd'
@@ -12,7 +12,7 @@ $receipt = [ordered]@{
   version = $version
   producer_artifact = 18407380068
   producer_run = 53150318042
-  scope = if ($Chooser) { 'server_2025_prior_local_chooser_native_qa' } else { 'server_2025_preseeded_remote_native_qa' }
+  scope = if ($AuthSetup) { 'server_2025_native_react_auth_with_synthetic_https' } elseif ($Chooser) { 'server_2025_prior_local_chooser_native_qa' } else { 'server_2025_preseeded_remote_native_qa' }
 }
 $work = Join-Path $env:RUNNER_TEMP ('panwatch-lite-probe-' + [Guid]::NewGuid().ToString('N'))
 $fixture = $null
@@ -166,6 +166,21 @@ function Test-Launch([string]$Stage, [string]$Operation, [switch]$UseChooser) {
     Require ($state.upstream_version_probes -ge 1 -and $state.sessionless_health -eq 403 -and
              $state.listener_owned_by_launcher -and -not $state.local_worker_present -and
              $dbInvariant -and $state.same_saved_workspace) 'incomplete_remote_launch_invariants'
+    if ($AuthSetup) {
+      $receipt.stage = 'react_auth_setup'
+      $helper = Join-Path $PSScriptRoot 'rc3-windows-lite-auth-uia.ps1'
+      $ui = & powershell.exe -NoProfile -STA -File $helper -LauncherId $process.Id -Fixture (Join-Path $work 'auth-ui.json')
+      Require ($LASTEXITCODE -eq 0) 'react_setup_ui_helper_failed'
+      $state.react_auth = $ui | ConvertFrom-Json
+      $state.auth_status_uninitialized = Read-Events 'auth_status_uninitialized'
+      $state.auth_setup_exact_200 = Read-Events 'auth_setup_exact_200'
+      $state.auth_setup_rejected = Read-Events 'auth_setup_rejected'
+      $state.auth_followup_bearer_200 = Read-Events 'auth_followup_bearer_200'
+      $state.auth_followup_rejected = Read-Events 'auth_followup_rejected'
+      Require ($state.react_auth.real_setup_heading -and $state.react_auth.all_inputs_match_before_submit -and
+               $state.react_auth.invoke_returned -and $state.auth_status_uninitialized -ge 1 -and
+               $state.auth_setup_exact_200 -eq 1 -and $state.auth_followup_bearer_200 -ge 1) 'react_setup_post_or_authenticated_followup_missing'
+    }
     if (-not $UseChooser -and (Get-Command node -ErrorAction SilentlyContinue)) {
       try {
         $result = & node (Join-Path $PSScriptRoot 'rc3-windows-lite-remote-host.mjs') $debugPort $port $Operation 2>$null
@@ -297,6 +312,8 @@ try {
     if (-not $fixture.HasExited) { $fixture.Kill($true); [void]$fixture.WaitForExit(5000) }
     $fixture.Dispose()
   }
+  $temporaryCredentials = Join-Path $work 'auth-ui.json'
+  if (Test-Path -LiteralPath $temporaryCredentials) { Remove-Item -LiteralPath $temporaryCredentials -Force }
   if ($rootImported) {
     try {
       $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')

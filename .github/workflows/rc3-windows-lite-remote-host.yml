@@ -1,4 +1,4 @@
-name: RC3 Windows Lite native retained workspace chooser
+name: RC3 Windows Lite native React password setup
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
       - '.github/workflows/rc3-windows-lite-remote-host.yml'
       - '.github/scripts/rc3-windows-lite-remote-host.*'
       - '.github/scripts/rc3-windows-lite-chooser-uia.ps1'
+      - '.github/scripts/rc3-windows-lite-auth-uia.ps1'
 
 permissions:
   contents: read
@@ -29,7 +30,7 @@ jobs:
       - name: Launch exact installed Lite on the disposable hosted runner
         shell: pwsh
         run: |
-          ./.github/scripts/rc3-windows-lite-remote-host.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc3-lite-input" -Report "$env:RUNNER_TEMP/panwatch-rc3-lite-host.json" -Chooser
+          ./.github/scripts/rc3-windows-lite-remote-host.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc3-lite-input" -Report "$env:RUNNER_TEMP/panwatch-rc3-lite-host.json" -Chooser -AuthSetup
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
