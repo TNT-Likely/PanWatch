@@ -377,6 +377,7 @@ fn open_main(
         .title("PanWatch")
         .inner_size(1180.0, 800.0)
         .min_inner_size(400.0, 360.0)
+        .prevent_overflow_with_margin(tauri::LogicalSize::new(24.0, 48.0))
         .center()
         .profile_identifier(*workspace.id.as_bytes())
         .disable_drag_drop_handler()
