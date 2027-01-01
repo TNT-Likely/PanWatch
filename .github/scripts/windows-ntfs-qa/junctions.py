@@ -103,6 +103,16 @@ def main():
     }
     print(json.dumps(result, indent=2))
     Path(sys.argv[2]).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    workspace_result = result["workspace_path"]
+    checkpoint_result = result["checkpoint_path"]
+    recoveries = (result["interrupted_restore_stage"], result["interrupted_restore_previous"])
+    if (workspace_result["workspace_guard"]["result"] != "REJECTED" or not workspace_result["target_unchanged"]
+            or checkpoint_result["checkpoint"]["result"] != "REJECTED"
+            or checkpoint_result["followed_junction_and_copied_marker"] or not checkpoint_result["target_unchanged"]
+            or any(item["recovery"]["result"] != "REJECTED" or not item["journal_exists"]
+                   or not item["fixture_link_still_exists"] or not item["target_unchanged"]
+                   or item["active_is_reparse"] or item["active_sees_marker"] for item in recoveries)):
+        sys.exit("A directory junction was not rejected safely.")
 
 
 if __name__ == "__main__":

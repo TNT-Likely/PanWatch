@@ -13,8 +13,9 @@ jobs:
     timeout-minutes: 15
     env:
       PRODUCTION_COMMIT: 48e0ef3bf33b8f1281c3d40a531f8d8c15fe6b82
-      BACKUP_FIX_COMMIT: 0d28da026b322a484bcd407c52e17027baeee669
-      BACKUP_FIX_SHA256: ece71c7098d1eaae74d20d7c35202eb5be88d4e5497728ea819369269a58e0bf
+      BACKUP_FIX_COMMIT: 37a337db27703c13d8767c301ea4cb291b27c7ed
+      BACKUP_FIX_SHA256: 53717e343715114ec98f365ea4042a316f2f7e7a796e89a6bc75a2c5fb614c19
+      BACKUP_TEST_SHA256: 9374b5a03a60c99f05ec40b17262f5e1c2793537abcabd2dfab59fe05ced7501
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     defaults:
@@ -55,7 +56,8 @@ jobs:
           uv venv --python 3.11.16 "$work/venv"
           $python = Join-Path $work 'venv/Scripts/python.exe'
           & $python .github/scripts/windows-ntfs-qa/diagnose.py (Join-Path $work 'cpython') (Join-Path $work 'evidence/cpython-ntfs.json')
-      - name: Apply the exact Windows sync patch in scratch and test junctions
+      - name: Verify the exact backup and test blobs
+        id: verified_inputs
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $work = $env:QA_NTFS_ROOT
@@ -65,17 +67,25 @@ jobs:
           New-Item -ItemType Directory $modules | Out-Null
           & $python -c 'import pathlib,subprocess,sys; m=pathlib.Path(sys.argv[2]); [(m/name).write_bytes(subprocess.check_output(["git","show",f"{sys.argv[1]}:desktop/m0/{name}"])) for name in ("data_backup.py","test_data_backup.py")]' $env:PRODUCTION_COMMIT $modules
           git -C $scratch init --quiet
-          & $python -c 'import subprocess,sys; patch=subprocess.check_output(["git","show","HEAD:.github/scripts/windows-ntfs-qa/windows-sync-under-test.patch"]); subprocess.run(["git","-C",sys.argv[1],"-c","core.autocrlf=false","apply","--unidiff-zero","-"],input=patch,check=True)' $scratch
-          $fixed = Join-Path $modules 'data_backup.py'
-          if ((Get-FileHash -LiteralPath $fixed).Hash.ToLowerInvariant() -cne $env:BACKUP_FIX_SHA256) {
-            throw 'The isolated patched backup module does not match the reviewed product commit bytes'
+          & $python -c 'import subprocess,sys; patch=subprocess.check_output(["git","show","HEAD:.github/scripts/windows-ntfs-qa/windows-backup-under-test.patch"]); subprocess.run(["git","-C",sys.argv[1],"-c","core.autocrlf=false","apply","--unidiff-zero","-"],input=patch,check=True)' $scratch
+          $backupSha = (Get-FileHash -LiteralPath (Join-Path $modules 'data_backup.py')).Hash.ToLowerInvariant()
+          $testSha = (Get-FileHash -LiteralPath (Join-Path $modules 'test_data_backup.py')).Hash.ToLowerInvariant()
+          if ($backupSha -cne $env:BACKUP_FIX_SHA256 -or $testSha -cne $env:BACKUP_TEST_SHA256) {
+            throw 'The isolated backup module or test differs from the requested production commit bytes'
           }
-          $env:PANWATCH_NTFS_SOURCE_PATH = $modules
+          @{ source_commit = $env:BACKUP_FIX_COMMIT; data_backup_sha256 = $backupSha; test_data_backup_sha256 = $testSha } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'evidence/verified-inputs.json') -Encoding utf8
+      - name: Recheck backup operations and NTFS junctions
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_NTFS_ROOT
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          $env:PANWATCH_NTFS_SOURCE_PATH = Join-Path $work 'patched-source/desktop/m0'
           $env:PANWATCH_NTFS_SOURCE_COMMIT = $env:BACKUP_FIX_COMMIT
           & $python .github/scripts/windows-ntfs-qa/diagnose.py (Join-Path $work 'patched-logic') (Join-Path $work 'evidence/patched-ntfs.json')
           & $python .github/scripts/windows-ntfs-qa/junctions.py (Join-Path $work 'owned-junctions') (Join-Path $work 'evidence/ntfs-junctions.json')
-      - name: Run the unchanged backup tests against the isolated sync patch
-        continue-on-error: true
+      - name: Run all seven backup tests from the verified production blobs
+        if: ${{ !cancelled() && steps.verified_inputs.outcome == 'success' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $work = $env:QA_NTFS_ROOT
@@ -83,8 +93,10 @@ jobs:
           uv pip install --python $python pytest sqlalchemy pydantic pyyaml
           $modules = Join-Path $work 'patched-source/desktop/m0'
           $env:PYTHONPATH = ($modules + [IO.Path]::PathSeparator + (Get-Location).Path)
-          & $python -m pytest -q (Join-Path $modules 'test_data_backup.py') --basetemp (Join-Path $work 'pytest-temp') --junitxml (Join-Path $work 'evidence/source-tests.xml') |
+          $junit = Join-Path $work 'evidence/source-tests.xml'
+          & $python -m pytest -q (Join-Path $modules 'test_data_backup.py') --basetemp (Join-Path $work 'pytest-temp') --junitxml $junit |
             Tee-Object -FilePath (Join-Path $work 'evidence/source-tests.log')
+          & $python -c 'import sys,xml.etree.ElementTree as ET; suite=ET.parse(sys.argv[1]).find("testsuite"); assert {k:suite.attrib[k] for k in ("tests","failures","skipped","errors")} == {"tests":"7","failures":"0","skipped":"0","errors":"0"}' $junit
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -93,6 +105,7 @@ jobs:
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/runner.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/win32-ntfs.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/cpython-ntfs.json
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/verified-inputs.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/patched-ntfs.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/ntfs-junctions.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/source-tests.xml

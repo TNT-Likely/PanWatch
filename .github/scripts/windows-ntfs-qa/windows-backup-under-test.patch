@@ -1,0 +1,95 @@
+diff --git a/desktop/m0/data_backup.py b/desktop/m0/data_backup.py
+index d89a336..34e73a6 100644
+--- a/desktop/m0/data_backup.py
++++ b/desktop/m0/data_backup.py
+@@ -109,0 +110,11 @@ _SECRET_CONFIG_FIELD = re.compile(
++def _is_link(path: Path) -> bool:
++    try:
++        info = path.lstat()
++    except (FileNotFoundError, NotADirectoryError):
++        return False
++    # Windows junctions can redirect a directory without appearing as symlinks.
++    return stat.S_ISLNK(info.st_mode) or bool(
++        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
++    )
++
++
+@@ -115 +126 @@ def _workspace(path: Path) -> Path:
+-    if path.is_symlink() or (path.exists() and not path.is_dir()):
++    if _is_link(path) or (path.exists() and not path.is_dir()):
+@@ -143,3 +154,7 @@ def _sync(path: Path) -> None:
+-    if path.is_dir() and os.name == "nt":
+-        return
+-    fd = os.open(path, os.O_RDONLY)
++    flags = os.O_RDONLY
++    if os.name == "nt":
++        if path.is_dir():
++            return
++        # Windows requires a writable file handle for fsync.
++        flags = os.O_RDWR
++    fd = os.open(path, flags)
+@@ -227 +242 @@ def _sqlite_snapshot(database: Path, output: Path) -> None:
+-    if database.is_symlink() or not database.is_file():
++    if _is_link(database) or not database.is_file():
+@@ -246 +261 @@ def _write_snapshot(data: Path, stage: Path) -> list[str]:
+-        if original.parent.is_symlink() or original.is_symlink() or not original.is_file():
++        if _is_link(original.parent) or _is_link(original) or not original.is_file():
+@@ -352 +367 @@ def recover_interrupted_restore(data_dir: Path) -> None:
+-    if journal.is_symlink() or not journal.is_file():
++    if _is_link(journal) or not journal.is_file():
+@@ -363 +378 @@ def recover_interrupted_restore(data_dir: Path) -> None:
+-    if any(path.is_symlink() or (path.exists() and not path.is_dir()) for path in (stage, previous)):
++    if any(_is_link(path) or (path.exists() and not path.is_dir()) for path in (stage, previous)):
+@@ -380 +395 @@ def _promote(data: Path, stage: Path, previous: Path, transaction: str) -> str |
+-    if previous.exists() or previous.is_symlink():
++    if previous.exists() or _is_link(previous):
+@@ -456,2 +471,2 @@ def _copy_checkpoint_files(source: Path, target: Path, *, snapshot: bool) -> dic
+-            if path.is_symlink():
+-                raise BackupError("A recovery directory cannot contain symbolic links.")
++            if _is_link(path):
++                raise BackupError("A recovery directory cannot contain symbolic links or directory junctions.")
+@@ -485 +500 @@ def create_upgrade_checkpoint(data_dir: Path) -> dict:
+-        if checkpoint.exists() or checkpoint.is_symlink():
++        if checkpoint.exists() or _is_link(checkpoint):
+@@ -520 +535 @@ def restore_upgrade_checkpoint(data_dir: Path, checkpoint: Path) -> dict:
+-        if not path.exists() or path.is_symlink():
++        if _is_link(path) or not path.exists():
+diff --git a/desktop/m0/test_data_backup.py b/desktop/m0/test_data_backup.py
+index 17d7572..3fcdc17 100644
+--- a/desktop/m0/test_data_backup.py
++++ b/desktop/m0/test_data_backup.py
+@@ -240,0 +241,34 @@ def test_upgrade_checkpoint_rejects_links_and_tampering_without_replacing_data(t
++
++
++@pytest.mark.skipif(os.name != "nt", reason="NTFS directory junctions are Windows-specific")
++def test_ntfs_junctions_cannot_redirect_backup_or_recovery(tmp_path, source_workspace):
++    def junction(path, target):
++        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(path), str(target)], check=True)
++
++    unrelated = tmp_path / "unrelated data"
++    unrelated.mkdir()
++    marker = unrelated / "marker.txt"
++    marker.write_text("unrelated fixture")
++
++    linked_workspace = tmp_path / "linked workspace"
++    junction(linked_workspace, source_workspace)
++    with pytest.raises(BackupError, match="real directory"):
++        create_upgrade_checkpoint(linked_workspace)
++
++    nested = source_workspace / "linked directory"
++    junction(nested, unrelated)
++    with pytest.raises(BackupError, match="directory junctions"):
++        create_upgrade_checkpoint(source_workspace)
++
++    data = tmp_path / "installed"
++    transaction = "a" * 32
++    previous = tmp_path / f"installed.before-restore-{transaction}"
++    junction(previous, unrelated)
++    journal = tmp_path / ".installed.restore.json"
++    journal.write_text(json.dumps({"transaction": transaction, "had_data": True}))
++    with workspace_lock(data), pytest.raises(BackupError, match="unexpected paths"):
++        recover_interrupted_restore(data)
++    assert not data.exists()
++    assert journal.is_file()
++    assert previous.is_dir()
++    assert marker.read_text() == "unrelated fixture"
