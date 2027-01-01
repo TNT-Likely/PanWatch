@@ -1,4 +1,4 @@
-name: Windows 11 LTSC desktop M2 data acceptance
+name: Windows 11 LTSC desktop and data acceptance
 
 on:
   push:
@@ -24,7 +24,7 @@ env:
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,7 +96,7 @@ jobs:
             --shared-manifest "$QA/build-inputs/shared/identity.json" \
             --build-run-id "$BUILD_RUN_ID" --artifact-id "$candidate_artifact_id" \
             --source-commit "$SOURCE_COMMIT" --version "$DESKTOP_VERSION" \
-            --media "$QA/media" --upstream "$QA/upstream"
+            --media "$QA/media" --upstream "$QA/upstream" --extended
           "$QA/remote-venv/bin/python" "$M2_SCRIPTS/host.py" stage \
             --source "$PWD/production" --fixture "$QA/private/synthetic" \
             --inputs "$QA/build-inputs" --media "$QA/media" \
@@ -105,7 +105,7 @@ jobs:
           xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
           qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
           cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$QA/ovmf-vars.fd"
-      - name: Install Windows 11 and verify packaged business data and MCP
+      - name: Install Windows 11 and verify desktop, MCP, and packaged business data
         shell: bash
         run: |
           set -euo pipefail
@@ -114,11 +114,30 @@ jobs:
             --log "file=$QA/private/swtpm.log,level=5" >"$QA/private/swtpm-start.log" 2>&1 &
           tpm_pid=$!
           vm_pid=
+          upstream_pid=
           cleanup() {
             if [[ -n "$vm_pid" ]]; then kill "$vm_pid" 2>/dev/null || true; wait "$vm_pid" 2>/dev/null || true; fi
+            if [[ -n "$upstream_pid" ]]; then kill "$upstream_pid" 2>/dev/null || true; wait "$upstream_pid" 2>/dev/null || true; fi
             kill "$tpm_pid" 2>/dev/null || true
           }
           trap cleanup EXIT
+          "$QA/remote-venv/bin/python" "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" serve \
+            --source "$PWD/production" --manifest "$QA/media/candidate.json" \
+            --upstream "$QA/upstream" > "$QA/private/upstream.log" 2>&1 &
+          upstream_pid=$!
+          host_port=
+          for _ in {1..80}; do
+            kill -0 "$upstream_pid"
+            if [[ -s "$QA/upstream/host-endpoint.json" ]]; then
+              host_port=$(jq -er '.port' "$QA/upstream/host-endpoint.json")
+              if curl -fsS --noproxy '*' --max-time 2 --cacert "$QA/upstream/qa-ca.pem" \
+                "https://127.0.0.1:$host_port/api/health" >/dev/null; then break; fi
+            fi
+            sleep 1
+          done
+          [[ "$host_port" =~ ^[0-9]+$ ]]
+          curl -fsS --noproxy '*' --max-time 3 --cacert "$QA/upstream/qa-ca.pem" \
+            "https://127.0.0.1:$host_port/api/health" >/dev/null
           for _ in {1..50}; do
             [[ -S "$QA/tpm.sock" ]] && break
             sleep .2
@@ -155,14 +174,48 @@ jobs:
             -device ide-cd,drive=windows-media,bus=ide.1,bootindex=1 \
             -drive "if=none,id=qa-media,file=$QA/acceptance.iso,format=raw,media=cdrom,readonly=on" \
             -device ide-cd,drive=qa-media,bus=ide.2 \
-            -nic user,model=e1000e,restrict=on \
+            -nic "user,model=e1000e,restrict=on,guestfwd=tcp:10.0.2.100:8443-cmd:/usr/bin/nc 127.0.0.1 $host_port" \
             -display none -vga std -usb -device usb-tablet \
             -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/private/client.serial" \
             > "$QA/private/qemu.log" 2>&1 &
           vm_pid=$!
           reported_stage=
-          for cycle in {1..120}; do
+          reported_boot=
+          core_attempted=0
+          m1_verified=0
+          boot_pattern=$'^PANWATCH_BOOT1 (first-logon|media-found|candidate-invoking|candidate-returned|candidate-script-missing|candidate-startup-failed [a-zA-Z]+ [0-9]+)\r?$'
+          record_boot_failure() {
+            if [[ -f "$QA/private/client.serial" ]]; then
+              LC_ALL=C grep -aE "$boot_pattern" "$QA/private/client.serial" > "$QA/receipt/boot-stages.txt" || true
+            fi
+            if [[ ! -s "$QA/receipt/boot-stages.txt" ]]; then
+              printf 'No first-logon boot marker was received.\n' > "$QA/receipt/boot-stages.txt"
+            fi
+            # The bootstrap must emit its marker before it may invoke the candidate.
+            if [[ -s "$QA/private/latest-screen.png" ]] &&
+                { [[ ! -f "$QA/private/client.serial" ]] ||
+                  ! grep -aqE 'PANWATCH_BOOT1 candidate-invoking|PANWATCH_(CANDIDATE1|M2)' "$QA/private/client.serial"; }; then
+              cp "$QA/private/latest-screen.png" "$QA/receipt/boot-failure-screen.png"
+            fi
+          }
+          collect_m1() {
+            python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" collect \
+              --serial "$QA/private/client.serial" --manifest "$QA/media/candidate.json" \
+              --upstream "$QA/upstream" --output "$QA/receipt/m1" --timeout 5 "$@"
+          }
+          recover_core_checkpoint() {
+            (( core_attempted == 0 )) || return 0
+            [[ -f "$QA/private/client.serial" ]] || return 0
+            grep -aqE 'PANWATCH_CANDIDATE1_CORE FINAL [0-9a-f]{32} PASS' "$QA/private/client.serial" || return 0
+            core_attempted=1
+            if ! collect_m1 --core-only; then
+              printf 'Could not verify the early M1 core checkpoint. Waiting for the full receipt.\n' >&2
+            fi
+          }
+          for cycle in {1..150}; do
+            recover_core_checkpoint
             if ! kill -0 "$vm_pid" 2>/dev/null; then
+              record_boot_failure
               cat "$QA/private/qemu.log"
               exit 1
             fi
@@ -171,24 +224,47 @@ jobs:
                 "$QA/client.qmp" "$QA/private/latest-screen.png" || true
             fi
             if [[ ! -f "$QA/private/client.serial" ]]; then sleep 20; continue; fi
-            current_stage=$(LC_ALL=C grep -aoE 'PANWATCH_M2 STAGE [0-9a-f]{32} [a-z0-9-]+' "$QA/private/client.serial" | tail -n 1 || true)
+            current_boot=$(LC_ALL=C grep -aoE "$boot_pattern" "$QA/private/client.serial" | tail -n 1 || true)
+            if [[ -n "$current_boot" && "$current_boot" != "$reported_boot" ]]; then
+              printf '%s\n' "$current_boot"
+              reported_boot=$current_boot
+            fi
+            current_stage=$(LC_ALL=C grep -aoE 'PANWATCH_(CANDIDATE1|M2) STAGE [0-9a-f]{32} [a-z0-9-]+' "$QA/private/client.serial" | tail -n 1 || true)
             if [[ -n "$current_stage" && "$current_stage" != "$reported_stage" ]]; then
               printf '%s\n' "$current_stage"
               reported_stage=$current_stage
             fi
-            if grep -aqE 'PANWATCH_M2 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
+            if (( m1_verified == 0 )) && grep -aqE 'PANWATCH_CANDIDATE1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
+              if ! collect_m1; then
+                record_boot_failure
+                exit 1
+              fi
+              m1_verified=1
+            fi
+            if (( m1_verified == 1 )) && grep -aqE 'PANWATCH_M2 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
               result=0
               "$QA/remote-venv/bin/python" "$M2_SCRIPTS/host.py" collect \
                 --m0-scripts "$M0_SCRIPTS" --serial "$QA/private/client.serial" \
                 --source "$PWD/production" --media "$QA/media" \
                 --private "$QA/private/m2-evidence" --output "$QA/receipt/guest" \
                 --portable-output "$QA/validated-portable" || result=$?
+              if (( result == 0 )) && [[ ! -s "$QA/validated-portable/windows-portable.zip" ]]; then
+                printf 'Windows validation passed, but the host withheld the portable return fixture.\n' >&2
+                result=1
+              fi
+              if (( result != 0 )); then record_boot_failure; fi
               cleanup
               trap - EXIT
               exit "$result"
             fi
+            if [[ "$current_boot" == *'candidate-startup-failed '* || "$current_boot" == *'candidate-script-missing'* ]]; then
+              record_boot_failure
+              exit 1
+            fi
             sleep 20
           done
+          recover_core_checkpoint
+          record_boot_failure
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
           exit 1
       - uses: actions/upload-artifact@v4
@@ -201,6 +277,15 @@ jobs:
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/host-kvm.txt
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/microsoft-media.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/m2-fixture.json
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-core.json
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/local-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/m1-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/m1-core-host-result.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/windows-m2-candidate.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/windows-guest-check.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/windows-evidence.json

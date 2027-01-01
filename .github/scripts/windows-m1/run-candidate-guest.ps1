@@ -12,12 +12,13 @@ $inputManifest = Get-Content -LiteralPath $Manifest -Encoding UTF8 -Raw | Conver
 if ($inputManifest.run -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid QA run ID' }
 $run = $inputManifest.run
 $m2ProbePath = Join-Path $PSScriptRoot 'run-data-m2.ps1'
-$m2Run = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'm2-inputs.json') -PathType Leaf
+$runMaintenance = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'm2-inputs.json') -PathType Leaf
+$phase = 'm1'
 $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
-    protocol = if ($m2Run) { 'panwatch-windows-m2' } else { 'panwatch-windows-candidate1' }
-    role = if ($m2Run) { 'windows11-x64-m2-candidate' } else { 'windows11-x64-m1-candidate' }
+    protocol = 'panwatch-windows-candidate1'
+    role = 'windows11-x64-m1-candidate'
     run = $run
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
     result = 'FAIL'
@@ -30,9 +31,9 @@ function Require([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw [InvalidOperationException]::new("QA assertion: $Message") }
 }
 
-function Write-Frame([string]$Frame) {
-    $prefix = if ($m2Run) { 'PANWATCH_M2' } else { 'PANWATCH_CANDIDATE1' }
-    if ($null -ne $serial) { $serial.WriteLine("$prefix $Frame") }
+function Write-Frame([string]$Frame, [string]$Prefix = '') {
+    if (-not $Prefix) { $Prefix = if ($phase -eq 'm2') { 'PANWATCH_M2' } else { 'PANWATCH_CANDIDATE1' } }
+    if ($null -ne $serial) { $serial.WriteLine("$Prefix $Frame") }
 }
 
 function Stage([string]$Name) {
@@ -225,7 +226,7 @@ function Assert-Loopback($Workspace) {
     $url = "http://127.0.0.1:$($Workspace.port)"
     $healthStatus = Get-ResponseCode "$url/_desktop/health"
     Require ($healthStatus -eq 403) 'The desktop health route did not reject a request without its launch session'
-    $foreignStatus = Get-ResponseCode "$url/_desktop/health" 'https://example.invalid'
+    $foreignStatus = Get-ResponseCode "$url/" 'https://example.invalid'
     Require ($foreignStatus -eq 403) 'The desktop loopback accepted an unrelated origin'
     $sameOriginStatus = Get-ResponseCode "$url/"
     Require ($sameOriginStatus -eq 200) 'Installed same-origin static UI did not return HTTP 200'
@@ -394,23 +395,44 @@ function Publish-CoreReceipt {
     $core.role = 'windows11-x64-m1-core'
     $core.result = 'PASS'
     Write-Receipt 'windows-m1-core.json' $core
+    if (-not $inputManifest.extended -or $null -eq $serial -or -not $serial.IsOpen) { return }
+
+    $files = @('windows-m1-core.json', 'windows-guest-check.json', 'local-account-window.png', 'remote-account-window.png') |
+        ForEach-Object { Join-Path $publish $_ }
+    $prefix = 'PANWATCH_CANDIDATE1_CORE'
+    try {
+        Write-Frame "START $run" $prefix
+        Send-Receipt $files 'candidate-core-evidence.zip' $prefix 'PASS'
+    } catch {
+        Write-Warning 'Could not transmit the M1 core checkpoint. The full receipt will still be attempted.'
+    }
 }
 
-function Publish-Receipt {
-    $name = if ($m2Run) { 'windows-m2-candidate.json' } else { 'windows-m1-candidate.json' }
-    Write-Receipt $name $report
-    if ($null -eq $serial -or -not $serial.IsOpen) { return }
-    $bundle = Join-Path $root 'candidate-evidence.zip'
-    Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $bundle
+function Send-Receipt([string[]]$Files, [string]$Archive, [string]$Prefix, [string]$Result) {
+    $bundle = Join-Path $root $Archive
+    Compress-Archive -Path $Files -DestinationPath $bundle
     $data = [IO.File]::ReadAllBytes($bundle)
     Require ($data.Length -le 8388608) 'Candidate evidence exceeds the 8 MiB serial transfer limit'
-    Write-Frame "BUNDLE $run $($data.Length) $(Hash-File $bundle)"
+    Write-Frame "BUNDLE $run $($data.Length) $(Hash-File $bundle)" $Prefix
     for ($offset = 0; $offset -lt $data.Length; $offset += 3072) {
         $count = [Math]::Min(3072, $data.Length - $offset)
         $chunk = [Convert]::ToBase64String($data, $offset, $count)
-        Write-Frame "CHUNK $run $([int]($offset / 3072)) $chunk"
+        Write-Frame "CHUNK $run $([int]($offset / 3072)) $chunk" $Prefix
     }
-    Write-Frame "FINAL $run $($report.result)"
+    Write-Frame "FINAL $run $Result" $Prefix
+}
+
+function Publish-Receipt {
+    if ($phase -eq 'm2') {
+        Write-Receipt 'windows-m2-candidate.json' $report
+        if ($null -ne $serial -and $serial.IsOpen) {
+            Send-Receipt (Join-Path $publish '*') 'candidate-m2-evidence.zip' 'PANWATCH_M2' $report.result
+        }
+        return
+    }
+    Write-Receipt 'windows-m1-candidate.json' $report
+    if ($null -eq $serial -or -not $serial.IsOpen) { return }
+    Send-Receipt (Join-Path $publish '*') 'candidate-evidence.zip' 'PANWATCH_CANDIDATE1' $report.result
 }
 
 try {
@@ -508,14 +530,6 @@ public static class PanWatchCandidateWindow {
     $report.identity = $identity | Select-Object source_commit,version,candidate,frontend_sha256,capability_contract_sha256
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
-
-    if ($m2Run) {
-        . $m2ProbePath
-        Invoke-M2 $registeredPath $installer $localProfile
-        $report.result = 'PASS'
-        Stage 'complete'
-        return
-    }
 
     $localUser = 'qa-local'
     $remoteUser = 'qa-remote'
@@ -618,8 +632,40 @@ public static class PanWatchCandidateWindow {
     }
     $report.result = 'PASS'
     Stage 'complete'
+    if ($runMaintenance) {
+        Require ($inputManifest.extended -eq $true) 'Combined validation requires all M1 desktop checks before maintenance'
+        $m2Publish = (New-Item -Path (Join-Path $root 'publish-m2') -ItemType Directory).FullName
+        Copy-Item -LiteralPath (Join-Path $publish 'windows-guest-check.json') -Destination $m2Publish
+        $m2Report = [ordered]@{
+            protocol = 'panwatch-windows-m2'
+            role = 'windows11-x64-m2-candidate'
+            run = $run
+            manifest_sha256 = $report.manifest_sha256
+            result = 'FAIL'
+            stage = 'starting'
+            launcher_sha256 = $report.launcher_sha256
+            backend_sha256 = $report.backend_sha256
+            installation = $report.installation
+            identity = $report.identity
+            frontend_files = $report.frontend_files
+            checks = [ordered]@{
+                windows_11_24h2_x64 = 'PASS'
+                exact_nsis_and_resources = 'PASS'
+            }
+        }
+        Publish-Receipt
+        $phase = 'm2'
+        $publish = $m2Publish
+        $report = $m2Report
+        Write-Frame "START $run"
+        . $m2ProbePath
+        Invoke-M2 $registeredPath $installer $localProfile $localUser $localPassword
+        $report.result = 'PASS'
+        Stage 'complete'
+    }
 } catch {
     # Only authored validation messages and exception type. Never serialize credentials, request headers, or raw logs.
+    $report.result = 'FAIL'
     $report.failure = $_.Exception.GetType().Name
     if ($_.Exception -is [TimeoutException] -or $_.Exception.Message.StartsWith('QA assertion: ')) {
         $report.failure_detail = $_.Exception.Message

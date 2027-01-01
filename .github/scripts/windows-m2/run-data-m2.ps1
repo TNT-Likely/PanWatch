@@ -40,12 +40,9 @@ function Read-McpTool([string]$Endpoint, [string]$Token) {
         @($call.data.result.content | Where-Object type -eq 'text').Count -gt 0) 'MCP position read failed'
 }
 
-function Assert-McpLifecycle([string]$Profile) {
-    $credential = [Guid]::NewGuid().ToString('N')
-    $principal = 'windows-mcp-test'
+function Assert-McpLifecycle([string]$Profile, [string]$Principal, [string]$Credential) {
     $initial = Launch-App
-    Activate (Wait-Control $initial '^Open workspace$' 'Button')
-    Setup-Login $initial $principal $credential
+    Open-Portfolio $initial $Principal $Credential
     $space = Get-Workspace $Profile 'local'
     $address = "http://127.0.0.1:$($space.port)/mcp"
     $denied = Invoke-Mcp $address '' 'tools/list' 2 @{}
@@ -67,7 +64,7 @@ function Assert-McpLifecycle([string]$Profile) {
     Quit-Normally $initial $initialWorker.ProcessId
 
     $restarted = Launch-App
-    Open-Portfolio $restarted $principal $credential
+    Open-Portfolio $restarted $Principal $Credential
     $persisted = Get-Workspace $Profile 'local'
     Require ($space.id -eq $persisted.id -and $space.port -eq $persisted.port) 'MCP loopback URL changed across normal restart'
     Read-McpTool $address $token
@@ -85,7 +82,7 @@ function Assert-McpLifecycle([string]$Profile) {
         stable_loopback_url = $true; read_after_restart = 'PASS'; revoked_pat = 401 }
 }
 
-function Invoke-M2([string]$Install, [string]$Installer, [string]$Profile) {
+function Invoke-M2([string]$Install, [string]$Installer, [string]$Profile, [string]$Principal, [string]$Credential) {
     $fixturePath = Join-Path $PSScriptRoot 'm2-inputs.json'
     $fixture = Get-Content -LiteralPath $fixturePath -Raw -Encoding UTF8 | ConvertFrom-Json
     $fixtures = Join-Path $PSScriptRoot 'm2'
@@ -97,7 +94,7 @@ function Invoke-M2([string]$Install, [string]$Installer, [string]$Profile) {
 
     Stage 'm1-mcp-pat-restart-revoke'
     try {
-        $report.mcp = Assert-McpLifecycle $Profile
+        $report.mcp = Assert-McpLifecycle $Profile $Principal $Credential
         $report.checks.mcp_pat_lifecycle = 'PASS'
     } catch {
         $report.checks.mcp_pat_lifecycle = 'FAIL'
