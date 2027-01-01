@@ -36,10 +36,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Bind both build artifacts to the exact production commit
+      - name: Initialize the isolated acceptance workspace
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           umask 077
@@ -47,9 +45,6 @@ jobs:
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
-          python "$M1_SCRIPTS/artifact-inputs.py" --repository "$GITHUB_REPOSITORY" \
-            --run-id "$BUILD_RUN_ID" --source-commit "$SOURCE_COMMIT" \
-            --output "$qa_root/build-inputs" --receipt "$qa_root/receipt/build-provenance.json"
       - name: Prepare the isolated Windows client and test media
         shell: bash
         run: |
@@ -88,6 +83,26 @@ jobs:
             /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
               "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json" "$QA/original-media"
           )
+      - name: Verify the paired build and stage its Windows installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for _ in {1..60}; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" \
+              --jq 'if .status == "completed" then .conclusion else "pending" end') || state=pending
+            case "$state" in
+              success) break ;;
+              pending) sleep 10 ;;
+              *) printf 'Paired RC8 build finished with %s.\n' "$state" >&2; exit 1 ;;
+            esac
+          done
+          [[ "$state" == success ]]
+          python "$M1_SCRIPTS/artifact-inputs.py" --repository "$GITHUB_REPOSITORY" \
+            --run-id "$BUILD_RUN_ID" --source-commit "$SOURCE_COMMIT" \
+            --output "$QA/build-inputs" --receipt "$QA/receipt/build-provenance.json"
           candidate_artifact_id=$(jq -er '.artifacts.windows.id' "$QA/receipt/build-provenance.json")
           python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" stage \
             --installer "$QA/build-inputs/windows/PanWatch-Windows-x64-setup.exe" \
