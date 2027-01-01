@@ -30,7 +30,7 @@ DATABASES = {
 }
 WINDOWS_EXPORT = "windows-portable.zip"
 PRIVATE = set(DATABASES) | {WINDOWS_EXPORT}
-PAIR_RECEIPT = HERE / "paired-rc8-identity.json"
+PAIR_RECEIPT = HERE / "paired-rc9-identity.json"
 CASES = {
     "windows-export-and-no-overwrite", "inspect-mac-export", "reject-corrupt-with-original-byte-identical",
     "restore-mac-export-retains-prior-bytes", "recover-interrupted-promotion",
@@ -54,7 +54,7 @@ def verify_candidate_binding(manifest):
         "launcher_sha256": "windows_producer_launcher_sha256",
     }
     for name, key in fields.items():
-        probe.check(manifest.get(name) == pair[key], f"Candidate does not match the exact RC8 pairing: {name}.")
+        probe.check(manifest.get(name) == pair[key], f"Candidate does not match the exact RC9 pairing: {name}.")
     return pair
 
 
@@ -134,9 +134,9 @@ def stage(args):
     pair = verify_candidate_binding(manifest)
     commit = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
     probe.check(commit == pair["source_commit"], "Fixture source differs from the candidate build.")
-    paired = HERE / "paired-macos-rc8.zip"
+    paired = HERE / "paired-macos-rc9.zip"
     probe.check(probe.digest(paired) == pair["mac_fixture_archive_sha256"],
-                "Expected exact source-matched RC8 Mac frozen export.")
+                "Expected exact source-matched RC9 Mac frozen export.")
     args.fixture = args.fixture.resolve()
     probe.prepare(source, args.fixture)
     template = args.fixture / "源组合 Source" / "panwatch.db"
@@ -150,9 +150,9 @@ def stage(args):
         shutil.copyfile(original, media / "m2" / name)
     state = archive_state(paired, args.fixture / "verified-mac-export")
     probe.mutate_archive(paired, media / "m2" / "mac-corrupt.zip")
-    docker_export = HERE / "paired-docker-rc8.zip"
+    docker_export = HERE / "paired-docker-rc9.zip"
     probe.check(probe.digest(docker_export) == pair["docker_fixture_archive_sha256"],
-                "Expected the exact RC8 production Docker image export.")
+                "Expected the exact RC9 production Docker image export.")
     shutil.copyfile(docker_export, media / "m2" / "linux.zip")
     docker_state = archive_state(docker_export, args.fixture / "verified-docker-export",
                                  pair["docker_fixture_sample_quantity"])
@@ -192,7 +192,7 @@ def collect(args):
     manifest = read_json(manifest_path)
     pair = verify_candidate_binding(manifest)
     fixture = read_json(args.media / "m2-inputs.json")
-    probe.check(fixture["paired_artifact_identity"] == pair, "Guest fixture identity differs from the RC8 pairing.")
+    probe.check(fixture["paired_artifact_identity"] == pair, "Guest fixture identity differs from the RC9 pairing.")
     probe.check(run == manifest["run"], "Guest frame does not match the candidate invocation.")
     args.output.mkdir()
     args.private.mkdir(mode=0o700)

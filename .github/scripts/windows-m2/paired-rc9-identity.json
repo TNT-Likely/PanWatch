@@ -1,0 +1,19 @@
+{
+  "result": "PASS",
+  "source_commit": "0de82603ba22ead3a4e2eebc1827c2e76f94bd34",
+  "frontend_sha256": "8859540743006502bb0471f361a78b5d98f7608ae616e371c26e704497842d18",
+  "version": "0.27.1-rc.9",
+  "capability_contract_sha256": "6298669a0bf584fa9bf0759237f0bc35ddcb855c330662beef8eafa0b57a9277",
+  "scope": "Artifact identity and synthetic input binding. Windows M1/M2 execution is separate.",
+  "macos_installer_sha256": "fb69237197629c586df80fca5141c90539ff376b550a7544eaecea61bde6a522",
+  "macos_backend_sha256": "d381fe264b5dd1213313b0dbf15f3f57e197ec1cd6541e0ede5d49f9221228f9",
+  "windows_installer_sha256": "0c9d1fa2cac87ddb8ed3b8dfe673532eab1004c49527db7cec17d56c32641e8c",
+  "windows_producer_backend_sha256": "fe8a350c34208fd94ce202140932b4cc9a57f21306da00730f1caf7f7267f210",
+  "windows_producer_launcher_sha256": "9516e328373e9fbad6ce0f088a024612cd21cc39cba40239edf8ae8a1488f4cf",
+  "windows_signed_for_distribution": false,
+  "mac_fixture_archive_sha256": "179f1953e255f83881e61754cc1e0a39f41965db84f48dbd6b9748a268cb2b8e",
+  "docker_production_image_sha256": "sha256:882be61c03674ece5c8227fefac8642f84e8a5f4b9b347863a4bc1572e8bce29",
+  "docker_fixture_archive_sha256": "62a3ffe0168e0988f67b4b658cf745fc20027889b481bf22a23a1d90fc0602b9",
+  "docker_fixture_sample_quantity": 323,
+  "hosted_build_run_id": "53111310916"
+}
