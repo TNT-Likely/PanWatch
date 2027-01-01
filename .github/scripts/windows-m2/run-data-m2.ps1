@@ -95,6 +95,20 @@ function Invoke-M2([string]$Install, [string]$Installer, [string]$Profile) {
     $report.fixture_sha256 = Hash-File $fixturePath
     $report.private_sha256 = [ordered]@{}
 
+    Stage 'm1-mcp-pat-restart-revoke'
+    try {
+        $report.mcp = Assert-McpLifecycle $Profile
+        $report.checks.mcp_pat_lifecycle = 'PASS'
+    } catch {
+        $report.checks.mcp_pat_lifecycle = 'FAIL'
+        $report.mcp = @{failure=$_.Exception.GetType().Name;line=$_.InvocationInfo.ScriptLineNumber}
+        if ($_.Exception -is [TimeoutException] -or $_.Exception.Message.StartsWith('QA assertion: ')) {
+            $report.mcp.detail = $_.Exception.Message
+        }
+    }
+    Require ($report.checks.mcp_pat_lifecycle -eq 'PASS') 'M1 installed MCP gate failed before M2 maintenance'
+    Stage 'm1-mcp-pat-restart-revoke-pass'
+
     Stage 'm2-windows-ntfs-controls'
     $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$($env:SYSTEMDRIVE)'"
     Require ($disk.FileSystem -ceq 'NTFS') 'M2 requires actual NTFS scratch paths'
@@ -132,16 +146,5 @@ function Invoke-M2([string]$Install, [string]$Installer, [string]$Profile) {
     }
     $report.checks.installed_backend_data = if ($maintenance.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
 
-    Stage 'm2-mcp-pat-restart-revoke'
-    try {
-        $report.mcp = Assert-McpLifecycle $Profile
-        $report.checks.mcp_pat_lifecycle = 'PASS'
-    } catch {
-        $report.checks.mcp_pat_lifecycle = 'FAIL'
-        $report.mcp = @{failure=$_.Exception.GetType().Name;line=$_.InvocationInfo.ScriptLineNumber}
-        if ($_.Exception -is [TimeoutException] -or $_.Exception.Message.StartsWith('QA assertion: ')) {
-            $report.mcp.detail = $_.Exception.Message
-        }
-    }
-    Require ($maintenance.ExitCode -eq 0 -and $report.checks.mcp_pat_lifecycle -eq 'PASS') 'M2 data and MCP checks did not all pass'
+    Require ($maintenance.ExitCode -eq 0) 'M2 maintenance checks did not all pass'
 }

@@ -30,22 +30,7 @@ DATABASES = {
 }
 WINDOWS_EXPORT = "windows-portable.zip"
 PRIVATE = set(DATABASES) | {WINDOWS_EXPORT}
-MAC = {
-    "source_commit": "48e0ef3bf33b8f1281c3d40a531f8d8c15fe6b82",
-    "version": "0.27.1-rc.5",
-    "frontend_sha256": "ce8fdec6f9e0c7048f83f56e60ce4c694087c42bde674c26408a18cf97183842",
-    "capability_contract_sha256": "6298669a0bf584fa9bf0759237f0bc35ddcb855c330662beef8eafa0b57a9277",
-    "mac_installer_sha256": "46ca667cecfba111224d7cea3fc8992e98e6f8f90b9f762c1b1ea6878fe3f890",
-    "mac_backend_sha256": "40b204f0c254f7504f48d8d6a84e55a1a2d36c783113adc1b28851368f769221",
-    "archive_sha256": "5a8b6fb2591c10f42cb5507eab4c6332fb90619f8c274e0b3118f87940c92259",
-}
-DOCKER = {
-    "source_commit": MAC["source_commit"],
-    "version": MAC["version"],
-    "production_image_sha256": "e4dee8fb06c95ed957ee9c9b800e5c035a2a028e0394bde090bff2ddd5e51114",
-    "archive_sha256": "97dc9b6d9db078019c467fac27536d4f324899ac6fac1cc42ba018e7216a09cc",
-    "sample_quantity": 323,
-}
+PAIR_RECEIPT = HERE / "paired-rc6-identity.json"
 CASES = {
     "windows-export-and-no-overwrite", "inspect-mac-export", "reject-corrupt-with-original-byte-identical",
     "restore-mac-export-retains-prior-bytes", "recover-interrupted-promotion",
@@ -55,6 +40,22 @@ CASES = {
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def verify_candidate_binding(manifest):
+    pair = read_json(PAIR_RECEIPT)
+    probe.check(pair["result"] == "PASS" and manifest["candidate"] == "windows-desktop",
+                "Expected the verified production Windows candidate.")
+    fields = {
+        **{key: key for key in ("source_commit", "version", "frontend_sha256", "capability_contract_sha256")},
+        "build_run_id": "hosted_build_run_id",
+        "installer_sha256": "windows_installer_sha256",
+        "backend_sha256": "windows_producer_backend_sha256",
+        "launcher_sha256": "windows_producer_launcher_sha256",
+    }
+    for name, key in fields.items():
+        probe.check(manifest.get(name) == pair[key], f"Candidate does not match the exact RC6 pairing: {name}.")
+    return pair
 
 
 def archive_state(archive_path, work, quantity=321):
@@ -130,14 +131,12 @@ def stage(args):
     source = args.source.resolve()
     media = args.media.resolve()
     manifest = read_json(media / "candidate.json")
+    pair = verify_candidate_binding(manifest)
     commit = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
-    probe.check(commit == manifest["source_commit"], "Fixture source differs from the candidate build.")
-    for key in ("source_commit", "version", "frontend_sha256", "capability_contract_sha256"):
-        probe.check(manifest[key] == MAC[key], f"Paired macOS archive comes from a different {key}.")
-    for key in ("source_commit", "version"):
-        probe.check(manifest[key] == DOCKER[key], f"Paired production Docker archive comes from a different {key}.")
-    paired = HERE / "paired-macos-rc5.zip"
-    probe.check(probe.digest(paired) == MAC["archive_sha256"], "Expected exact source-matched Mac frozen export.")
+    probe.check(commit == pair["source_commit"], "Fixture source differs from the candidate build.")
+    paired = HERE / "paired-macos-rc6.zip"
+    probe.check(probe.digest(paired) == pair["mac_fixture_archive_sha256"],
+                "Expected exact source-matched RC6 Mac frozen export.")
     args.fixture = args.fixture.resolve()
     probe.prepare(source, args.fixture)
     template = args.fixture / "源组合 Source" / "panwatch.db"
@@ -151,17 +150,27 @@ def stage(args):
         shutil.copyfile(original, media / "m2" / name)
     state = archive_state(paired, args.fixture / "verified-mac-export")
     probe.mutate_archive(paired, media / "m2" / "mac-corrupt.zip")
-    docker_export = HERE / "paired-docker-rc5.zip"
-    probe.check(probe.digest(docker_export) == DOCKER["archive_sha256"],
-                "Expected the exact production Docker image export.")
+    docker_export = HERE / "paired-docker-rc6.zip"
+    probe.check(probe.digest(docker_export) == pair["docker_fixture_archive_sha256"],
+                "Expected the exact RC6 production Docker image export.")
     shutil.copyfile(docker_export, media / "m2" / "linux.zip")
-    docker_state = archive_state(docker_export, args.fixture / "verified-docker-export", DOCKER["sample_quantity"])
+    docker_state = archive_state(docker_export, args.fixture / "verified-docker-export",
+                                 pair["docker_fixture_sample_quantity"])
     for path in ("run-data-m2.ps1", "windows-probe.ps1", "windows-ntfs-probe.ps1"):
         shutil.copyfile(HERE / path, media / path)
     fixture = {
-        "paired_macos": MAC,
+        "paired_artifact_identity": pair,
+        "paired_macos": {
+            "archive_sha256": pair["mac_fixture_archive_sha256"],
+            "installer_sha256": pair["macos_installer_sha256"],
+            "backend_sha256": pair["macos_backend_sha256"],
+        },
         "restored_example": state,
-        "paired_docker": {**DOCKER, "restored_example": docker_state},
+        "paired_docker": {
+            "archive_sha256": pair["docker_fixture_archive_sha256"],
+            "production_image_sha256": pair["docker_production_image_sha256"],
+            "restored_example": docker_state,
+        },
         "files": {entry.name: probe.digest(entry) for entry in sorted((media / "m2").iterdir())},
     }
     probe.save(media / "m2-inputs.json", fixture)
@@ -181,7 +190,9 @@ def collect(args):
     run, terminal, payload = read_serial(args)
     manifest_path = args.media / "candidate.json"
     manifest = read_json(manifest_path)
+    pair = verify_candidate_binding(manifest)
     fixture = read_json(args.media / "m2-inputs.json")
+    probe.check(fixture["paired_artifact_identity"] == pair, "Guest fixture identity differs from the RC6 pairing.")
     probe.check(run == manifest["run"], "Guest frame does not match the candidate invocation.")
     args.output.mkdir()
     args.private.mkdir(mode=0o700)
@@ -227,16 +238,22 @@ def collect(args):
     tests = read_json(args.output / "windows-evidence.json") if "windows-evidence.json" in names else None
     ntfs = read_json(args.output / "ntfs-results.json") if "ntfs-results.json" in names else None
     mcp = receipt.get("mcp", {})
+    mcp_ready = (
+        receipt.get("checks", {}).get("mcp_pat_lifecycle") == "PASS"
+        and receipt.get("backend_sha256") == manifest["backend_sha256"]
+        and receipt.get("launcher_sha256") == manifest["launcher_sha256"]
+        and mcp == {"missing_pat": 401, "streamable_http": "PASS", "read_before_restart": "PASS",
+                    "stable_loopback_url": True, "read_after_restart": "PASS", "revoked_pat": 401}
+    )
     ready = bool(
         terminal == "PASS" and receipt["stage"] == "complete" and set(states) == set(DATABASES) and not invalid_states and linux_reimport
         and tests and tests["checks"] == dict.fromkeys(CASES, "PASS")
         and ntfs and ntfs["link_regular_closed_win32_error"] == 0 and ntfs["flush_readwrite_win32_error"] == 0
-        and mcp == {"missing_pat": 401, "streamable_http": "PASS", "read_before_restart": "PASS",
-                    "stable_loopback_url": True, "read_after_restart": "PASS", "revoked_pat": 401}
+        and mcp_ready
         and receipt["fixture_sha256"] == probe.digest(args.media / "m2-inputs.json")
-        and tests["linux_archive_sha256"] == fixture["paired_docker"]["archive_sha256"] == DOCKER["archive_sha256"]
+        and tests["linux_archive_sha256"] == fixture["paired_docker"]["archive_sha256"] == pair["docker_fixture_archive_sha256"]
         and tests.get("windows_archive_sha256") == outgoing_digest
-        and tests["mac_archive_sha256"] == fixture["paired_macos"]["archive_sha256"]
+        and tests["mac_archive_sha256"] == fixture["paired_macos"]["archive_sha256"] == pair["mac_fixture_archive_sha256"]
         and tests["installer_sha256"] == manifest["installer_sha256"]
         and tests["installed_backend_sha256"] == manifest["backend_sha256"]
         and tests["installed_launcher_sha256"] == manifest["launcher_sha256"]
@@ -265,6 +282,12 @@ def collect(args):
         "windows_export_to_host": linux_reimport,
         "windows_portable_handoff": handoff,
         "paired_docker": fixture["paired_docker"],
+        "paired_artifact_identity": pair,
+        "m1_mcp_gate": {
+            "result": "PASS" if mcp_ready else "FAIL",
+            "candidate_manifest_sha256": receipt["manifest_sha256"],
+            "installed_backend_sha256": receipt.get("backend_sha256"),
+        },
         "mcp": receipt.get("mcp"),
     })
     probe.check(ready, f"Windows M2 did not pass all active gates; final guest stage was {receipt['stage']}.")
