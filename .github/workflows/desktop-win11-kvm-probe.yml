@@ -182,6 +182,7 @@ jobs:
           reported_stage=
           reported_boot=
           core_attempted=0
+          csv_attempted=0
           m1_verified=0
           boot_pattern=$'^PANWATCH_BOOT1 (first-logon|media-found|candidate-invoking|candidate-returned|candidate-script-missing|candidate-startup-failed [a-zA-Z]+ [0-9]+)\r?$'
           record_boot_failure() {
@@ -212,7 +213,17 @@ jobs:
               printf 'Could not verify the early M1 core checkpoint. Waiting for the full receipt.\n' >&2
             fi
           }
+          recover_local_csv_checkpoint() {
+            (( csv_attempted == 0 )) || return 0
+            [[ -f "$QA/private/client.serial" ]] || return 0
+            grep -aqE 'PANWATCH_CANDIDATE1_LOCAL_CSV FINAL [0-9a-f]{32} PASS' "$QA/private/client.serial" || return 0
+            csv_attempted=1
+            if ! collect_m1 --local-csv-only; then
+              printf 'Could not verify the early local CSV checkpoint. Waiting for the full receipt.\n' >&2
+            fi
+          }
           for cycle in {1..150}; do
+            recover_local_csv_checkpoint
             recover_core_checkpoint
             if ! kill -0 "$vm_pid" 2>/dev/null; then
               record_boot_failure
@@ -263,6 +274,7 @@ jobs:
             fi
             sleep 20
           done
+          recover_local_csv_checkpoint
           recover_core_checkpoint
           record_boot_failure
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
@@ -282,6 +294,7 @@ jobs:
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-guest-check.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-candidate.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-core.json
+            ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/windows-m1-local-csv.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/local-account-window.png
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/remote-account-window.png
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/m1/m1-host-result.json

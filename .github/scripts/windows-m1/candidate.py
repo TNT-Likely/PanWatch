@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows-m1-candidate.json"
 CORE = "windows-m1-core.json"
+LOCAL_CSV = "windows-m1-local-csv.json"
 GUEST = "windows-guest-check.json"
 IMAGES = {"local-account-window.png", "remote-account-window.png"}
 CHECKS = {
@@ -182,6 +183,34 @@ def verify_receipt_identity(report, manifest_path, run, role):
             "Guest receipt is for a different candidate manifest")
 
 
+def verify_csv_fields(report, manifest):
+    expected = {
+        "method": "windows-system-sqlite-readonly",
+        "symbol": "600987", "market": "CN", "name": "Windows QA Position",
+        "account": f"QA Windows Local {manifest['run'][:8]}", "quantity": 100, "cost_price": 12.25,
+        "absent_before_confirm": True, "committed_after_confirm": True, "retained_after_normal_restart": True,
+    }
+    actual = dict(report.get("local_csv", {}))
+    ui_keys = {"window_observed", "apply_toast_observed", "import_dialog_observed", "position_button_observed"}
+    for phase in ("post_confirm_ui", "post_restart_ui"):
+        visible = actual.pop(phase, {})
+        require(set(visible) == ui_keys and all(type(value) is bool for value in visible.values()),
+                f"Missing bounded CSV UI observations for {phase}")
+    require(actual == expected, "Local CSV receipt did not prove each exact persisted field across restart")
+
+
+def verify_csv_checkpoint(content, manifest_path, manifest, run):
+    report = json.loads(content)
+    verify_receipt_identity(report, manifest_path, run, "windows11-x64-m1-local-csv")
+    require(report["result"] == "PASS", "Local CSV checkpoint must pass")
+    for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256"):
+        require(report["identity"][key] == manifest[key], f"Local CSV checkpoint is for a different {key}")
+    for key in ("launcher_sha256", "backend_sha256"):
+        check_digest(report[key])
+        require(not manifest[key] or report[key] == manifest[key], f"Local CSV checkpoint has incorrect {key}")
+    verify_csv_fields(report, manifest)
+
+
 def verify_pass(report, manifest, guest, names, stage, checks):
     require({CORE, GUEST} | IMAGES <= names, "Passing guest receipt lacks required captures")
     require(guest["accepted"] and guest["secure_boot"] and guest["architecture"] == 9, "Guest preconditions did not pass")
@@ -204,6 +233,7 @@ def verify_pass(report, manifest, guest, names, stage, checks):
             require(report[key] == manifest[key], f"Guest {key} differs from build metadata")
     require(report["loopback"] == {"static": 200, "no_session": 403, "unrelated_origin": 403, "installed_index_match": True},
             "Desktop same-origin evidence is incomplete")
+    verify_csv_fields(report, manifest)
     require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}", "Unexpected remote synthetic account identifier")
 
 
@@ -219,7 +249,7 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status, *, c
             require(names == core_names, "Unexpected core checkpoint files")
             require(transfer_status == "PASS", "Core checkpoint serial status must pass")
         else:
-            require(REPORT in names and names <= {REPORT} | core_names, "Unexpected candidate evidence files")
+            require(REPORT in names and names <= {REPORT, LOCAL_CSV} | core_names, "Unexpected candidate evidence files")
         require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
         files = {name: archive.read(name) for name in names}
     report = None
@@ -236,8 +266,11 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status, *, c
         verify_pass(core, manifest, guest, names, "core-complete", CHECKS)
     if report and report["result"] == "PASS":
         require(core is not None, "Passing full guest receipt lacks the earlier M1 core checkpoint")
+        require(LOCAL_CSV in names, "Passing full guest receipt lacks the local CSV checkpoint")
         checks = CHECKS | EXTENDED if manifest["extended"] else CHECKS
         verify_pass(report, manifest, guest, names, "complete", checks)
+    if LOCAL_CSV in names:
+        verify_csv_checkpoint(files[LOCAL_CSV], manifest_path, manifest, run)
     for name in names & IMAGES:
         verify_capture(name, files[name])
     output.mkdir(parents=True, exist_ok=True)
@@ -275,6 +308,21 @@ def verify_upstream(upstream_dir, report):
 
 def collect(args):
     relay = load_asset(args.m0_scripts, "collect-guest-evidence")
+    if args.local_csv_only:
+        relay.PREFIX = b"PANWATCH_CANDIDATE1_LOCAL_CSV "
+        run, result, evidence = relay.read_transfer(args.serial, args.timeout)
+        manifest = read_json(args.manifest)
+        require(run == manifest["run"] and result == "PASS", "Local CSV checkpoint invocation or status differs")
+        with zipfile.ZipFile(io.BytesIO(evidence)) as archive:
+            members = archive.infolist()
+            require(len(members) == 1 and members[0].filename == LOCAL_CSV and 0 < members[0].file_size <= 8192,
+                    "Local CSV checkpoint must contain only its bounded JSON receipt")
+            content = archive.read(LOCAL_CSV)
+        verify_csv_checkpoint(content, args.manifest, manifest, run)
+        args.output.mkdir(parents=True, exist_ok=True)
+        (args.output / LOCAL_CSV).write_bytes(content)
+        print(f"Exact synthetic local CSV data and restart checkpoint verified for {run}", flush=True)
+        return
     relay.PREFIX = b"PANWATCH_CANDIDATE1_CORE " if args.core_only else b"PANWATCH_CANDIDATE1 "
     run, result, evidence = relay.read_transfer(args.serial, args.timeout)
     report, core = unpack_evidence(evidence, args.manifest, args.output, run, result, core_only=args.core_only)
@@ -326,7 +374,9 @@ def main():
     check.add_argument("--upstream", required=True, type=Path)
     check.add_argument("--output", required=True, type=Path)
     check.add_argument("--timeout", default=2300, type=int)
-    check.add_argument("--core-only", action="store_true", help="Collect the early core checkpoint without marking full acceptance")
+    checkpoints = check.add_mutually_exclusive_group()
+    checkpoints.add_argument("--core-only", action="store_true", help="Collect the early core checkpoint without marking full acceptance")
+    checkpoints.add_argument("--local-csv-only", action="store_true", help="Collect only the local CSV and restart checkpoint")
     args = parser.parse_args()
     try:
         {"stage": stage, "serve": serve, "collect": collect}[args.command](args)

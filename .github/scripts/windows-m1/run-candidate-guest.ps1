@@ -296,7 +296,47 @@ function Add-Account([Diagnostics.Process]$App, [string]$Account) {
     [void](Wait-Control $App ('^' + [Regex]::Escape($Account) + '$'))
 }
 
-function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Account) {
+function Wait-LocalCsvCount([string]$Profile, [string]$Account, [int]$Expected) {
+    $dataDir = Get-Item -LiteralPath (Join-Path $Profile 'data')
+    $database = Get-Item -LiteralPath (Join-Path $dataDir.FullName 'panwatch.db')
+    Require ($dataDir.PSIsContainer -and -not $database.PSIsContainer -and
+        -not ($dataDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        -not ($database.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'The isolated local CSV database must not redirect'
+    [void](Wait-For "the exact synthetic CSV holding count ($Expected) in the installed local database" {
+        $count = [PanWatchCsvReadback]::MatchingCount($database.FullName, $Account)
+        if ($count -ge 0 -and $count -eq $Expected) { $true }
+    })
+}
+
+function Observe-CsvVisualState([Diagnostics.Process]$App) {
+    $visual = [ordered]@{ window_observed = $false; apply_toast_observed = $false
+        import_dialog_observed = $false; position_button_observed = $false }
+    try {
+        $window = Get-Window $App
+        if ($null -ne $window) {
+            $visual.window_observed = $true
+            $visual.apply_toast_observed = [bool](Find-Control $window '^Imported 1 new and updated 0 positions$' '')
+            $visual.import_dialog_observed = [bool](Find-Control $window '^Import positions$' '')
+            $visual.position_button_observed = [bool](Find-Control $window '^Windows QA Position$' 'Button')
+        }
+    } catch [Windows.Automation.ElementNotAvailableException] { }
+    return $visual
+}
+
+function Observe-CsvFailure([Diagnostics.Process]$App) {
+    $visual = Observe-CsvVisualState $App
+    try {
+        $window = Get-Window $App
+        if ($null -ne $window) {
+            $confirm = Find-Control $window '^Confirm import \(1\)$' 'Button'
+            $visual.confirm_still_visible = $null -ne $confirm
+            $visual.confirm_still_enabled = ($null -ne $confirm) -and $confirm.Current.IsEnabled
+        }
+    } catch [Windows.Automation.ElementNotAvailableException] { }
+    return $visual
+}
+
+function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Profile, [string]$Account) {
     Activate (Wait-Control $App '^Import$' 'Button')
     Activate (Wait-Control $App '^CSV / Paste$')
     $upload = Wait-Control $App '^Upload CSV file$' 'Button'
@@ -310,8 +350,25 @@ function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Account) {
         [Windows.Forms.SendKeys]::SendWait('^v')
         Activate (Wait-Control $App '^Preview import$' 'Button')
     } finally { [Windows.Forms.Clipboard]::Clear() }
+    Wait-LocalCsvCount $Profile $Account 0
     Activate (Wait-Control $App '^Confirm import \(1\)$' 'Button')
-    [void](Wait-Control $App '^Windows QA Position$' 'Button')
+    try { Wait-LocalCsvCount $Profile $Account 1 }
+    catch {
+        $report.local_csv_failure_ui = Observe-CsvFailure $App
+        throw
+    }
+    $report.local_csv = [ordered]@{
+        method = 'windows-system-sqlite-readonly'
+        symbol = '600987'; market = 'CN'; name = 'Windows QA Position'; account = $Account
+        quantity = 100; cost_price = 12.25
+        absent_before_confirm = $true; committed_after_confirm = $true
+        retained_after_normal_restart = $false
+        post_confirm_ui = (Observe-CsvVisualState $App)
+    }
+    if ($report.local_csv.post_confirm_ui.import_dialog_observed) {
+        # Commit is already proven. Dismiss a still-visible dialog to isolate the following lifecycle gates.
+        [Windows.Forms.SendKeys]::SendWait('{ESC}')
+    }
 }
 
 function Choose-Remote([Diagnostics.Process]$App) {
@@ -326,7 +383,7 @@ function Open-Chooser([Diagnostics.Process]$App) {
     [void](Wait-Control $App '^Open workspace$' 'Button')
 }
 
-function Check-PortConflict([string]$Profile, $Workspace, [string]$User, [string]$Password) {
+function Check-PortConflict([string]$Profile, $Workspace, [string]$User, [string]$Password, [string]$Account) {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$Workspace.port)
     $listener.ExclusiveAddressUse = $true
     try {
@@ -337,7 +394,7 @@ function Check-PortConflict([string]$Profile, $Workspace, [string]$User, [string
         Open-Portfolio $app $User $Password
         $replacement = Get-Workspace $Profile 'local'
         Require ($replacement.id -eq $Workspace.id -and $replacement.port -ne $Workspace.port) 'Port recovery did not retain the workspace with a new port'
-        [void](Wait-Control $app '^Windows QA Position$' 'Button')
+        Wait-LocalCsvCount $Profile $Account 1
     } finally { $listener.Stop() }
     return $app
 }
@@ -367,7 +424,7 @@ function Assert-SameProfileSwitch([string]$Profile, [string]$LocalUser, [string]
     Require ($returned.id -eq $local.id -and $returned.port -eq $local.port) 'Switching back changed the local workspace ID or port'
     Require (-not (Get-Process -Id $remoteBackend.ProcessId -ErrorAction SilentlyContinue)) 'Remote gateway survived switching back to local'
     [void](Wait-Control $app ('^' + [Regex]::Escape($LocalAccount) + '$'))
-    [void](Wait-Control $app '^Windows QA Position$' 'Button')
+    Wait-LocalCsvCount $Profile $LocalAccount 1
     $worker = Wait-For 'local worker after switching back' { Get-Worker $app }
     Quit-Normally $app $worker.ProcessId
 }
@@ -386,6 +443,29 @@ function Write-Receipt([string]$Name, $Data) {
     $path = Join-Path $publish $Name
     $json = $Data | ConvertTo-Json -Depth 12
     [IO.File]::WriteAllText($path, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+}
+
+function Publish-LocalCsvCheckpoint {
+    $name = 'windows-m1-local-csv.json'
+    Write-Receipt $name ([ordered]@{
+        protocol = $report.protocol
+        role = 'windows11-x64-m1-local-csv'
+        run = $run
+        manifest_sha256 = $report.manifest_sha256
+        identity = $report.identity
+        launcher_sha256 = $report.launcher_sha256
+        backend_sha256 = $report.backend_sha256
+        result = 'PASS'
+        local_csv = $report.local_csv
+    })
+    if ($null -eq $serial -or -not $serial.IsOpen) { return }
+    $prefix = 'PANWATCH_CANDIDATE1_LOCAL_CSV'
+    try {
+        Write-Frame "START $run" $prefix
+        Send-Receipt @(Join-Path $publish $name) 'candidate-local-csv.zip' $prefix 'PASS'
+    } catch {
+        Write-Warning 'Could not send the early CSV checkpoint. It remains in the full M1 evidence bundle.'
+    }
 }
 
 function Publish-CoreReceipt {
@@ -457,11 +537,66 @@ try {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
+}
+
+public static class PanWatchCsvReadback {
+    private const int ReadOnly = 1;
+    private const int SqliteRow = 100;
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_open_v2(byte[] path, out IntPtr database, int flags, IntPtr vfs);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_close(IntPtr database);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_prepare_v2(IntPtr database, byte[] sql, int length, out IntPtr statement, IntPtr tail);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_bind_text(IntPtr statement, int index, byte[] text, int length, IntPtr destructor);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_step(IntPtr statement);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_column_int(IntPtr statement, int column);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_finalize(IntPtr statement);
+
+    private static bool IsBusy(int code) { return code == 5 || code == 6; }
+
+    public static int MatchingCount(string path, string account) {
+        IntPtr database = IntPtr.Zero;
+        IntPtr statement = IntPtr.Zero;
+        const string query = "SELECT COUNT(*), COUNT(CASE WHEN s.name = 'Windows QA Position' " +
+            "AND p.quantity = 100 AND p.cost_price = 12.25 THEN 1 END) " +
+            "FROM positions p JOIN stocks s ON p.stock_id = s.id JOIN accounts a ON p.account_id = a.id " +
+            "WHERE a.name = ?1 AND s.symbol = '600987' AND s.market = 'CN'";
+        try {
+            int code = sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out database, ReadOnly, IntPtr.Zero);
+            if (IsBusy(code)) return -1;
+            if (code != 0) throw new InvalidOperationException("Read-only SQLite open failed: " + code);
+            code = sqlite3_prepare_v2(database, Encoding.UTF8.GetBytes(query + "\0"), -1, out statement, IntPtr.Zero);
+            if (IsBusy(code)) return -1;
+            if (code != 0) throw new InvalidOperationException("Preparing synthetic SQLite readback failed: " + code);
+            byte[] accountBytes = Encoding.UTF8.GetBytes(account);
+            code = sqlite3_bind_text(statement, 1, accountBytes, accountBytes.Length, new IntPtr(-1));
+            if (code != 0) throw new InvalidOperationException("Binding synthetic SQLite account failed: " + code);
+            code = sqlite3_step(statement);
+            if (IsBusy(code)) return -1;
+            if (code != SqliteRow) throw new InvalidOperationException("Synthetic SQLite readback failed: " + code);
+            int rows = sqlite3_column_int(statement, 0);
+            if (rows > 1 || sqlite3_column_int(statement, 1) != rows)
+                throw new InvalidOperationException("Synthetic SQLite row has unexpected persisted fields or duplicates");
+            return rows;
+        } finally {
+            if (statement != IntPtr.Zero) sqlite3_finalize(statement);
+            if (database != IntPtr.Zero) sqlite3_close(database);
+        }
+    }
 }
 '@
     $script:shell = New-Object -ComObject WScript.Shell
@@ -555,7 +690,7 @@ public static class PanWatchCandidateWindow {
     Add-Account $local $localAccount
     $report.checks.local_account_write = 'PASS'
     Stage 'local-csv-import'
-    Import-SyntheticCsv $local $localAccount
+    Import-SyntheticCsv $local $localProfile $localAccount
     $report.checks.local_csv_preview_apply = 'PASS'
     Stage 'local-hide-reopen-quit'
     $localWorker = Wait-For 'owned packaged backend' { Get-Worker $local }
@@ -583,8 +718,11 @@ public static class PanWatchCandidateWindow {
     $local = Launch-App
     Open-Portfolio $local $localUser $localPassword
     [void](Wait-Control $local ('^' + [Regex]::Escape($localAccount) + '$'))
-    [void](Wait-Control $local '^Windows QA Position$' 'Button')
+    Wait-LocalCsvCount $localProfile $localAccount 1
+    $report.local_csv.retained_after_normal_restart = $true
+    $report.local_csv.post_restart_ui = Observe-CsvVisualState $local
     $report.checks.local_csv_restart_readback = 'PASS'
+    Publish-LocalCsvCheckpoint
     Require (Test-Path -LiteralPath (Join-Path $localProfile 'data\panwatch.db') -PathType Leaf) 'Local restart did not retain the business database'
     Capture-Window $local 'local-account-window.png'
     $worker = Wait-For 'owned packaged backend after local restart' { Get-Worker $local }
@@ -623,7 +761,7 @@ public static class PanWatchCandidateWindow {
     Publish-CoreReceipt
     if ($inputManifest.extended) {
         Stage 'remembered-local-port-conflict'
-        $local = Check-PortConflict $localProfile $localWorkspace $localUser $localPassword
+        $local = Check-PortConflict $localProfile $localWorkspace $localUser $localPassword $localAccount
         $worker = Wait-For 'local backend after port recovery' { Get-Worker $local }
         Quit-Normally $local $worker.ProcessId
         $report.checks.remembered_local_port_conflict_recovery = 'PASS'
