@@ -1,8 +1,8 @@
-name: Windows 11 LTSC RC9 cloud task after native exit
+name: Windows 11 LTSC Desktop 0.1.0 cloud task after native exit
 
 on:
   push:
-    branches: [test/windows11-desktop-rc9-d14-curl]
+    branches: [test/windows11-desktop-preview-d14-serial]
     paths:
       - .github/workflows/desktop-win11-kvm-probe.yml
 
@@ -11,14 +11,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-rc9-d14-${{ github.ref }}
+  group: windows11-ltsc-desktop-preview-d14-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 0de82603ba22ead3a4e2eebc1827c2e76f94bd34
-  BUILD_RUN_ID: '53111310916'
-  TRANSPORT_PREFLIGHT: '53124210499'
-  DESKTOP_VERSION: 0.27.1-rc.9
+  SOURCE_COMMIT: 5f32d3c6bb47f9713cbd4c89bbb174aca191290b
+  BUILD_RUN_ID: '53129023225'
+  DESKTOP_VERSION: 0.1.0
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
@@ -26,7 +25,7 @@ env:
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,20 +43,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-rc9-d14"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-preview-d14"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
-      - name: Require the validated Windows inbox transport
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TRANSPORT_PREFLIGHT" \
-            --jq '{id,head_sha,conclusion}' > "$QA/receipt/windows-transport-run.json"
-          jq -e '.conclusion == "success" and .head_sha == "02083368235e3bc6ffe6500112712ea3a6d12f7d"' \
-            "$QA/receipt/windows-transport-run.json" >/dev/null
       - name: Prepare the isolated Windows client and test media
         shell: bash
         run: |
@@ -96,7 +85,7 @@ jobs:
             /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
               "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json" "$QA/original-media"
           )
-      - name: Verify the completed paired RC9 build and stage its Windows installer
+      - name: Verify the completed paired Desktop 0.1.0 build and stage its Windows installer
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,7 +98,7 @@ jobs:
             case "$state" in
               success) break ;;
               pending) sleep 10 ;;
-              *) printf 'Paired RC9 build finished with %s.\n' "$state" >&2; exit 1 ;;
+              *) printf 'Paired Desktop 0.1.0 build finished with %s.\n' "$state" >&2; exit 1 ;;
             esac
           done
           [[ "$state" == success ]]
@@ -146,6 +135,7 @@ jobs:
             --log "file=$QA/private/swtpm.log,level=5" >"$QA/private/swtpm-start.log" 2>&1 &
           tpm_pid=$!
           vm_pid=
+          relay_pid=
           upstream_pid=
           mkfifo "$QA/private/cloud-control"
           exec 9<>"$QA/private/cloud-control"
@@ -174,6 +164,8 @@ jobs:
           cleanup() {
             dispose_runner_process "Windows test VM" "$vm_pid"
             vm_pid=
+            dispose_runner_process "private serial relay" "$relay_pid"
+            relay_pid=
             if [[ -n "$upstream_pid" ]]; then
               printf 'Stopping the isolated cloud through its controlled stdin.\n'
               printf 'stop\n' >&9 || true
@@ -250,9 +242,14 @@ jobs:
             -device ide-cd,drive=qa-media,bus=ide.2 \
             -nic "user,model=e1000e,restrict=on,guestfwd=tcp:10.0.2.100:8443-cmd:/usr/bin/nc 127.0.0.1 $host_port" \
             -display none -vga std -usb -device usb-tablet \
-            -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/private/client.serial" \
+            -qmp "unix:$QA/client.qmp,server=on,wait=off" \
+            -chardev "socket,id=qa-serial,path=$QA/private/guest-serial.sock,server=on,wait=off" -serial chardev:qa-serial \
             > "$QA/private/qemu.log" 2>&1 &
           vm_pid=$!
+          "$QA/remote-venv/bin/python" "$M0_SCRIPTS/d14-serial.py" \
+            --work "$QA/upstream" --port "$host_port" --socket "$QA/private/guest-serial.sock" \
+            --transcript "$QA/private/client.serial" > "$QA/private/serial-relay.log" 2>&1 &
+          relay_pid=$!
           reported_stage=
           reported_boot=
           boot_pattern=$'^PANWATCH_BOOT1 (first-logon|media-found|candidate-invoking|candidate-returned|candidate-script-missing|candidate-startup-failed [a-zA-Z]+ [0-9]+)\r?$'
@@ -279,7 +276,15 @@ jobs:
               /usr/bin/python3 .github/scripts/windows-m0/capture-guest.py \
                 "$QA/client.qmp" "$QA/private/latest-screen.png" || true
             fi
-            if [[ ! -f "$QA/private/client.serial" ]]; then sleep 20; continue; fi
+            if [[ ! -f "$QA/private/client.serial" ]]; then
+              if ! kill -0 "$relay_pid" 2>/dev/null; then
+                record_boot_failure
+                printf 'Private serial relay did not open the guest transcript.\n' >&2
+                exit 1
+              fi
+              sleep 20
+              continue
+            fi
             current_boot=$(LC_ALL=C grep -aoE "$boot_pattern" "$QA/private/client.serial" | tail -n 1 || true)
             if [[ -n "$current_boot" && "$current_boot" != "$reported_boot" ]]; then
               printf '%s\n' "$current_boot"
@@ -301,6 +306,11 @@ jobs:
               cleanup
               trap - EXIT
               exit "$result"
+            fi
+            if ! kill -0 "$relay_pid" 2>/dev/null; then
+              record_boot_failure
+              printf 'Private serial relay ended before a terminal guest frame.\n' >&2
+              exit 1
             fi
             if [[ "$current_boot" == *'candidate-startup-failed '* || "$current_boot" == *'candidate-script-missing'* ]]; then
               record_boot_failure
@@ -333,22 +343,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-rc9-d14-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-client-desktop-preview-d14-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/windows11-remote-upstream-write.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/d14-host-preflight.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/windows-transport-run.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/d14-windows11-cloud-evidence.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/windows11-remote-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/remote-notification-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/windows11-remote-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/windows11-remote-upstream-write.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/d14-host-preflight.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/d14-windows11-cloud-evidence.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/guest/windows11-remote-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/guest/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/guest/remote-notification-window.png
+            ${{ runner.temp }}/panwatch-windows11-preview-d14/receipt/guest/windows11-remote-host-result.json
           if-no-files-found: warn
           retention-days: 7

@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 import secrets
+import socket
+import threading
 import ssl
 import subprocess
 import sys
@@ -36,16 +38,18 @@ def run(args):
     work = args.work.resolve()
     work.mkdir(mode=0o700, parents=True)
     upstream = load(scripts / "real-upstream.py")
-    upstream.SERVICE_VERSION = "0.27.1-rc.9"
+    upstream.SERVICE_VERSION = "0.27.0"
     upstream.prepare(work / "cloud", "openssl")
     cloud = work / "cloud"
     nonce = secrets.token_hex(16)
     key = secrets.token_hex(24)
-    upstream.save_json(cloud / "d14-private.json", {"run": nonce, "control_key": key})
+    credentials = {"username": "desktop-qa", "password": secrets.token_hex(24)}
+    identity = {"run": nonce, "control_key": key, "login": credentials}
+    upstream.save_json(cloud / "d14-private.json", identity)
     manifest = work / "manifest.json"
     actual = subprocess.check_output(["git", "-C", args.source, "rev-parse", "HEAD"], text=True).strip()
     assert actual == args.commit
-    upstream.save_json(manifest, {"source_commit": actual, "version": upstream.SERVICE_VERSION})
+    upstream.save_json(manifest, {"source_commit": actual, "version": "0.1.0", "server_version": upstream.SERVICE_VERSION})
     client = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context(cafile=str(cloud / "qa-ca.pem"))))
 
     def request(path, method="GET", *, body=None, token=None, control=None):
@@ -87,37 +91,52 @@ def run(args):
 
         try:
             wait(healthy)
-            credentials = {"username": "isolated-d14-host-qa", "password": secrets.token_urlsafe(24)}
+            assert api("/api/version")["version"] == "0.27.0"
             token = api("/api/auth/setup", "POST", body=credentials)["token"]
-            synthetic = api("/api/stocks", "POST", token=token, body={
-                "symbol": "600987", "name": "Synthetic RC9 D14", "market": "CN",
-            })
-            rule = api("/api/price-alerts", "POST", token=token, body={
-                "stock_id": synthetic["id"], "name": f"QA RC9 Cloud alert {nonce[:8]}",
-                "market_hours_mode": "always", "repeat_mode": "once", "notify_channel_ids": [],
-                "condition_group": {"items": [{"type": "price", "op": ">=", "value": 40}]},
-            })
-            assert request("/__qa_d14/state", control=key) == {"ready": False, "scans": 0}
-            closed = {"run": nonce, "rule_id": rule["id"], "app_pid": 11, "worker_pid": 12,
-                      "app_exit_code": 0, "app_running": True, "worker_running": False}
-            try:
-                request("/__qa_d14/arm", "POST", control=key, body=closed)
-            except HTTPError as error:
-                assert error.code == 409 and not (cloud / "arm-alert").exists()
-            else:
-                raise AssertionError("Arming must reject a supplied running desktop")
-            closed["app_running"] = False
-            assert request("/__qa_d14/arm", "POST", control=key, body=closed) == {"armed": True}
+            clock = load(scripts / "d14-serial.py")
+            errors = []
+            relay_socket, simulated_guest = socket.socketpair()
 
-            def completed():
-                result = request("/__qa_d14/state", control=key)
-                return result if result["ready"] else None
+            def serve_serial():
+                with relay_socket, (work / "serial.preflight.log").open("wb") as transcript:
+                    try:
+                        clock.relay(relay_socket, transcript, clock.Controller(identity, request), seconds=25)
+                    except Exception as error:
+                        errors.append(error)
 
-            proof = wait(completed)
-            assert len(proof["scans"]) == 3 and len(proof["state_after_scans"]["hit_ids"]) == 1
-            notice = proof["state_after_scans"]["notices"][0]["id"]
-            alerts = api("/api/notifications?source=market", token=token)["items"]
-            assert [item["id"] for item in alerts if item["event_type"] == "price_alert_hit"] == [notice]
+            simulated_guest.settimeout(22)
+            serial_thread = threading.Thread(target=serve_serial, daemon=True)
+            serial_thread.start()
+            with simulated_guest, simulated_guest.makefile("rb") as reader:
+                def command(line):
+                    simulated_guest.sendall((line + "\r\n").encode("ascii"))
+
+                command(f"PANWATCH_D14 RULE {nonce}")
+                reply = reader.readline().decode("ascii").strip()
+                rule = re.fullmatch(fr"PANWATCH_D14_ACK {nonce} RULE ([1-9]\d*)", reply)
+                assert rule is not None, "Missing authenticated rule ACK over the virtual serial protocol"
+                rule_id = int(rule.group(1))
+                assert request("/__qa_d14/state", control=key) == {"ready": False, "scans": 0}
+                running = {"run": nonce, "rule_id": rule_id, "app_pid": 11, "worker_pid": 12,
+                           "app_exit_code": 0, "app_running": True, "worker_running": False}
+                try:
+                    request("/__qa_d14/arm", "POST", control=key, body=running)
+                except HTTPError as error:
+                    assert error.code == 409 and not (cloud / "arm-alert").exists()
+                else:
+                    raise AssertionError("Arming must reject a supplied running desktop")
+                command(f"PANWATCH_D14 QUIT {nonce} 11 12")
+                reply = reader.readline().decode("ascii").strip()
+                scanned = re.fullmatch(fr"PANWATCH_D14_ACK {nonce} SCANS {rule_id} ([1-9]\d*)", reply)
+                assert scanned is not None, "Missing completion ACK over the virtual serial protocol"
+                proof = json.loads((cloud / "d14-ready-receipt.json").read_text())
+                assert len(proof["scans"]) == 3 and len(proof["state_after_scans"]["hit_ids"]) == 1
+                notice = int(scanned.group(1))
+                alerts = api("/api/notifications?source=market", token=token)["items"]
+                assert [item["id"] for item in alerts if item["event_type"] == "price_alert_hit"] == [notice]
+                command(f"PANWATCH_CANDIDATE1 FINAL {nonce} PASS")
+                serial_thread.join(timeout=5)
+                assert not errors and not serial_thread.is_alive(), "Terminal guest frame did not end the serial relay"
         finally:
             if process.poll() is None:
                 try:
@@ -133,6 +152,7 @@ def run(args):
         "status": "PASS", "scope": "exact-source cloud control before Windows guest boot", "source_commit": actual,
         "scheduler_scans": 3, "persisted_rule_hit_notice": proof["state_after_scans"], "cloud_exit_code": 0,
         "running_desktop_control_rejected": True, "native_windows_guest": False,
+        "service_version": "0.27.0", "serial_rule_and_scans_acknowledged": True,
     })
 
 

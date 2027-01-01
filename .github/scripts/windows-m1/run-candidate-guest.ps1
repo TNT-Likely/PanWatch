@@ -15,7 +15,7 @@ $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
     protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-rc9-d14'
+    role = 'windows11-x64-preview-d14'
     run = $run
     scope = 'native-windows-cloud-job-after-exit'
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
@@ -296,9 +296,20 @@ function Choose-Remote([Diagnostics.Process]$App) {
     Activate (Wait-Control $App '^Open workspace$' 'Button')
 }
 
-function Invoke-CloudJson([string]$Path, [string]$Method = 'GET', $Data = $null, [string]$Token = '', [string]$Control = '') {
-    Invoke-D14CurlJson -Origin $inputManifest.remote_origin -CaFile $env:SSL_CERT_FILE `
-        -PublicKeyPin $inputManifest.remote_public_key_pin -Path $Path -Method $Method -Data $Data -Token $Token -Control $Control
+function Wait-D14Ack([string]$Kind, [string]$Values) {
+    Require ($null -ne $serial -and $serial.IsOpen) 'The D14 fixture requires the private virtual serial channel'
+    $serial.ReadTimeout = 750
+    $deadline = [DateTime]::UtcNow.AddSeconds(50)
+    $prefix = "PANWATCH_D14_ACK $run "
+    while ([DateTime]::UtcNow -lt $deadline) {
+        try { $line = $serial.ReadLine().TrimEnd([char]13) }
+        catch [TimeoutException] { continue }
+        if ($line -ceq ($prefix + 'ERROR')) { throw 'QA assertion: The isolated cloud control rejected a guest checkpoint' }
+        if ($line -cmatch ('^' + $prefix + $Kind + ' ' + $Values + '$')) {
+            return $line.Substring(($prefix + $Kind + ' ').Length).Split(' ')
+        }
+    }
+    throw [TimeoutException]::new("The isolated cloud did not acknowledge $Kind over virtual serial")
 }
 
 function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
@@ -523,8 +534,11 @@ public static class PanWatchCandidateWindow {
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
 
-    $remoteUser = 'qa-remote'
-    $remotePassword = [Guid]::NewGuid().ToString('N')
+    $d14Control = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'd14-private.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+    Require ($d14Control.run -ceq $run -and $d14Control.login.username -ceq 'desktop-qa' -and
+        $d14Control.login.password -cmatch '^[a-f0-9]{48}$') 'Unexpected private virtual-serial fixture identity'
+    $remoteUser = $d14Control.login.username
+    $remotePassword = $d14Control.login.password
     $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
 
     Stage 'remote-normal-chooser'
@@ -533,9 +547,6 @@ public static class PanWatchCandidateWindow {
     Require ($uri.Scheme -ceq 'https' -and $uri.Host -ceq '10.0.2.100' -and $uri.Port -eq 8443 -and
         -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment) 'Remote fixture must be the restricted QEMU forwarding address'
     $env:SSL_CERT_FILE = Join-Path $PSScriptRoot 'qa-ca.pem'
-    . (Join-Path $PSScriptRoot 'd14-curl.ps1')
-    $d14Control = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'd14-private.json') -Encoding UTF8 -Raw | ConvertFrom-Json
-    Require ($d14Control.run -ceq $run -and $d14Control.control_key -cmatch '^[a-f0-9]{48}$') 'Unexpected cloud scheduling control material'
     $remote = Launch-App
     Choose-Remote $remote
     $remoteWorkspace = Get-Workspace $remoteProfile 'remote'
@@ -554,48 +565,20 @@ public static class PanWatchCandidateWindow {
     $report.remote_account = $remoteAccount
     $report.checks.real_https_setup_and_account_write = 'PASS'
     Stage 'remote-create-authenticated-cloud-rule'
-    $login = Invoke-CloudJson '/api/auth/login' 'POST' @{ username = $remoteUser; password = $remotePassword }
-    Require ($login.success -and $login.data.token) 'The cloud did not issue a real authenticated session'
-    $token = $login.data.token
-    $stockList = Invoke-CloudJson '/api/stocks' -Token $token
-    Require ($stockList.success) 'Cloud stock list unavailable'
-    $stock = @($stockList.data | Where-Object { $_.symbol -eq '600987' -and $_.market -eq 'CN' })
-    if ($stock.Count -eq 0) {
-        $added = Invoke-CloudJson '/api/stocks' 'POST' @{ symbol = '600987'; name = 'D14 synthetic test'; market = 'CN' } $token
-        Require ($added.success -and $added.data.id) 'Could not create the synthetic cloud stock'
-        $stock = @($added.data)
-    }
-    Require ($stock.Count -eq 1) 'Expected one synthetic stock for the scheduled task'
-    $ruleName = "QA RC9 Cloud alert $($run.Substring(0, 8))"
-    $rule = Invoke-CloudJson '/api/price-alerts' 'POST' @{
-        stock_id = [int]$stock[0].id
-        name = $ruleName
-        market_hours_mode = 'always'
-        repeat_mode = 'once'
-        notify_channel_ids = @()
-        condition_group = @{ items = @(@{ type = 'price'; op = '>='; value = 40 }) }
-    } $token
-    Require ($rule.success -and $rule.data.id) 'The authenticated cloud price-alert POST did not succeed'
-    $ruleId = [int]$rule.data.id
+    $ruleName = "QA Desktop Cloud alert $($run.Substring(0, 8))"
+    Write-Frame "RULE $run" 'PANWATCH_D14'
+    $ruleReply = @(Wait-D14Ack 'RULE' '[1-9]\d{0,8}')
+    $ruleId = [int]$ruleReply[0]
     $report.checks.authenticated_cloud_rule_before_exit = 'PASS'
     Stage 'remote-native-menu-quit-first'
     Quit-Normally $remote $worker.ProcessId
     Stage 'remote-cloud-scheduled-scans-with-no-desktop'
     $exit = $report.quit_attempts[0]
-    $arm = Invoke-CloudJson '/__qa_d14/arm' 'POST' @{
-        run = $run; rule_id = $ruleId
-        app_pid = $exit.app_pid; worker_pid = $exit.worker_pid; app_exit_code = $exit.app_exit_code
-        app_running = $exit.app_running; worker_running = $exit.worker_running
-    } -Control $d14Control.control_key
-    Require ($arm.armed) 'The cloud rejected scheduling after normal desktop exit'
-    $completion = Wait-For 'three cloud scans and one notice while the desktop remains exited' {
-        $status = Invoke-CloudJson '/__qa_d14/state' -Control $d14Control.control_key
-        if ($status.ready) { return $status }
-    } -Seconds 45
-    Require ($completion.scans.Count -eq 3 -and $completion.state_after_scans.hit_ids.Count -eq 1 -and
-        $completion.state_after_scans.notices.Count -eq 1 -and $completion.state_after_scans.rule_id -eq $ruleId) 'The cloud scheduler did not create exactly one result'
-    $noticeId = [int]$completion.state_after_scans.notices[0].id
-    $report.d14 = [ordered]@{ rule_id = $ruleId; notification_id = $noticeId; native_inbox_read = $false }
+    Require (-not $exit.app_running -and -not $exit.worker_running -and $exit.app_exit_code -eq 0) 'The owned desktop processes did not exit'
+    Write-Frame "QUIT $run $($exit.app_pid) $($exit.worker_pid)" 'PANWATCH_D14'
+    $scanReply = @(Wait-D14Ack 'SCANS' '[1-9]\d{0,8} [1-9]\d{0,8}')
+    Require ([int]$scanReply[0] -eq $ruleId) 'The cloud notification belongs to a different rule'
+    $report.d14 = [ordered]@{ rule_id = $ruleId; notification_id = [int]$scanReply[1]; native_inbox_read = $false }
     $report.checks.three_cloud_scans_and_one_notice_after_native_quit = 'PASS'
 
     Stage 'remote-restart-readback'

@@ -29,7 +29,7 @@ def history(path):
 
 def database_state(work, run):
     path = work / "run/upstream-data/panwatch.db"
-    name = f"QA RC9 Cloud alert {run[:8]}"
+    name = f"QA Desktop Cloud alert {run[:8]}"
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         rows = db.execute(
             """SELECT rule.id, rule.repeat_mode, rule.market_hours_mode, rule.notify_channel_ids,

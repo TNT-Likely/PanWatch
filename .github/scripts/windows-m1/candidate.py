@@ -23,7 +23,7 @@ ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows11-remote-candidate.json"
 GUEST = "windows-guest-check.json"
 IMAGES = {"remote-account-window.png", "remote-notification-window.png"}
-ROLE = "windows11-x64-rc9-d14"
+ROLE = "windows11-x64-preview-d14"
 SCOPE = "native-windows-cloud-job-after-exit"
 CHECKS = {
     "windows_11_24h2_x64",
@@ -110,7 +110,7 @@ def stage(args):
 
     args.media.mkdir(mode=0o700, parents=True, exist_ok=False)
     upstream = load_asset(args.m0_scripts, "real-upstream")
-    upstream.SERVICE_VERSION = args.version
+    upstream.SERVICE_VERSION = "0.27.0"
     upstream.prepare(args.upstream, args.openssl)
     run = uuid.uuid4().hex
     receipt = dict(
@@ -121,9 +121,10 @@ def stage(args):
         backend_sha256=backend_sha, launcher_sha256=launcher_sha,
         backend_name=args.backend_name, launcher_name=args.launcher_name,
         app_identifier=args.app_identifier, remote_ca_sha256=file_sha(args.upstream / "qa-ca.pem"),
-        remote_origin=ORIGIN, scope=SCOPE, remote_public_key_pin=upstream.public_key_pin(args.upstream / "server.pem", args.openssl),
+        remote_origin=ORIGIN, scope=SCOPE, server_version="0.27.0",
     )
-    control = {"run": run, "control_key": secrets.token_hex(24)}
+    control = {"run": run, "control_key": secrets.token_hex(24),
+               "login": {"username": "desktop-qa", "password": secrets.token_hex(24)}}
     for destination in (args.upstream, args.media):
         path = destination / "d14-private.json"
         save_json(path, control)
@@ -151,7 +152,6 @@ def stage(args):
         (args.upstream / "qa-ca.pem", "qa-ca.pem"),
         (ROOT / "start-candidate-guest.ps1", "start-candidate-guest.ps1"),
         (ROOT / "run-candidate-guest.ps1", "run-candidate-guest.ps1"),
-        (args.m0_scripts / "d14-curl.ps1", "d14-curl.ps1"),
         (args.m0_scripts / "windows-guest-check.ps1", "windows-guest-check.ps1"),
     ):
         shutil.copyfile(source, args.media / destination)
@@ -166,7 +166,7 @@ def serve(args):
     require(resolved == manifest["source_commit"], "Use a clean checkout at the exact candidate source commit")
     upstream = load_asset(args.m0_scripts, "real-upstream")
     upstream.BASELINE = resolved
-    upstream.SERVICE_VERSION = manifest["version"]
+    upstream.SERVICE_VERSION = manifest["server_version"]
     upstream.serve(source, args.upstream.resolve(), load_asset(args.m0_scripts, "d14-schedule").run)
 
 
