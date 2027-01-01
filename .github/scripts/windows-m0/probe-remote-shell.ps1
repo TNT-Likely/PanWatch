@@ -122,6 +122,7 @@ function Observe-RemoteWindow($Gateway, $Report) {
     $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Min(25, $WaitSeconds))
     do {
         $observation = $null
+        Focus-InstalledWindow $Gateway.application
         try { $observation = Get-WindowObservation $Gateway.application }
         catch [Windows.Automation.ElementNotAvailableException] {}
         if ($null -ne $observation) {

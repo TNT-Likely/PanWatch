@@ -51,6 +51,20 @@ function Get-Children([int]$ProcessId) {
     return @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $ProcessId")
 }
 
+function Focus-InstalledWindow([Diagnostics.Process]$App) {
+    $App.Refresh()
+    if ($App.HasExited -or $App.MainWindowHandle -eq [IntPtr]::Zero) { return }
+    $foreground = [PanWatchKvmWindow]::GetForegroundWindow()
+    if ($foreground -eq $App.MainWindowHandle) { return }
+    [uint32]$owner = 0
+    [void][PanWatchKvmWindow]::GetWindowThreadProcessId($foreground, [ref]$owner)
+    $frontProcess = Get-Process -Id $owner -ErrorAction SilentlyContinue
+    if ($frontProcess.ProcessName -in @('StartMenuExperienceHost', 'SearchHost')) {
+        $desktopShell.SendKeys('{ESC}')
+    }
+    [void]$desktopShell.AppActivate($App.Id)
+}
+
 function Get-WindowObservation([Diagnostics.Process]$App) {
     $App.Refresh()
     if ($App.HasExited -or $App.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
@@ -181,8 +195,10 @@ public static class PanWatchKvmWindow {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 }
 '@
+    $desktopShell = New-Object -ComObject WScript.Shell
     $installed = Join-Path $env:LOCALAPPDATA ('Programs\PanWatch M0 {0}\panwatch-m0.exe' -f $installerSha.Substring(0, 8))
     $app = Get-Process -Id $smoke.gui_pid
     Require ($app.Path -eq $installed -and $app.SessionId -eq $session) 'Unexpected GUI process identity'
@@ -191,7 +207,9 @@ public static class PanWatchKvmWindow {
     $deadline = [DateTime]::UtcNow.AddSeconds($DesktopSeconds)
     do {
         Require (-not $app.HasExited) 'The installed launcher exited before WebView2 rendered'
-        $observation = Get-WindowObservation $app
+        Focus-InstalledWindow $app
+        try { $observation = Get-WindowObservation $app }
+        catch [Windows.Automation.ElementNotAvailableException] {}
         if ($null -ne $observation) { break }
         Start-Sleep -Seconds 2
     } while ([DateTime]::UtcNow -lt $deadline)
