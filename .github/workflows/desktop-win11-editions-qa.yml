@@ -1,8 +1,8 @@
-name: PanWatch Lite and Full native Windows 11 acceptance
+name: PanWatch Lite restart diagnostic on native Windows 11
 
 on:
   push:
-    branches: [test/desktop-lite-full-win11]
+    branches: [test/desktop-lite-full-win11-diagnostic]
 
 permissions:
   contents: read
@@ -19,38 +19,13 @@ env:
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
 
 jobs:
-  select-producer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Select one exact producer for all four Windows lanes
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python .github/scripts/windows-editions/fetch-inputs.py \
-            --repository "$GITHUB_REPOSITORY" --run-id "$BUILD_RUN_ID" --alternate-run-id "$ALTERNATE_BUILD_RUN_ID" \
-            --source-commit "$SOURCE_COMMIT" --select-only --wait-seconds 2000 \
-            --receipt "$RUNNER_TEMP/selected-producer.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows11-producer-${{ env.SOURCE_COMMIT }}
-          path: ${{ runner.temp }}/selected-producer.json
-          retention-days: 7
   windows-11:
     runs-on: ubuntu-24.04
     timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
-        scenario: [full-offline, lite-existing, lite-missing, migration]
+        scenario: [lite-existing]
     name: Native Windows 11 (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}
@@ -119,7 +94,8 @@ jobs:
           umask 077
           python .github/scripts/windows-editions/fetch-inputs.py \
             --repository "$GITHUB_REPOSITORY" --run-id "$BUILD_RUN_ID" --alternate-run-id "$ALTERNATE_BUILD_RUN_ID" \
-            --source-commit "$SOURCE_COMMIT" --qa-run-id "$GITHUB_RUN_ID" --qa-head-sha "$GITHUB_SHA" --wait-seconds 2100 \
+            --source-commit "$SOURCE_COMMIT" --qa-run-id 53144006404 \
+            --qa-head-sha d383e9c09dca25c03c6c500797596bdf646f7ba6 \
             --output "$QA/build-inputs" --receipt "$QA/receipts/build-provenance.json"
       - name: Stage verified installer and one-run Windows guest
         shell: bash
