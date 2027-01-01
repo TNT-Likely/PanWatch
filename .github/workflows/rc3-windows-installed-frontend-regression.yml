@@ -1,0 +1,104 @@
+name: RC3 Windows installed frontend path regression
+
+on:
+  push:
+    branches: ['test/desktop-lite-full-host-diagnostic']
+    paths:
+      - '.github/workflows/rc3-windows-installed-frontend-regression.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ba3f8a301011293964bbfe8addde346dca0dd7cd
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Exercise exact source with ordinary and Win32 verbatim paths
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP "rc3-path-proof"
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          @'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          from desktop.m0.backend import resolve_frontend
+
+          target = Path(sys.argv[1])
+          expected = "ba3f8a301011293964bbfe8addde346dca0dd7cd"
+          actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          assert actual == expected and sys.platform == "win32"
+
+          def rejection(path, executable):
+              try:
+                  resolve_frontend(path, executable)
+              except ValueError as error:
+                  return "must use its installed frontend" in str(error)
+              return False
+
+          with tempfile.TemporaryDirectory(prefix="panwatch-rc3-fixture-") as scratch:
+              base = Path(scratch)
+              resources = base / "PanWatch"
+              executable = resources / "backend/panwatch-m0.exe"
+              executable.parent.mkdir(parents=True)
+              executable.touch()
+              static = resources / "static"
+              static.mkdir()
+              (static / "index.html").write_text("synthetic compiled frontend", encoding="utf-8")
+              prefix = chr(92) * 2 + "?" + chr(92)
+              extended = Path(prefix + str(static))
+              verify = {
+                  "ordinary_input": resolve_frontend(static, executable).samefile(static),
+                  "verbatim_frontend": resolve_frontend(extended, executable).samefile(static),
+                  "verbatim_executable": resolve_frontend(static, Path(prefix + str(executable))).samefile(static),
+                  "legacy_path_string_comparison_differs": extended.resolve() != executable.resolve().parent.parent / "static",
+              }
+              outside = base / "outside"
+              (outside / "static").mkdir(parents=True)
+              (outside / "static" / "index.html").touch()
+              wrong = resources / "wrong"
+              wrong.mkdir()
+              (wrong / "index.html").touch()
+              verify["rejects_external_directory"] = rejection(outside / "static", executable)
+              verify["rejects_other_internal_directory"] = rejection(wrong, executable)
+              (static / "index.html").unlink()
+              static.rmdir()
+              command = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(static), str(outside / "static")],
+                                       capture_output=True, encoding="utf-8", errors="replace")
+              assert command.returncode == 0
+              try:
+                  verify["rejects_bundled_name_as_external_junction"] = rejection(static, executable)
+              finally:
+                  static.rmdir()
+              assert all(verify.values()), verify
+          report = {
+              "result": "PASS",
+              "source_commit": actual,
+              "source_sha256": hashlib.sha256(Path("desktop/m0/backend.py").read_bytes()).hexdigest(),
+              "python": sys.version.split()[0],
+              "windows_version": sys.getwindowsversion().build,
+              "checks": verify,
+          }
+          target.write_text(json.dumps(report, indent=2) + chr(10), encoding="utf-8")
+          print(json.dumps(report))
+          '@ | python - "$directory/frontend-path-regression.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc3-windows-path-regression
+          path: ${{ runner.temp }}/rc3-path-proof/frontend-path-regression.json
+          if-no-files-found: error
+          retention-days: 3
