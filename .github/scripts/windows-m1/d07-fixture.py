@@ -1,40 +1,54 @@
-"""Run and arm the real synthetic D14 price scheduler for the D07 Windows guest."""
+"""Trigger one synthetic D07 condition through the production price alert engine."""
 import argparse
+import asyncio
 import json
 import os
 import ssl
 import sys
+from datetime import datetime
 from pathlib import Path
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
+from zoneinfo import ZoneInfo
 
 
-def serve(source, work, version, request_receipt):
+def trigger_production_rule(source, work, rule_id):
     runtime = work / "run"
-    runtime.mkdir(mode=0o700)
     home = runtime / "fixture-home"
-    home.mkdir(mode=0o700)
+    database = runtime / "upstream-data/panwatch.db"
+    if not database.is_file() or not home.is_dir():
+        raise RuntimeError("D07 requires the isolated real HTTPS upstream")
+    os.chdir(runtime)
     path = os.environ.get("PATH", os.defpath)
     os.environ.clear()
     os.environ.update({
         "PATH": path, "HOME": str(home), "XDG_CACHE_HOME": str(home / "cache"),
-        "DATA_DIR": str(runtime / "upstream-data"), "APP_VERSION": version,
-        "PLAYWRIGHT_SKIP_BROWSER_INSTALL": "1", "PYTHONDONTWRITEBYTECODE": "1",
+        "DATA_DIR": str(database.parent), "PLAYWRIGHT_SKIP_BROWSER_INSTALL": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
     })
     sys.dont_write_bytecode = True
-    os.chdir(runtime)
     sys.path[:0] = [str(source), str(source / "desktop/m0"),
-                   *(str(path) for path in sorted((source / "packages").glob("*/src")))]
+                   *(str(package) for package in sorted((source / "packages").glob("*/src")))]
     from m0_http import offline_socket_guard
 
     sys.addaudithook(offline_socket_guard)
-    import server
-    from test_desktop_scheduled_alert import run_remote
+    from src.modules.market import price_alert_engine
+    from src.platform.scheduling import trading_calendar
 
-    server.app.add_middleware(request_receipt, output=work / "requests.jsonl")
-    run_remote(runtime, work / "server.pem", work / "tls-private/leaf.key")
+    def quotes(symbols, market):
+        if market != "CN" or "600987" not in symbols:
+            return []
+        day = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+        return [{"symbol": "600987", "market": "CN", "current_price": 42.0,
+                 "source": "windows-d07-qa", "quote_date": day}]
+
+    trading_calendar.is_trading_day = lambda *args, **kwargs: True
+    price_alert_engine.md_quote_rows = quotes
+    outcome = asyncio.run(price_alert_engine.ENGINE.scan_once(only_rule_id=rule_id))
+    if outcome.get("triggered") != 1:
+        raise RuntimeError("The synthetic D07 condition did not trigger exactly once")
 
 
-def arm(port, work, media, receipt):
+def arm(port, work, media, receipt, source):
     credentials = json.loads((media / "d07-credentials.json").read_text())
     manifest = json.loads((media / "candidate.json").read_text())
     title = "PanWatch QA D07 " + manifest["run"][:8]
@@ -63,14 +77,14 @@ def arm(port, work, media, receipt):
         "name": title, "stock_id": stock["id"], "market_hours_mode": "always", "repeat_mode": "once",
         "condition_group": {"items": [{"type": "price", "op": ">=", "value": 40}]},
     })
-    receipt.write_text(json.dumps({"title": title, "rule_id": rule["id"], "baseline": 0}) + "\n")
-    (work / "run/arm-alert").touch(exist_ok=False)
+    trigger_production_rule(source, work, rule["id"])
+    receipt.write_text(json.dumps({"title": title, "rule_id": rule["id"], "baseline": 0, "triggered": 1}) + "\n")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
-    for name in ("work", "media", "receipt"):
+    for name in ("work", "media", "receipt", "source"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
-    arm(args.port, args.work, args.media, args.receipt)
+    arm(args.port, args.work.resolve(), args.media.resolve(), args.receipt.resolve(), args.source.resolve())

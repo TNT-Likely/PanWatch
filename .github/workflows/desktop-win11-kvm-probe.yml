@@ -1,21 +1,21 @@
-name: Windows 11 LTSC RC8 native notification acceptance
+name: Windows 11 LTSC RC9 native notification acceptance
 
 on:
   push:
-    branches: [test/windows11-rc8-native-notification]
+    branches: [test/windows11-rc9-native-notification]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-rc8-native-notification-${{ github.ref }}
+  group: windows11-ltsc-rc9-native-notification-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: afd0535e55ff6cb9a9c3c735587d6c8627b5e57a
-  BUILD_RUN_ID: '53107273376'
-  DESKTOP_VERSION: 0.27.1-rc.8
+  SOURCE_COMMIT: 0de82603ba22ead3a4e2eebc1827c2e76f94bd34
+  BUILD_RUN_ID: '53111310916'
+  DESKTOP_VERSION: 0.27.1-rc.9
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
@@ -23,7 +23,7 @@ env:
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,20 +36,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Bind both build artifacts to the exact production commit
+      - name: Initialize the isolated Windows acceptance workspace
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-rc8-d07"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc9-d07"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
-          python "$M1_SCRIPTS/artifact-inputs.py" --repository "$GITHUB_REPOSITORY" \
-            --run-id "$BUILD_RUN_ID" --source-commit "$SOURCE_COMMIT" \
-            --output "$qa_root/build-inputs" --receipt "$qa_root/receipt/build-provenance.json"
       - name: Prepare the isolated Windows client and test media
         shell: bash
         run: |
@@ -88,6 +83,29 @@ jobs:
             /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
               "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json" "$QA/original-media"
           )
+      - name: Verify the paired RC9 build and stage its installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for _ in {1..90}; do
+            build_state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" \
+              --jq 'if .status == "completed" then .conclusion else "pending" end') || build_state=pending
+            case "$build_state" in
+              success) break ;;
+              pending) sleep 10 ;;
+              *) printf 'Paired RC9 build finished with %s.\n' "$build_state" >&2; exit 1 ;;
+            esac
+          done
+          [[ "$build_state" == success ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/artifacts?per_page=100" |
+            jq -e --arg asset "macos-arm64-candidate-$SOURCE_COMMIT" --arg sha "$SOURCE_COMMIT" \
+              '[.artifacts[] | select(.name == $asset and .workflow_run.head_sha == $sha and (.expired | not))] | length == 1'
+          python "$M1_SCRIPTS/artifact-inputs.py" --repository "$GITHUB_REPOSITORY" \
+            --run-id "$BUILD_RUN_ID" --source-commit "$SOURCE_COMMIT" \
+            --output "$QA/build-inputs" --receipt "$QA/receipt/build-provenance.json"
           candidate_artifact_id=$(jq -er '.artifacts.windows.id' "$QA/receipt/build-provenance.json")
           python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" stage \
             --installer "$QA/build-inputs/windows/PanWatch-Windows-x64-setup.exe" \
@@ -123,8 +141,8 @@ jobs:
           host_port=
           for _ in {1..80}; do
             kill -0 "$upstream_pid"
-            host_port=$(sed -nE 's/^M0_LISTENER=([0-9]+)$/\1/p' "$QA/private/upstream.log" | tail -n 1)
-            if [[ "$host_port" =~ ^[0-9]+$ ]]; then
+            if [[ -s "$QA/upstream/host-endpoint.json" ]]; then
+              host_port=$(jq -er '.port' "$QA/upstream/host-endpoint.json")
               if curl -fsS --noproxy '*' --max-time 2 --cacert "$QA/upstream/qa-ca.pem" \
                 "https://127.0.0.1:$host_port/api/health" >/dev/null; then break; fi
             fi
@@ -216,11 +234,11 @@ jobs:
             if (( d07_armed == 0 )) && grep -aq "PANWATCH_CANDIDATE1 STAGE $run d07-hidden-await-toast" "$QA/private/client.serial"; then
               d07_armed=1
               if "$QA/remote-venv/bin/python" "$M1_SCRIPTS/d07-fixture.py" --port "$host_port" \
-                --media "$QA/media" --work "$QA/upstream" --receipt "$QA/upstream/d07-arm.json" \
+                --media "$QA/media" --work "$QA/upstream" --source "$PWD/production" --receipt "$QA/upstream/d07-arm.json" \
                 > "$QA/private/d07-arm.log" 2>&1; then
-                printf 'D07 synthetic scheduler armed while original window is hidden.\n'
+                printf 'D07 production alert engine triggered once while original window is hidden.\n'
               else
-                printf 'D07 could not arm the synthetic scheduler; the guest timeout remains diagnostic.\n' >&2
+                printf 'D07 could not trigger the synthetic price rule; the guest timeout remains diagnostic.\n' >&2
                 printf 'fixture-arm-failed\n' > "$QA/receipt/d07-arm-failure.txt"
               fi
             fi
@@ -246,21 +264,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-rc8-d07-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-rc9-d07-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/windows11-remote-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/d07-windows-shell-toast.png
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/d07-shell-center-diagnostic.png
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/d07-arm-failure.txt
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/d07-upstream-result.json
-            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/windows11-remote-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/windows11-remote-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-windows-shell-toast.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-shell-center-diagnostic.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-remote-chooser-diagnostic.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/d07-arm-failure.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-upstream-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/windows11-remote-host-result.json
           if-no-files-found: warn
           retention-days: 7

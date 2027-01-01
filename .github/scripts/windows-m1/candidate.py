@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and validate the RC8 native notification path in the established LTSC KVM harness."""
+"""Stage and validate the RC9 native notification path in the established LTSC KVM harness."""
 
 import argparse
 import hashlib
@@ -23,8 +23,8 @@ ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows11-remote-candidate.json"
 GUEST = "windows-guest-check.json"
 IMAGES = {"remote-account-window.png", "d07-windows-shell-toast.png"}
-DIAGNOSTIC_IMAGE = "d07-shell-center-diagnostic.png"
-ROLE = "windows11-x64-rc8-native-notification"
+DIAGNOSTIC_IMAGES = {"d07-shell-center-diagnostic.png", "d07-remote-chooser-diagnostic.png"}
+ROLE = "windows11-x64-rc9-native-notification"
 SCOPE = "remote-native-notification"
 CHECKS = {
     "windows_11_24h2_x64",
@@ -165,8 +165,9 @@ def serve(args):
     require(not subprocess.check_output(["git", "-C", source, "status", "--porcelain"]),
             "Production fixture checkout must be clean")
     upstream = load_asset(args.m0_scripts, "real-upstream")
-    fixture = load_asset(ROOT, "d07-fixture")
-    fixture.serve(source, args.upstream.resolve(), manifest["version"], upstream.RequestReceipt)
+    upstream.BASELINE = resolved
+    upstream.SERVICE_VERSION = manifest["version"]
+    upstream.serve(source, args.upstream.resolve())
 
 
 def verify_capture(name, data):
@@ -207,6 +208,9 @@ def verify_pass(report, manifest, guest):
             "Desktop same-origin evidence is incomplete")
     require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}",
             "Unexpected remote synthetic account identifier")
+    chooser = report["chooser"]
+    require(chooser["exact_address_readback"] is True and chooser["keyboard_submit"] is True
+            and chooser["failure"] is None, "Exact remote chooser interaction was not verified")
     notice = report["d07"]
     require(notice["title"] == f"PanWatch QA D07 {manifest['run'][:8]}" and notice["baseline"] == 0
             and type(notice["notification_id"]) is int and notice["notification_id"] > 0
@@ -223,7 +227,7 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
         members = archive.infolist()
         names = {member.filename for member in members}
         required = {REPORT, GUEST} | IMAGES
-        require(len(members) == len(names) and REPORT in names and names <= required | {DIAGNOSTIC_IMAGE},
+        require(len(members) == len(names) and REPORT in names and names <= required | DIAGNOSTIC_IMAGES,
                 "Unexpected remote-only evidence ZIP entries")
         require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
         files = {name: archive.read(name) for name in names}
@@ -233,7 +237,7 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
     if report["result"] == "PASS":
         require(names == required, "Passing remote-only report lacks Windows identity or captured window")
         verify_pass(report, manifest, json.loads(files[GUEST]))
-    for name in names & (IMAGES | {DIAGNOSTIC_IMAGE}):
+    for name in names & (IMAGES | DIAGNOSTIC_IMAGES):
         verify_capture(name, files[name])
     output.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
@@ -271,7 +275,7 @@ def verify_upstream(upstream_dir, report):
 def verify_d07(upstream_dir, report):
     arm = read_json(upstream_dir / "d07-arm.json")
     notice = report["d07"]
-    require(arm["title"] == notice["title"] and arm["baseline"] == notice["baseline"] == 0,
+    require(arm["title"] == notice["title"] and arm["baseline"] == notice["baseline"] == 0 and arm["triggered"] == 1,
             "Guest and host disagree about the D07 fixture")
     db = upstream_dir / "run/upstream-data/panwatch.db"
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as connection:

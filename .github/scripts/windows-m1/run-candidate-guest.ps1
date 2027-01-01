@@ -15,7 +15,7 @@ $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
     protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-rc8-native-notification'
+    role = 'windows11-x64-rc9-native-notification'
     run = $run
     scope = 'remote-native-notification'
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
@@ -40,8 +40,8 @@ function Stage([string]$Name) {
     Write-Host "PanWatch Windows candidate: $Name"
 }
 
-function Wait-For([string]$Description, [scriptblock]$Probe) {
-    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+function Wait-For([string]$Description, [scriptblock]$Probe, [int]$Seconds = $TimeoutSeconds) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         $value = & $Probe
         if ($null -ne $value -and $value -ne $false) { return $value }
@@ -190,9 +190,10 @@ function Get-Worker([Diagnostics.Process]$App) {
         Where-Object { $_.Name -ieq $inputManifest.backend_name } | Select-Object -First 1
 }
 
-function Get-Workspace([string]$Profile, [string]$Mode) {
+function Get-Workspace([string]$Profile, [string]$Mode, [Diagnostics.Process]$ChooserApp = $null) {
     $preferencesPath = Join-Path $Profile 'state\workspaces.json'
     return Wait-For "persisted $Mode workspace" {
+        if ($null -ne $ChooserApp) { Observe-RemoteChooser $ChooserApp }
         if (Test-Path -LiteralPath $preferencesPath -PathType Leaf) {
             $preferences = Get-Content -LiteralPath $preferencesPath -Encoding UTF8 -Raw | ConvertFrom-Json
             $preferences.workspaces | Where-Object {
@@ -291,20 +292,95 @@ function Add-Account([Diagnostics.Process]$App, [string]$Account) {
     [void](Wait-Control $App ('^' + [Regex]::Escape($Account) + '$'))
 }
 
+function Observe-RemoteChooser([Diagnostics.Process]$App) {
+    try {
+        $window = Get-Window $App
+        if ($null -eq $window) { return }
+        if (Find-Control $window '^Opening your workspace' '') { $report.chooser.opening_observed = $true }
+        $failureLabels = [ordered]@{
+            invalid_https = '^Enter the HTTPS address of your PanWatch server'
+            remote_unavailable = '^The remote PanWatch server is unavailable or incompatible'
+            port_busy = '^The workspace port is already in use'
+            settings_invalid = '^Workspace settings could not be read'
+            settings_write_failed = '^PanWatch could not save the workspace'
+            backend_stopped = '^The bundled service stopped'
+            start_timeout = '^The workspace took too long to start'
+            launch_failed = '^PanWatch could not open the workspace'
+        }
+        foreach ($key in $failureLabels.Keys) {
+            if (Find-Control $window $failureLabels[$key] '') {
+                $report.chooser.failure = $key
+                Require $false "Workspace chooser reported $key after entering the exact scoped HTTPS URL"
+            }
+        }
+    } catch [Windows.Automation.ElementNotAvailableException] {}
+}
+
 function Choose-Remote([Diagnostics.Process]$App) {
+    $report.chooser = [ordered]@{
+        exact_address_readback = $false; keyboard_submit = $false; opening_observed = $false; failure = $null
+    }
     Activate (Wait-Control $App '^Remote workspace' 'RadioButton')
-    Set-Field (Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit') $inputManifest.remote_origin
-    Activate (Wait-Control $App '^Open workspace$' 'Button')
+    $address = Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit'
+    $address.SetFocus()
+    try {
+        [Windows.Forms.Clipboard]::SetText([string]$inputManifest.remote_origin)
+        [Windows.Forms.SendKeys]::SendWait('^a')
+        [Windows.Forms.SendKeys]::SendWait('^v')
+        [void](Wait-For 'exact synthetic HTTPS URL in the chooser edit control' {
+            $pattern = $null
+            if ($address.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and
+                    $pattern.Current.Value -ceq [string]$inputManifest.remote_origin) { $true }
+        } -Seconds 8)
+    } finally { [Windows.Forms.Clipboard]::Clear() }
+    $report.chooser.exact_address_readback = $true
+    (Wait-Control $App '^Open workspace$' 'Button').SetFocus()
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    $report.chooser.keyboard_submit = $true
 }
 
 function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
-    [void](Wait-For 'focused PanWatch window before quit' { Get-Window $App })
-    [Windows.Forms.SendKeys]::SendWait('^q')
-    [void](Wait-For 'normal Quit PanWatch and sidecar shutdown' {
+    $worker = Get-Process -Id $WorkerId -ErrorAction SilentlyContinue
+    Require ($null -ne $worker) 'The owned worker was absent before explicit quit'
+    $attempt = [ordered]@{
+        stage = $report.stage
+        action = 'native_panwatch_menu'
+        app_pid = $App.Id
+        worker_pid = $WorkerId
+        menu_command_id = $null
+        command_queued = $false
+        app_running = $null
+        worker_running = $null
+        app_exit_code = $null
+    }
+    if (-not $report.Contains('quit_attempts')) { $report.quit_attempts = @() }
+    $report.quit_attempts += $attempt
+    try {
+        $target = Wait-For 'enabled PanWatch > Quit PanWatch menu on the foreground application window' {
+            try {
+                $window = Get-Window $App
+                if ($null -eq $window) { return }
+                $handle = [IntPtr]$window.Current.NativeWindowHandle
+                $command = [PanWatchCandidateWindow]::FindQuitMenuCommand($handle, [uint32]$App.Id)
+                if ($command -ne 0) { return @{ handle = $handle; command = $command } }
+            } catch [Windows.Automation.ElementNotAvailableException] { }
+        } -Seconds 45
+        $attempt.menu_command_id = $target.command
+        Require ([PanWatchCandidateWindow]::PostQuitMenuCommand($target.handle, [uint32]$App.Id, $target.command)) 'Could not queue the verified native Quit PanWatch menu command'
+        $attempt.command_queued = $true
+        [void](Wait-For 'native Quit PanWatch and owned worker shutdown' {
+            $App.Refresh()
+            $worker.Refresh()
+            if ($App.HasExited -and $worker.HasExited) { $true }
+        } -Seconds 45)
+        Require ($App.ExitCode -eq 0) 'PanWatch normal quit returned a failure exit code'
+    } finally {
         $App.Refresh()
-        if ($App.HasExited -and -not (Get-Process -Id $WorkerId -ErrorAction SilentlyContinue)) { $true }
-    })
-    Require ($App.ExitCode -eq 0) 'PanWatch normal quit returned a failure exit code'
+        $worker.Refresh()
+        $attempt.app_running = -not $App.HasExited
+        $attempt.worker_running = -not $worker.HasExited
+        if ($App.HasExited) { $attempt.app_exit_code = $App.ExitCode }
+    }
 }
 
 function Write-Receipt([string]$Name, $Data) {
@@ -355,6 +431,7 @@ try {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
@@ -373,6 +450,61 @@ public static class PanWatchCandidateWindow {
         if (!SetCursorPos(x, y)) return;
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    private const uint ByPosition = 0x400;
+    private const uint DisabledOrGrayed = 0x3;
+    private const uint MenuCommand = 0x0111;
+
+    [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr window);
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] private static extern IntPtr GetSubMenu(IntPtr menu, int position);
+    [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu, int position);
+    [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
+    [DllImport("user32.dll", EntryPoint = "GetMenuStringW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetMenuString(IntPtr menu, uint item, StringBuilder label, int capacity, uint flags);
+
+    private static string MenuLabel(IntPtr menu, int position) {
+        var label = new StringBuilder(256);
+        if (GetMenuString(menu, (uint)position, label, label.Capacity, ByPosition) == 0) return "";
+        // Win32 menu text may contain both a mnemonic and a tab-separated accelerator.
+        return label.ToString().Split('\t')[0].Replace("&", "").Trim();
+    }
+
+    private static bool IsOwnedForegroundWindow(IntPtr window, uint owner) {
+        uint actualOwner;
+        return window != IntPtr.Zero &&
+               window == GetForegroundWindow() &&
+               IsWindowVisible(window) &&
+               GetWindowThreadProcessId(window, out actualOwner) != 0 &&
+               actualOwner == owner;
+    }
+
+    public static uint FindQuitMenuCommand(IntPtr window, uint owner) {
+        if (!IsOwnedForegroundWindow(window, owner)) return 0;
+        IntPtr bar = GetMenu(window);
+        if (bar == IntPtr.Zero) return 0;
+        for (int top = 0; top < GetMenuItemCount(bar); top++) {
+            if (MenuLabel(bar, top) != "PanWatch") continue;
+            IntPtr menu = GetSubMenu(bar, top);
+            if (menu == IntPtr.Zero) return 0;
+            for (int row = 0; row < GetMenuItemCount(menu); row++) {
+                string label = MenuLabel(menu, row);
+                if (label != "Quit PanWatch" && label != "\u9000\u51fa PanWatch") continue;
+                uint flags = GetMenuState(menu, (uint)row, ByPosition);
+                uint id = GetMenuItemID(menu, row);
+                if ((flags & DisabledOrGrayed) == 0 && id > 0 && id < 0xF000) return id;
+                return 0;
+            }
+            return 0;
+        }
+        return 0;
+    }
+
+    public static bool PostQuitMenuCommand(IntPtr window, uint owner, uint commandId) {
+        if (commandId == 0 || FindQuitMenuCommand(window, owner) != commandId) return false;
+        // Menu invocation uses a zero high word and zero lParam. Muda resolves the low-word ID.
+        return PostMessage(window, MenuCommand, new IntPtr((int)commandId), IntPtr.Zero);
     }
 }
 '@
@@ -457,8 +589,13 @@ public static class PanWatchCandidateWindow {
         -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment) 'Remote fixture must be the restricted QEMU forwarding address'
     $env:SSL_CERT_FILE = Join-Path $PSScriptRoot 'qa-ca.pem'
     $remote = Launch-App
-    Choose-Remote $remote
-    $remoteWorkspace = Get-Workspace $remoteProfile 'remote'
+    try {
+        Choose-Remote $remote
+        $remoteWorkspace = Get-Workspace $remoteProfile 'remote' $remote
+    } catch {
+        try { Capture-Window $remote 'd07-remote-chooser-diagnostic.png' } catch {}
+        throw
+    }
     Assert-RemoteProfile $remoteProfile $remoteWorkspace
     $report.checks.normal_remote_chooser = 'PASS'
 
