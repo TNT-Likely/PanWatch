@@ -27,10 +27,17 @@ function Read-Json([string]$Path) {
 function Write-Json([string]$Path, $Value) {
     [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 8) + "`n", $utf8)
 }
+function Copy-WorkspaceDatabase([string]$Source, [string]$Destination, [bool]$Overwrite = $false) {
+    [IO.File]::Copy($Source, $Destination, $Overwrite)
+    # The installation media's readonly bit belongs to the input fixture.
+    $database = Get-Item -LiteralPath $Destination
+    $database.IsReadOnly = $false
+    Require (-not $database.IsReadOnly) 'The isolated workspace database must be writable'
+}
 function New-Profile([string]$Name, [string]$Database) {
     $path = Join-Path $script:output $Name
     [IO.Directory]::CreateDirectory($path) | Out-Null
-    [IO.File]::Copy($Database, (Join-Path $path 'panwatch.db'))
+    Copy-WorkspaceDatabase $Database (Join-Path $path 'panwatch.db')
     return $path
 }
 function Invoke-Maintenance([string]$Data, [string]$Flag, [string]$Argument = '', [int]$Expected = 0) {
@@ -41,7 +48,15 @@ function Invoke-Maintenance([string]$Data, [string]$Flag, [string]$Argument = ''
     $stderr = Join-Path $script:output "$stdio.stderr"
     $process = Start-Process -FilePath $script:backend -ArgumentList $nativeArguments -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $lines = @(Get-Content -LiteralPath $stdout -Encoding UTF8)
-    Require ($process.ExitCode -eq $Expected) "$Flag exit $($process.ExitCode), expected $Expected"
+    if ($process.ExitCode -ne $Expected) {
+        $diagnostic = ($lines + @(Get-Content -LiteralPath $stderr -Encoding UTF8)) -join ' '
+        $category = if ($diagnostic -match 'PermissionError|Access is denied|\[WinError 5\]') {
+            'access_denied'
+        } else {
+            'other'
+        }
+        throw "$Flag exit $($process.ExitCode), expected $Expected ($category)"
+    }
     Require ($lines.Count -gt 0) "$Flag did not produce a receipt"
     return ($lines[-1] | ConvertFrom-Json)
 }
@@ -55,7 +70,10 @@ function Run-Case([string]$Id, [scriptblock]$Body) {
     } catch {
         $script:report.checks[$Id] = 'FAIL'
         $script:report.details[$Id] = $_.Exception.GetType().Name
-        if ($_.Exception.Message -match '^(--[\w-]+ exit \d+, expected \d+|[a-zA-Z -]+ did not produce a receipt)$') {
+        if ($_.Exception.InnerException -is [UnauthorizedAccessException]) {
+            $script:report.details[$Id] = 'UnauthorizedAccessException'
+        }
+        if ($_.Exception.Message -match '^(--[\w-]+ exit \d+, expected \d+ \((?:access_denied|other)\)|[a-zA-Z -]+ did not produce a receipt)$') {
             $script:report.details[$Id] = $_.Exception.Message
         }
     }
@@ -92,12 +110,15 @@ $script:report = [ordered]@{
     linux_archive_sha256 = Hash-File $LinuxArchive
     checks = [ordered]@{}
     details = [ordered]@{}
+    seed_media_readonly = (Get-Item -LiteralPath $SeedDatabase).IsReadOnly
+    prior_media_readonly = (Get-Item -LiteralPath $PriorDatabase).IsReadOnly
 }
 # Localize resource paths without relying on the guest PowerShell script's source encoding.
 $unicode = [string][char]0x7d44 + [string][char]0x5408
 $source = New-Profile "$unicode source" $SeedDatabase
 $target = New-Profile "$unicode target" $PriorDatabase
 $rollback = New-Profile "$unicode rollback" $PriorDatabase
+$script:report.workspace_database_writable = -not (Get-Item -LiteralPath (Join-Path $rollback 'panwatch.db')).IsReadOnly
 $targetDb = Join-Path $target 'panwatch.db'
 $before = Hash-File $targetDb
 $outgoing = Join-Path $script:output 'windows-portable.zip'
@@ -160,7 +181,7 @@ Run-Case 'same-device-checkpoint-retains-authorization' {
     $activeFile = Join-Path $checkpointProfile 'panwatch.db'
     $mark = Invoke-Maintenance $checkpointProfile '--checkpoint'
     Require ($mark.recovery_directory -and (Same-Parent $mark.recovery_directory $script:output)) 'Checkpoint is outside the QA run'
-    [IO.File]::Copy($PriorDatabase, $activeFile, $true)
+    Copy-WorkspaceDatabase $PriorDatabase $activeFile $true
     $result = Invoke-Maintenance $checkpointProfile '--restore-checkpoint' $mark.recovery_directory
     Require ($result.recovery_directory -and (Same-Parent $result.recovery_directory $script:output)) 'Checkpoint recovery is outside the QA run'
     [IO.File]::Copy($activeFile, (Join-Path $script:output 'checkpoint-active.sqlite'))
@@ -184,7 +205,7 @@ Run-Case 'checkpoint-junction-boundary' {
         $reparse = Get-Item -LiteralPath $savedLink -ErrorAction SilentlyContinue -Force
         Require ($null -eq $reparse -or -not ($reparse.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Checkpoint preserved a reparse point'
     } catch {
-        if ($_.Exception.Message -notmatch '^--checkpoint exit 1, expected 0$') { throw }
+        if ($_.Exception.Message -notmatch '^--checkpoint exit 1, expected 0 \((?:access_denied|other)\)$') { throw }
         $rejection = Invoke-Maintenance $junctionProfile '--checkpoint' '' 1
         Require ($rejection.message -match 'linked|symlink|junction|reparse') 'Checkpoint rejection was unrelated to the junction'
     }
