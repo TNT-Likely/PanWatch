@@ -769,7 +769,6 @@ fn main() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![workspace_status, choose_workspace])
         .on_menu_event(|app, event| {
             let host = app.state::<Arc<Host>>();
@@ -812,6 +811,9 @@ fn main() {
             }
         })
         .setup(|app| {
+            if update::configured(app.handle()) {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             let mut profile = app.path().app_local_data_dir()?;
             let smoke = std::env::var("PANWATCH_M0_SMOKE").as_deref() == Ok("1");
             if smoke {

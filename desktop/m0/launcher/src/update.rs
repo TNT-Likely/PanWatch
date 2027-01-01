@@ -80,24 +80,22 @@ fn show(app: &AppHandle, message: &str, kind: MessageDialogKind) {
         .show(|_| {});
 }
 
+pub(crate) fn configured(app: &AppHandle) -> bool {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("pubkey"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|key| !key.is_empty())
+}
+
 pub(crate) fn check(
     app: &AppHandle,
     installed_version: &str,
     on_ready: impl FnOnce(Downloaded) + Send + 'static,
 ) {
-    let Some(config) = app.config().plugins.0.get("updater") else {
-        show(
-            app,
-            "This candidate uses manual updates.",
-            MessageDialogKind::Info,
-        );
-        return;
-    };
-    if config
-        .get("pubkey")
-        .and_then(serde_json::Value::as_str)
-        .is_none_or(str::is_empty)
-    {
+    if !configured(app) {
         show(
             app,
             "This candidate uses manual updates.",

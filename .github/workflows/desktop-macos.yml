@@ -10,7 +10,7 @@ on:
       version:
         description: PanWatch stable or release-candidate version
         type: string
-        default: 0.27.1-rc.3
+        default: 0.27.1-rc.4
       sign:
         description: Use the protected macOS signing environment
         type: boolean
@@ -26,7 +26,7 @@ concurrency:
 env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
   RUSTUP_TOOLCHAIN: '1.101.0'
-  DESKTOP_VERSION: ${{ inputs.version || '0.27.1-rc.3' }}
+  DESKTOP_VERSION: ${{ inputs.version || '0.27.1-rc.4' }}
 
 jobs:
   build:
@@ -91,9 +91,21 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$work/mounted" "$installer"
           trap 'hdiutil detach "$work/mounted" >/dev/null' EXIT
           /usr/bin/ditto "$work/mounted/PanWatch.app" "$work/Applications/PanWatch.app"
-          /usr/bin/codesign --verify --deep --strict "$work/Applications/PanWatch.app"
+          app="$work/Applications/PanWatch.app"
+          /usr/bin/codesign --verify --deep --strict "$app"
           shasum -a 256 "$installer" > "$work/installer-sha256.txt"
-          backend="$work/Applications/PanWatch.app/Contents/Resources/backend/panwatch-m0"
+          (
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+            "$app/Contents/MacOS/$executable" --desktop-test-profile "$work/launcher-profile" > "$work/launcher.log" 2>&1 &
+            launcher=$!
+            trap 'kill "$launcher" 2>/dev/null || true; wait "$launcher" 2>/dev/null || true' EXIT
+            sleep 5
+            if ! kill -0 "$launcher" || [[ ! -d "$work/launcher-profile" ]]; then
+              cat "$work/launcher.log"
+              exit 1
+            fi
+          )
+          backend="$app/Contents/Resources/backend/panwatch-m0"
           DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$backend")/_internal/native"
           export DYLD_FALLBACK_LIBRARY_PATH
           "$backend" --data-dir "$work/probe-data" --self-test "$work/native"
