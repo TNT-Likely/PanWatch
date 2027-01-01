@@ -11,11 +11,13 @@ $ProgressPreference = 'SilentlyContinue'
 $inputManifest = Get-Content -LiteralPath $Manifest -Encoding UTF8 -Raw | ConvertFrom-Json
 if ($inputManifest.run -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid QA run ID' }
 $run = $inputManifest.run
+$m2ProbePath = Join-Path $PSScriptRoot 'run-data-m2.ps1'
+$m2Run = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'm2-inputs.json') -PathType Leaf
 $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
-    protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-m1-candidate'
+    protocol = if ($m2Run) { 'panwatch-windows-m2' } else { 'panwatch-windows-candidate1' }
+    role = if ($m2Run) { 'windows11-x64-m2-candidate' } else { 'windows11-x64-m1-candidate' }
     run = $run
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
     result = 'FAIL'
@@ -29,7 +31,8 @@ function Require([bool]$Condition, [string]$Message) {
 }
 
 function Write-Frame([string]$Frame) {
-    if ($null -ne $serial) { $serial.WriteLine("PANWATCH_CANDIDATE1 $Frame") }
+    $prefix = if ($m2Run) { 'PANWATCH_M2' } else { 'PANWATCH_CANDIDATE1' }
+    if ($null -ne $serial) { $serial.WriteLine("$prefix $Frame") }
 }
 
 function Stage([string]$Name) {
@@ -394,7 +397,8 @@ function Publish-CoreReceipt {
 }
 
 function Publish-Receipt {
-    Write-Receipt 'windows-m1-candidate.json' $report
+    $name = if ($m2Run) { 'windows-m2-candidate.json' } else { 'windows-m1-candidate.json' }
+    Write-Receipt $name $report
     if ($null -eq $serial -or -not $serial.IsOpen) { return }
     $bundle = Join-Path $root 'candidate-evidence.zip'
     Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $bundle
@@ -504,6 +508,14 @@ public static class PanWatchCandidateWindow {
     $report.identity = $identity | Select-Object source_commit,version,candidate,frontend_sha256,capability_contract_sha256
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
+
+    if ($m2Run) {
+        . $m2ProbePath
+        Invoke-M2 $registeredPath $installer $localProfile
+        $report.result = 'PASS'
+        Stage 'complete'
+        return
+    }
 
     $localUser = 'qa-local'
     $remoteUser = 'qa-remote'
