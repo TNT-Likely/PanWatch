@@ -15,15 +15,16 @@ $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
     protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-rc7-remote-only'
+    role = 'windows11-x64-rc8-native-notification'
     run = $run
-    scope = 'remote-only-native-desktop'
+    scope = 'remote-native-notification'
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
     result = 'FAIL'
     stage = 'starting'
     checks = [ordered]@{}
 }
 $serial = $null
+. (Join-Path $PSScriptRoot 'd07-notification.ps1')
 
 function Require([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw [InvalidOperationException]::new("QA assertion: $Message") }
@@ -350,7 +351,7 @@ try {
     $display = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion
     Require ($display -eq '24H2') 'The guest is not Windows 11 24H2'
     $report.checks.windows_11_24h2_x64 = 'PASS'
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Windows.Forms, System.Drawing
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -358,6 +359,21 @@ public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    public static void OpenNotificationCenter() {
+        keybd_event(0x5b, 0, 0, UIntPtr.Zero);
+        keybd_event(0x4e, 0, 0, UIntPtr.Zero);
+        keybd_event(0x4e, 0, 2, UIntPtr.Zero);
+        keybd_event(0x5b, 0, 2, UIntPtr.Zero);
+    }
+    public static void Tap(int x, int y) {
+        if (!SetCursorPos(x, y)) return;
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
 }
 '@
     $script:shell = New-Object -ComObject WScript.Shell
@@ -427,8 +443,11 @@ public static class PanWatchCandidateWindow {
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
 
-    $remoteUser = 'qa-remote'
-    $remotePassword = [Guid]::NewGuid().ToString('N')
+    $credential = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'd07-credentials.json') -Encoding UTF8 -Raw |
+        ConvertFrom-Json
+    Require ($credential.username -ceq 'qa-remote' -and $credential.password -cmatch '^[0-9a-f]{48}$') 'Invalid synthetic D07 login'
+    $remoteUser = $credential.username
+    $remotePassword = $credential.password
     $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
 
     Stage 'remote-normal-chooser'
@@ -452,6 +471,8 @@ public static class PanWatchCandidateWindow {
     Assert-RemoteProfile $remoteProfile $remoteWorkspace
     $worker = Wait-For 'owned packaged HTTPS gateway after saving a remote account' { Get-Worker $remote }
     Require ([string]::Equals($worker.ExecutablePath, $backend, [StringComparison]::OrdinalIgnoreCase)) 'Remote gateway is not the exact installed executable'
+    Invoke-D07Notification $remote $worker.ProcessId $remoteProfile $remoteWorkspace
+    $report.checks.d07_in_app_target = 'PASS'
     Quit-Normally $remote $worker.ProcessId
     $report.checks.real_https_setup_and_account_write = 'PASS'
 
@@ -462,6 +483,8 @@ public static class PanWatchCandidateWindow {
     $reopened = Get-Workspace $remoteProfile 'remote'
     Require ($reopened.id -ceq $remoteWorkspace.id -and $reopened.port -eq $remoteWorkspace.port) 'Restart changed the remembered remote workspace or port'
     Assert-RemoteProfile $remoteProfile $reopened
+    Confirm-D07ReadAfterRestart $remote
+    $report.checks.d07_read_after_restart = 'PASS'
     Capture-Window $remote 'remote-account-window.png'
     $restartedWorker = Wait-For 'owned packaged HTTPS gateway after remote restart' { Get-Worker $remote }
     Require ($restartedWorker.ProcessId -ne $worker.ProcessId -and
@@ -472,6 +495,9 @@ public static class PanWatchCandidateWindow {
     $report.checks.remote_restart_account_readback = 'PASS'
     $report.checks.remote_no_local_business_data = 'PASS'
     $report.checks.native_app_and_gateway_quit_after_both_starts = 'PASS'
+    Stage 'd07-native-toast-result'
+    Require ($report.d07.shell_surface -ne 'not-observed') 'Windows shell never showed the synthetic notification'
+    $report.checks.d07_native_notification = 'PASS'
     $report.result = 'PASS'
     Stage 'complete'
 } catch {

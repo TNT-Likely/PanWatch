@@ -1,21 +1,21 @@
-name: Windows 11 LTSC RC7 native remote workspace acceptance
+name: Windows 11 LTSC RC8 native notification acceptance
 
 on:
   push:
-    branches: [test/windows11-desktop-rc7-remote]
+    branches: [test/windows11-rc8-native-notification]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-rc7-remote-${{ github.ref }}
+  group: windows11-ltsc-rc8-native-notification-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
-  BUILD_RUN_ID: '53099616086'
-  DESKTOP_VERSION: 0.27.1-rc.7
+  SOURCE_COMMIT: afd0535e55ff6cb9a9c3c735587d6c8627b5e57a
+  BUILD_RUN_ID: '53107273376'
+  DESKTOP_VERSION: 0.27.1-rc.8
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-rc7-remote"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc8-d07"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
@@ -123,8 +123,8 @@ jobs:
           host_port=
           for _ in {1..80}; do
             kill -0 "$upstream_pid"
-            if [[ -s "$QA/upstream/host-endpoint.json" ]]; then
-              host_port=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$QA/upstream/host-endpoint.json")
+            host_port=$(sed -nE 's/^M0_LISTENER=([0-9]+)$/\1/p' "$QA/private/upstream.log" | tail -n 1)
+            if [[ "$host_port" =~ ^[0-9]+$ ]]; then
               if curl -fsS --noproxy '*' --max-time 2 --cacert "$QA/upstream/qa-ca.pem" \
                 "https://127.0.0.1:$host_port/api/health" >/dev/null; then break; fi
             fi
@@ -176,6 +176,8 @@ jobs:
           vm_pid=$!
           reported_stage=
           reported_boot=
+          d07_armed=0
+          run=$(jq -er '.run' "$QA/media/candidate.json")
           boot_pattern=$'^PANWATCH_BOOT1 (first-logon|media-found|candidate-invoking|candidate-returned|candidate-script-missing|candidate-startup-failed [a-zA-Z]+ [0-9]+)\r?$'
           record_boot_failure() {
             if [[ -f "$QA/private/client.serial" ]]; then
@@ -190,17 +192,17 @@ jobs:
               cp "$QA/private/latest-screen.png" "$QA/receipt/boot-failure-screen.png"
             fi
           }
-          for cycle in {1..120}; do
+          for cycle in {1..480}; do
             if ! kill -0 "$vm_pid" 2>/dev/null; then
               record_boot_failure
               cat "$QA/private/qemu.log"
               exit 1
             fi
-            if (( cycle % 2 == 0 )); then
+            if (( cycle % 8 == 0 )); then
               /usr/bin/python3 .github/scripts/windows-m0/capture-guest.py \
                 "$QA/client.qmp" "$QA/private/latest-screen.png" || true
             fi
-            if [[ ! -f "$QA/private/client.serial" ]]; then sleep 20; continue; fi
+            if [[ ! -f "$QA/private/client.serial" ]]; then sleep 5; continue; fi
             current_boot=$(LC_ALL=C grep -aoE "$boot_pattern" "$QA/private/client.serial" | tail -n 1 || true)
             if [[ -n "$current_boot" && "$current_boot" != "$reported_boot" ]]; then
               printf '%s\n' "$current_boot"
@@ -210,6 +212,17 @@ jobs:
             if [[ -n "$current_stage" && "$current_stage" != "$reported_stage" ]]; then
               printf '%s\n' "$current_stage"
               reported_stage=$current_stage
+            fi
+            if (( d07_armed == 0 )) && grep -aq "PANWATCH_CANDIDATE1 STAGE $run d07-hidden-await-toast" "$QA/private/client.serial"; then
+              d07_armed=1
+              if "$QA/remote-venv/bin/python" "$M1_SCRIPTS/d07-fixture.py" --port "$host_port" \
+                --media "$QA/media" --work "$QA/upstream" --receipt "$QA/upstream/d07-arm.json" \
+                > "$QA/private/d07-arm.log" 2>&1; then
+                printf 'D07 synthetic scheduler armed while original window is hidden.\n'
+              else
+                printf 'D07 could not arm the synthetic scheduler; the guest timeout remains diagnostic.\n' >&2
+                printf 'fixture-arm-failed\n' > "$QA/receipt/d07-arm-failure.txt"
+              fi
             fi
             if grep -aqE 'PANWATCH_CANDIDATE1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
               result=0
@@ -225,7 +238,7 @@ jobs:
               record_boot_failure
               exit 1
             fi
-            sleep 20
+            sleep 5
           done
           record_boot_failure
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
@@ -233,17 +246,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-rc7-remote-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-rc8-d07-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows11-remote-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows11-remote-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/windows11-remote-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/d07-windows-shell-toast.png
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/d07-shell-center-diagnostic.png
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/d07-arm-failure.txt
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/d07-upstream-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-d07/receipt/guest/windows11-remote-host-result.json
           if-no-files-found: warn
           retention-days: 7

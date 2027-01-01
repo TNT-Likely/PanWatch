@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and validate the RC7 remote desktop path in the established LTSC KVM harness."""
+"""Stage and validate the RC8 native notification path in the established LTSC KVM harness."""
 
 import argparse
 import hashlib
@@ -22,9 +22,10 @@ ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows11-remote-candidate.json"
 GUEST = "windows-guest-check.json"
-IMAGES = {"remote-account-window.png"}
-ROLE = "windows11-x64-rc7-remote-only"
-SCOPE = "remote-only-native-desktop"
+IMAGES = {"remote-account-window.png", "d07-windows-shell-toast.png"}
+DIAGNOSTIC_IMAGE = "d07-shell-center-diagnostic.png"
+ROLE = "windows11-x64-rc8-native-notification"
+SCOPE = "remote-native-notification"
 CHECKS = {
     "windows_11_24h2_x64",
     "exact_nsis_and_resources",
@@ -34,6 +35,7 @@ CHECKS = {
     "remote_restart_account_readback",
     "remote_no_local_business_data",
     "native_app_and_gateway_quit_after_both_starts",
+    "d07_native_notification", "d07_in_app_target", "d07_read_after_restart",
 }
 
 
@@ -143,28 +145,36 @@ def stage(args):
         (args.upstream / "qa-ca.pem", "qa-ca.pem"),
         (ROOT / "start-candidate-guest.ps1", "start-candidate-guest.ps1"),
         (ROOT / "run-candidate-guest.ps1", "run-candidate-guest.ps1"),
+        (ROOT / "d07-notification.ps1", "d07-notification.ps1"),
         (args.m0_scripts / "windows-guest-check.ps1", "windows-guest-check.ps1"),
     ):
         shutil.copyfile(source, args.media / destination)
     save_json(args.media / "candidate.json", receipt)
-    print(f"Remote-only native desktop QA media staged for {run}")
+    credentials = args.media / "d07-credentials.json"
+    save_json(credentials, {"username": "qa-remote", "password": secrets.token_hex(24)})
+    credentials.chmod(0o600)
+    print(f"D07 Windows notification QA media staged for {run}")
 
 
 def serve(args):
     manifest = read_json(args.manifest)
     source = args.source.resolve()
     resolved = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
-    require(resolved == manifest["source_commit"], "Use a clean checkout at the exact candidate source commit")
+    require(resolved == manifest["source_commit"] and not (source / ".env").exists(),
+            "Use a clean checkout at the exact candidate source commit")
+    require(not subprocess.check_output(["git", "-C", source, "status", "--porcelain"]),
+            "Production fixture checkout must be clean")
     upstream = load_asset(args.m0_scripts, "real-upstream")
-    upstream.BASELINE = resolved
-    upstream.SERVICE_VERSION = manifest["version"]
-    upstream.serve(source, args.upstream.resolve())
+    fixture = load_asset(ROOT, "d07-fixture")
+    fixture.serve(source, args.upstream.resolve(), manifest["version"], upstream.RequestReceipt)
 
 
 def verify_capture(name, data):
     require(len(data) >= 33 and data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR", f"Invalid PNG evidence {name}")
     width, height = struct.unpack(">II", data[16:24])
-    require(600 <= width <= 7680 and 400 <= height <= 4320, f"Screenshot dimensions outside expected range for {name}")
+    minimum = (50, 15) if name.startswith("d07-") else (600, 400)
+    require(minimum[0] <= width <= 7680 and minimum[1] <= height <= 4320,
+            f"Screenshot dimensions outside expected range for {name}")
 
 
 def verify_receipt_identity(report, manifest_path, run):
@@ -195,7 +205,15 @@ def verify_pass(report, manifest, guest):
             require(report[key] == manifest[key], f"Guest {key} differs from build metadata")
     require(report["loopback"] == {"static": 200, "no_session": 403, "unrelated_origin": 403, "installed_index_match": True},
             "Desktop same-origin evidence is incomplete")
-    require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}", "Unexpected remote synthetic account identifier")
+    require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}",
+            "Unexpected remote synthetic account identifier")
+    notice = report["d07"]
+    require(notice["title"] == f"PanWatch QA D07 {manifest['run'][:8]}" and notice["baseline"] == 0
+            and type(notice["notification_id"]) is int and notice["notification_id"] > 0
+            and notice["window_hidden_with_gateway"] is True and notice["window_hidden_at_shell_observation"] is True
+            and notice["shell_surface"] in {"windows-banner", "windows-notification-center"}
+            and notice["in_app_target"] is True and notice["read_after_restart"] is True,
+            "The guest did not prove native notification and in-app readback")
 
 
 def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
@@ -205,7 +223,7 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
         members = archive.infolist()
         names = {member.filename for member in members}
         required = {REPORT, GUEST} | IMAGES
-        require(len(members) == len(names) and REPORT in names and names <= required,
+        require(len(members) == len(names) and REPORT in names and names <= required | {DIAGNOSTIC_IMAGE},
                 "Unexpected remote-only evidence ZIP entries")
         require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
         files = {name: archive.read(name) for name in names}
@@ -215,7 +233,7 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
     if report["result"] == "PASS":
         require(names == required, "Passing remote-only report lacks Windows identity or captured window")
         verify_pass(report, manifest, json.loads(files[GUEST]))
-    for name in names & IMAGES:
+    for name in names & (IMAGES | {DIAGNOSTIC_IMAGE}):
         verify_capture(name, files[name])
     output.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
@@ -250,12 +268,39 @@ def verify_upstream(upstream_dir, report):
             "direct_db_readback": True, "upstream_html_or_assets": False}
 
 
+def verify_d07(upstream_dir, report):
+    arm = read_json(upstream_dir / "d07-arm.json")
+    notice = report["d07"]
+    require(arm["title"] == notice["title"] and arm["baseline"] == notice["baseline"] == 0,
+            "Guest and host disagree about the D07 fixture")
+    db = upstream_dir / "run/upstream-data/panwatch.db"
+    with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as connection:
+        rows = connection.execute("""
+            SELECT e.id, json_extract(e.display_snapshot, '$.title'), h.rule_id, r.read_at
+            FROM notification_events e JOIN notification_receipts r ON e.id = r.notification_id
+            JOIN price_alert_hits h ON CAST(e.subject_id AS INTEGER) = h.id
+            WHERE e.event_type = 'price_alert_hit'
+        """).fetchall()
+        channels = connection.execute("SELECT count(*) FROM notify_channels WHERE enabled=1").fetchone()[0]
+    require(channels == 0 and len(rows) == 1 and rows[0][:3] == (notice["notification_id"], arm["title"], arm["rule_id"])
+            and rows[0][3] is not None, "Exact synthetic notification read state was not retained upstream")
+    requests = [json.loads(line) for line in (upstream_dir / "requests.jsonl").read_text().splitlines()]
+    target = f"/api/notifications/{notice['notification_id']}/target"
+    for method, path in [("GET", target), ("POST", "/api/notifications/read")]:
+        require(any(row_method == method and row_path == path and 200 <= status < 300
+                    for row_method, row_path, status in requests), "Missing in-app D07 target or mark-read request")
+    return {"notification_id": rows[0][0], "rule_id": rows[0][2], "read_persisted": True,
+            "matching_in_app_target_request": True, "enabled_external_channels": channels}
+
+
 def collect(args):
     relay = load_asset(args.m0_scripts, "collect-guest-evidence")
     relay.PREFIX = b"PANWATCH_CANDIDATE1 "
     run, result, evidence = relay.read_transfer(args.serial, args.timeout)
     report = unpack_evidence(evidence, args.manifest, args.output, run, result)
-    require(report["result"] == "PASS", f"Remote-only guest validation stopped at {report['stage']}")
+    if report.get("d07", {}).get("read_after_restart"):
+        save_json(args.output / "d07-upstream-result.json", verify_d07(args.upstream, report))
+    require(report["result"] == "PASS", f"Remote notification validation stopped at {report['stage']}")
     upstream = verify_upstream(args.upstream, report)
     summary = {
         "role": ROLE,
