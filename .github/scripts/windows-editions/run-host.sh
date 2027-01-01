@@ -92,7 +92,9 @@ watchdog_args=()
 if [[ -f "$QA/media/guest-watchdog.ps1" ]]; then
     watchdog_args=(-serial "file:$QA/private/watchdog.serial")
 fi
-qemu-system-x86_64 -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
+isolated=()
+if [[ "$network" == webview-bootstrap ]]; then isolated=(-S); fi
+qemu-system-x86_64 "${isolated[@]}" -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
     -drive "if=pflash,unit=1,format=raw,file=$QA/ovmf-vars.fd" \
@@ -104,15 +106,23 @@ qemu-system-x86_64 -machine q35,smm=on,accel=kvm -cpu host -smp 4 -m 6144 \
     -device ide-cd,drive=windows-media,bus=ide.1,bootindex=1 \
     -drive "if=none,id=qa-media,file=$QA/acceptance.iso,format=raw,media=cdrom,readonly=on" \
     -device ide-cd,drive=qa-media,bus=ide.2 \
-    -nic "user,model=e1000e,restrict=$restrict,guestfwd=tcp:10.0.2.100:8443-cmd:/usr/bin/nc 127.0.0.1 $cloud_port" \
+    -netdev "user,id=pwnet,restrict=$restrict,guestfwd=tcp:10.0.2.100:8443-cmd:/usr/bin/nc 127.0.0.1 $cloud_port" -device e1000e,id=pweth,netdev=pwnet \
     -display none -vga std -usb -device usb-tablet \
     -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/private/client.serial" \
     "${watchdog_args[@]}" \
     >"$QA/private/qemu.log" 2>&1 &
 vm=$!
+if [[ "$network" == webview-bootstrap ]]; then
+    "$qa_python" "$scripts/qa-bootstrap-network.py" "$QA/client.qmp" isolate-and-boot
+fi
 
 last_stage=
+probe_count=0
 for _ in {1..160}; do
+    probe_count=$((probe_count + 1))
+    if [[ "$network" == webview-bootstrap && "$last_stage" == "" && $((probe_count % 9)) == 0 ]]; then
+        "$qa_python" "$scripts/qa-bootstrap-network.py" "$QA/client.qmp" boot-progress || true
+    fi
     kill -0 "$vm" || { printf 'Windows guest exited; inspect private QEMU diagnostics.\n' >&2; exit 1; }
     serial="$QA/private/client.serial"
     if [[ -f "$serial" ]]; then
@@ -120,6 +130,9 @@ for _ in {1..160}; do
         if [[ -n "$stage" && "$stage" != "$last_stage" ]]; then
             printf '%s\n' "$stage"
             last_stage="$stage"
+            if [[ "$stage" == *" bootstrap-wait-network" && "$network" == webview-bootstrap ]]; then
+                "$qa_python" "$scripts/qa-bootstrap-network.py" "$QA/client.qmp" online
+            fi
         fi
         if grep -aqE 'PANWATCH_EDITION1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$serial"; then
             "$qa_python" "$scripts/qa.py" collect --harness "$HARNESS" --serial "$serial" \

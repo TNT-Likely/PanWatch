@@ -710,6 +710,17 @@ try {
     if ($inputManifest.scenario -like '*-missing') {
         Stage 'bootstrap-confirm-missing'
         Require (-not $report.webview_before.registered -and -not $report.webview_before.runtime_binary) 'The bootstrap-only image already had WebView2'
+        Stage 'bootstrap-wait-network'
+        [void](Wait-For 'the disposable network to reach Microsoft' {
+            $target = [Net.Sockets.TcpClient]::new()
+            try {
+                $connected = $target.ConnectAsync('go.microsoft.com', 443)
+                if ($connected.Wait(2600) -and $target.Connected) { return $true }
+            } catch { }
+            finally { $target.Dispose() }
+        } -Seconds 150)
+        $report.webview_before = Get-WebView2Registration
+        Require (-not $report.webview_before.registered -and -not $report.webview_before.runtime_binary) 'Prerequisite installed independently before NSIS startup'
         Stage 'bootstrap-online-install'
         $edition = $inputManifest.scenario.Split('-')[0]
         try { Install-Edition $edition } finally { $report.webview_after = Get-WebView2Registration }

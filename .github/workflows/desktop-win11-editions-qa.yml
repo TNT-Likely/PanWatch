@@ -1,4 +1,4 @@
-name: PanWatch Windows 11 acceptance with parallel media transfer
+name: PanWatch WebView2 bootstrap on clean LTSC fixtures
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [full-offline, lite-existing, migration]
+        scenario: [lite-missing, full-missing]
     name: Native Windows (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}
@@ -64,7 +64,7 @@ jobs:
           umask 077
           (
             sudo apt-get update -qq
-            sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso acl netcat-openbsd
+            sudo apt-get -qq -y --no-install-recommends install tesseract-ocr tesseract-ocr-eng qemu-system-x86 qemu-utils ovmf swtpm xorriso acl netcat-openbsd
           ) > "$QA/provision/packages.log" 2>&1 &
           packages=$!
           (
