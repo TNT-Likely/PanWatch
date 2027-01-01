@@ -241,21 +241,21 @@ def verify_upstream(upstream_dir, run, *, after_restart):
                 for method, path, status in requests), "Windows guest HTTPS auth setup was absent")
     require(not any(path == "/" or path.startswith("/assets/") for _, path, _ in requests),
             "Guest tried to use upstream HTML or shared frontend assets")
-    account_log = [
+    portfolio_log = [
         json.loads(line)
-        for line in (upstream_dir / "account-requests.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (upstream_dir / "portfolio-requests.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     writes = [
-        (index, status, bearer) for index, (method, status, bearer) in enumerate(account_log)
-        if method == "POST" and 200 <= status < 300
+        (index, status, bearer) for index, (method, path, status, bearer) in enumerate(portfolio_log)
+        if method == "POST" and path == "/api/accounts" and 200 <= status < 300
     ]
     require(len(writes) == 1 and writes[0][2] is True, "Expected a single authenticated HTTPS account POST")
     reads_after_write = sum(
-        method == "GET" and 200 <= status < 300 and bearer is True
-        for method, status, bearer in account_log[writes[0][0] + 1:]
+        method == "GET" and path == "/api/portfolio/summary" and 200 <= status < 300 and bearer is True
+        for method, path, status, bearer in portfolio_log[writes[0][0] + 1:]
     )
     if after_restart:
-        require(reads_after_write >= 1, "The production backend did not receive an authenticated read after the write")
+        require(reads_after_write >= 1, "The production backend did not receive an authenticated portfolio summary after the write")
     account_name = f"QA Windows Remote {run[:8]}"
     db = upstream_dir / "run/upstream-data/panwatch.db"
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as connection:
@@ -266,7 +266,7 @@ def verify_upstream(upstream_dir, run, *, after_restart):
     return {
         "api_setup": True,
         "authenticated_account_post_status": writes[0][1],
-        "authenticated_account_reads_after_write": reads_after_write,
+        "authenticated_portfolio_summary_reads_after_write": reads_after_write,
         "direct_sqlite_readback": True,
         "account_name": account_name,
         "available_funds": float(row[0][0]),
