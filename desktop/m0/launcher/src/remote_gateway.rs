@@ -38,6 +38,8 @@ const INBOX: &str = "/_desktop/notifications";
 const INBOX_SESSION: &str = "/_desktop/notifications/session";
 const SESSION_HEADER: &str = "x-panwatch-desktop-session";
 const VERSION_LIMIT: usize = 16 * 1024;
+// Two attempts must fit within the launcher's 18-second loopback health request.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const INBOX_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 128;
 
@@ -375,27 +377,54 @@ async fn handle(state: Arc<State>, request: Request<Incoming>) -> Response<Body>
     }
 }
 
+#[derive(Debug)]
+enum VersionProbeError {
+    Timeout,
+    Rejected(String),
+}
+
 async fn health(state: &State) -> Response<Body> {
-    let outcome = timeout(Duration::from_secs(8), probe_version(state))
-        .await
-        .unwrap_or(Err(
-            "The remote PanWatch service did not respond in time.".to_owned()
-        ));
-    match outcome {
+    match checked_version(state, VERSION_PROBE_TIMEOUT).await {
         Ok(version) => json_reply(
             StatusCode::OK,
             &json!({"status":"ok", "serviceVersion":version}),
         ),
-        Err(message) => json_reply(
-            StatusCode::BAD_GATEWAY,
-            &json!({"status":"error", "message":message}),
-        ),
+        Err(error) => {
+            let message = match error {
+                VersionProbeError::Timeout => {
+                    "The remote PanWatch service did not respond in time.".to_owned()
+                }
+                VersionProbeError::Rejected(message) => message,
+            };
+            json_reply(
+                StatusCode::BAD_GATEWAY,
+                &json!({"status":"error", "message":message}),
+            )
+        }
     }
 }
 
-async fn probe_version(state: &State) -> Result<String, String> {
-    const INVALID: &str =
-        "The address did not return a PanWatch version. Check the service address.";
+async fn checked_version(
+    state: &State,
+    attempt_timeout: Duration,
+) -> Result<String, VersionProbeError> {
+    let attempt = || async {
+        timeout(attempt_timeout, probe_version(state))
+            .await
+            .unwrap_or(Err(VersionProbeError::Timeout))
+    };
+    match attempt().await {
+        Err(VersionProbeError::Timeout) => attempt().await,
+        result => result,
+    }
+}
+
+async fn probe_version(state: &State) -> Result<String, VersionProbeError> {
+    let invalid = || {
+        VersionProbeError::Rejected(
+            "The address did not return a PanWatch version. Check the service address.".to_owned(),
+        )
+    };
     let url = state
         .origin
         .join("/api/version")
@@ -407,38 +436,45 @@ async fn probe_version(state: &State) -> Result<String, String> {
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(remote_connection_text)?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                VersionProbeError::Timeout
+            } else {
+                VersionProbeError::Rejected(remote_connection_text(error))
+            }
+        })?;
     if response.status() != StatusCode::OK
         || (response.headers().contains_key(header::CONTENT_ENCODING)
             && !one_header(response.headers(), "content-encoding")
                 .is_some_and(|value| value == "identity"))
     {
-        return Err(INVALID.to_owned());
+        return Err(invalid());
     }
 
-    let contents = read_json::<Value>(response, VERSION_LIMIT)
-        .await
-        .map_err(|_| INVALID.to_owned())?;
+    let contents =
+        read_json::<Value>(response, VERSION_LIMIT)
+            .await
+            .map_err(|error| match error {
+                ReadJsonError::Transport(error) if error.is_timeout() => VersionProbeError::Timeout,
+                _ => invalid(),
+            })?;
     let version = contents
         .get("data")
         .unwrap_or(&contents)
         .get("version")
         .and_then(Value::as_str)
-        .ok_or(INVALID)?;
-    let reported = compatibility(version).ok_or(INVALID)?;
+        .ok_or_else(invalid)?;
+    let reported = compatibility(version).ok_or_else(invalid)?;
     if reported != state.compatibility {
-        return Err(format!(
+        return Err(VersionProbeError::Rejected(format!(
             "This desktop version requires PanWatch {}.{}.x on the server.",
             state.compatibility.0, state.compatibility.1
-        ));
+        )));
     }
     Ok(version.to_owned())
 }
 
 fn remote_connection_text(error: reqwest::Error) -> String {
-    if error.is_timeout() {
-        return "The remote PanWatch service did not respond in time.".to_owned();
-    }
     let mut source = error.source();
     while let Some(cause) = source {
         if cause
@@ -453,24 +489,29 @@ fn remote_connection_text(error: reqwest::Error) -> String {
     "Could not reach the remote PanWatch service. Check the address and connection.".to_owned()
 }
 
+enum ReadJsonError {
+    Invalid,
+    Transport(reqwest::Error),
+}
+
 async fn read_json<T: DeserializeOwned>(
     mut response: reqwest::Response,
     limit: usize,
-) -> Result<T, ()> {
+) -> Result<T, ReadJsonError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        return Err(());
+        return Err(ReadJsonError::Invalid);
     }
     let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+    while let Some(chunk) = response.chunk().await.map_err(ReadJsonError::Transport)? {
         if chunk.len() > limit - data.len() {
-            return Err(());
+            return Err(ReadJsonError::Invalid);
         }
         data.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&data).map_err(|_| ())
+    serde_json::from_slice(&data).map_err(|_| ReadJsonError::Invalid)
 }
 
 fn api_target(origin: &Url, uri: &Uri) -> Option<Url> {
@@ -971,6 +1012,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const TEST_SESSION: &str = "synthetic-launch-capability-for-the-desktop-test";
 
@@ -1015,6 +1057,108 @@ mod tests {
                 api_target(&origin, &path.parse().unwrap()).is_none(),
                 "{path}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn version_probe_retries_once_after_the_first_attempt_deadline() {
+        let fixture = VersionFixture::start([None, Some(r#"{"data":{"version":"0.27.0"}}"#)]).await;
+        let version = checked_version(&fixture.state, Duration::from_millis(400))
+            .await
+            .unwrap();
+        assert_eq!(version, "0.27.0");
+        assert_eq!(fixture.requests.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn version_probe_reports_persistent_timeout_after_two_attempts() {
+        let fixture = VersionFixture::start([None, None]).await;
+        let result = checked_version(&fixture.state, Duration::from_millis(400)).await;
+        assert!(matches!(result, Err(VersionProbeError::Timeout)));
+        assert_eq!(fixture.requests.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn version_probe_does_not_retry_rejected_responses() {
+        for body in ["not-json", r#"{"data":{"version":"1.0.0"}}"#] {
+            let fixture =
+                VersionFixture::start([Some(body), Some(r#"{"version":"0.27.0"}"#)]).await;
+            let result = checked_version(&fixture.state, Duration::from_millis(400)).await;
+            assert!(matches!(result, Err(VersionProbeError::Rejected(_))));
+            assert_eq!(fixture.requests.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    struct VersionFixture {
+        state: State,
+        requests: Arc<AtomicUsize>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl VersionFixture {
+        async fn start(replies: [Option<&'static str>; 2]) -> Self {
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let requests = Arc::new(AtomicUsize::new(0));
+            let request_counter = Arc::clone(&requests);
+            let server = tokio::spawn(async move {
+                let mut connections = JoinSet::new();
+                while let Ok((stream, _)) = listener.accept().await {
+                    let request_counter = Arc::clone(&request_counter);
+                    connections.spawn(async move {
+                        let service = service_fn(move |request: Request<Incoming>| {
+                            let request_number = request_counter.fetch_add(1, Ordering::Relaxed);
+                            async move {
+                                assert_eq!(request.method(), Method::GET);
+                                assert_eq!(request.uri().path(), "/api/version");
+                                let body = match replies[request_number] {
+                                    Some(json) => Full::new(Bytes::from_static(json.as_bytes())),
+                                    None => std::future::pending().await,
+                                };
+                                Ok::<_, Infallible>(Response::new(body))
+                            }
+                        });
+                        let _ = http1::Builder::new()
+                            .serve_connection(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            });
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let client = Client::builder()
+                .no_proxy()
+                .retry(reqwest::retry::never())
+                .build()
+                .unwrap();
+            // Only this test state uses a plain HTTP loopback fixture.
+            let state = State {
+                origin,
+                events_client: client.clone(),
+                client,
+                static_dir: PathBuf::new(),
+                index: PathBuf::new(),
+                host: String::new(),
+                local_origin: String::new(),
+                session: String::new(),
+                compatibility: (0, 27),
+                inbox_authorization: Mutex::new(None),
+            };
+            Self {
+                state,
+                requests,
+                server,
+            }
+        }
+    }
+
+    impl Drop for VersionFixture {
+        fn drop(&mut self) {
+            self.server.abort();
         }
     }
 
