@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/rc3-windows-lite-remote-host.yml'
       - '.github/scripts/rc3-windows-lite-remote-host.*'
+      - '.github/scripts/rc3-windows-lite-chooser-uia.ps1'
 
 permissions:
   contents: read

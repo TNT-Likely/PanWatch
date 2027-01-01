@@ -50,8 +50,23 @@ try {
     $valuePattern = $address.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $result.value_pattern_writable = -not $valuePattern.Current.IsReadOnly
     if ($result.value_pattern_writable) {
+      $address.SetFocus()
+      $result.address_focused = $address.Current.HasKeyboardFocus
+      $result.address_before_length = ([string]$valuePattern.Current.Value).Length
       $valuePattern.SetValue($Origin)
-      $result.address_exact_readback = $valuePattern.Current.Value -ceq $Origin
+      $readbackDeadline = [DateTime]::UtcNow.AddSeconds(5)
+      do {
+        $current = Find-Visible $tree '^(PanWatch HTTPS address|remote-address|PanWatch HTTPS \u5730\u5740)$' 'Edit' 'remote-address'
+        if ($current) {
+          $currentPattern = $current.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+          $readback = [string]$currentPattern.Current.Value
+          $result.address_after_length = $readback.Length
+          $result.address_exact_readback = $readback -ceq $Origin
+          $result.address_readback_is_loopback = $readback -cmatch '^https://127\.0\.0\.1:'
+        }
+        if ($result.address_exact_readback) { break }
+        Start-Sleep -Milliseconds 120
+      } while ([DateTime]::UtcNow -lt $readbackDeadline)
       if ($result.address_exact_readback) {
         $invoke = $submit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
         $invoke.Invoke()
