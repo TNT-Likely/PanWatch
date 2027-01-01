@@ -5,8 +5,7 @@ on:
     branches: [test/desktop-020-mac-cloud]
 
 permissions:
-  contents: read
-  actions: read
+  contents: write
 
 jobs:
   native:
@@ -15,9 +14,16 @@ jobs:
     if: github.repository == 'TNT-Likely/PanWatch' && github.ref == 'refs/heads/test/desktop-020-mac-cloud'
     env:
       CLOUD_SHA: 59f9545bbcb197b38c5395a7df24e28673e3598c
-      SOURCE_SHA: 4b2dffee2bd5294635c3a30db0dd83d3438e351e
-      ARTIFACT_SHA: d6083ecb32d5e97ec30e094596fd5b3f3fa523f80c0f2c04d413d4b92dc4136f
-      SIGNED: "no"
+      SOURCE_SHA: ef2bdb00364a636bcb83472c2a407873de7a5c8e
+      EXPECTED_FRONTEND: 45aaa05f774e6b44283ba39250ee1c310f735a6354481c9fd7377293cc412308
+      DRAFT_RELEASE: "507024724"
+      LITE_ID: "986497607"
+      LITE_SHA: 75467625957dd2832f4cb6a3c2b92921a389a05a52aa1defe24f93098af65845
+      LITE_SIZE: "3315090"
+      FULL_ID: "986510054"
+      FULL_SHA: 71f8bc50e9a7e5dad46b6df8712194e954917a3ddcd74d80531d774aa18ae5b4
+      FULL_SIZE: "85028327"
+      SIGNED: "yes"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -34,7 +40,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             desktop/m0
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
           version: 0.12.17
       - name: Prepare isolated test directories
@@ -49,16 +55,35 @@ jobs:
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
           mkdir -m 700 "$RUNNER_TEMP/qa" "$RUNNER_TEMP/qa/receipts"
           echo "QA=$RUNNER_TEMP/qa" >> "$GITHUB_ENV"
-      - name: Download and verify pinned unsigned rehearsal artifact
+      - name: Verify draft metadata and download two exact macOS installers
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 200 \
-            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/TNT-Likely/PanWatch/actions/artifacts/18412080273/zip" -o "$QA/unsigned.zip"
-          echo "$ARTIFACT_SHA  $QA/unsigned.zip" | shasum -a 256 -c -
-          unzip -q "$QA/unsigned.zip" '*.dmg' -d "$QA"
+          base=https://api.github.com/repos/TNT-Likely/PanWatch/releases
+          get() {
+            curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: $1" "$base/$2" -o "$3"
+          }
+          get application/vnd.github+json "$DRAFT_RELEASE" "$QA/metadata.json"
+          python3 - <<'PYTHON'
+          import json, os, pathlib
+          directory = pathlib.Path(os.environ["QA"])
+          release = json.loads((directory / "metadata.json").read_text())
+          assert release["id"] == int(os.environ["DRAFT_RELEASE"])
+          assert release["draft"] is True and release["tag_name"] == "desktop/0.2.0"
+          for edition in ("lite", "full"):
+              asset, = [a for a in release["assets"] if a["id"] == int(os.environ[edition.upper()+"_ID"])]
+              assert asset["name"] == f"PanWatch-{edition.title()}-macOS-arm64.dmg"
+              assert asset["state"] == "uploaded"
+              assert asset["size"] == int(os.environ[edition.upper()+"_SIZE"])
+              assert asset["digest"] == "sha256:" + os.environ[edition.upper()+"_SHA"]
+          PYTHON
+          get application/octet-stream "assets/$LITE_ID" "$QA/PanWatch-Lite-macOS-arm64.dmg"
+          get application/octet-stream "assets/$FULL_ID" "$QA/PanWatch-Full-macOS-arm64.dmg"
+          echo "$LITE_SHA  $QA/PanWatch-Lite-macOS-arm64.dmg" | shasum -a 256 -c -
+          echo "$FULL_SHA  $QA/PanWatch-Full-macOS-arm64.dmg" | shasum -a 256 -c -
+          rm "$QA/metadata.json"
       - name: Prepare tagged Cloud 0.27.0 and AppKit helper
         run: |
           set -euo pipefail
@@ -71,7 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           "$QA/venv/bin/python" .github/scripts/desktop-mac-cloud.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: mac-cloud-native-${{ env.SOURCE_SHA }}
