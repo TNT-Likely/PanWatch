@@ -74,8 +74,11 @@ def check_digest(value):
 
 def stage(args):
     expected = read_json(args.shared_manifest)
-    require(set(expected) == {"source_commit", "frontend_sha256", "version", "capability_contract_sha256"},
-            "Shared manifest must contain the exact candidate source, frontend, version and capabilities")
+    require(set(expected) == {"source_commit", "frontend_sha256", "version", "capability_contract_sha256",
+                              "server_compatibility_version"},
+            "Expected the Desktop preview's exact shared identity, including server compatibility")
+    require(expected["server_compatibility_version"] == "0.27.0",
+            "The Desktop preview must declare server compatibility 0.27.0")
     require(re.fullmatch("[a-f0-9]{40}", expected["source_commit"]), "Expected a full committed source SHA")
     require(re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", expected["version"]), "Invalid candidate version")
     require(expected["source_commit"] == args.source_commit, "Shared manifest is for a different source commit")
@@ -110,7 +113,7 @@ def stage(args):
 
     args.media.mkdir(mode=0o700, parents=True, exist_ok=False)
     upstream = load_asset(args.m0_scripts, "real-upstream")
-    upstream.SERVICE_VERSION = "0.27.0"
+    upstream.SERVICE_VERSION = expected["server_compatibility_version"]
     upstream.prepare(args.upstream, args.openssl)
     run = uuid.uuid4().hex
     receipt = dict(
@@ -121,7 +124,7 @@ def stage(args):
         backend_sha256=backend_sha, launcher_sha256=launcher_sha,
         backend_name=args.backend_name, launcher_name=args.launcher_name,
         app_identifier=args.app_identifier, remote_ca_sha256=file_sha(args.upstream / "qa-ca.pem"),
-        remote_origin=ORIGIN, scope=SCOPE, server_version="0.27.0",
+        remote_origin=ORIGIN, scope=SCOPE, server_version=expected["server_compatibility_version"],
     )
     control = {"run": run, "control_key": secrets.token_hex(24),
                "login": {"username": "desktop-qa", "password": secrets.token_hex(24)}}
@@ -196,7 +199,8 @@ def verify_pass(report, manifest, guest):
         "no_resource_redirects": True,
     }
     require(report["installation"] == expected_installation, "Default clean current-user NSIS registration evidence is missing")
-    for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256"):
+    for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256",
+                "server_compatibility_version"):
         require(report["identity"][key] == manifest[key], f"Guest tested a different {key}")
     for key in ("launcher_sha256", "backend_sha256"):
         check_digest(report[key])

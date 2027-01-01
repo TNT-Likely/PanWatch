@@ -524,13 +524,13 @@ public static class PanWatchCandidateWindow {
         Require ($report.backend_sha256 -ceq $inputManifest.backend_sha256) 'Installed backend SHA-256 differs from build evidence'
     }
     $identity = Get-Content -LiteralPath $identityPath -Encoding UTF8 -Raw | ConvertFrom-Json
-    foreach ($name in @('source_commit','version','candidate','frontend_sha256','capability_contract_sha256')) {
+    foreach ($name in @('source_commit','version','candidate','frontend_sha256','capability_contract_sha256','server_compatibility_version')) {
         Require ([string]$identity.$name -ceq [string]$inputManifest.$name) "Installed identity does not match candidate manifest $name"
     }
     $front = Get-FrontendHash $static
     Require ($front.sha256 -ceq $inputManifest.frontend_sha256) 'Installed frontend fails canonical all-file SHA-256'
     $script:indexSha = Hash-File (Join-Path $static 'index.html')
-    $report.identity = $identity | Select-Object source_commit,version,candidate,frontend_sha256,capability_contract_sha256
+    $report.identity = $identity | Select-Object source_commit,version,candidate,frontend_sha256,capability_contract_sha256,server_compatibility_version
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
 
