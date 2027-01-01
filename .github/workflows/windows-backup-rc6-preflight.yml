@@ -103,7 +103,7 @@ jobs:
           $work = $env:QA_RC6_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
           $probe = @(
-            '--work', (Join-Path $work 'private/worker-http-prelude'), '--receipt', (Join-Path $work 'evidence/worker-http-native.json'),
+            '--work', (Join-Path $work 'private/worker-http-prelude'), '--receipt', (Join-Path $work 'evidence/worker-http-prelude.json'),
             '--install', $env:QA_INSTALLED_RC6,
             '--provenance', (Join-Path $work 'evidence/build-provenance.json'),
             '--installed-metadata', (Join-Path $work 'evidence/installed-windows-candidate.json'),
