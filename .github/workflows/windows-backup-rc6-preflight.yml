@@ -1,4 +1,4 @@
-name: RC6 Windows Server installed worker HTTP preflight
+name: RC6 Windows worker loop and timeout diagnosis
 
 on:
   push:
@@ -50,7 +50,21 @@ jobs:
           @{ os = $os.Caption; windows_build = $os.BuildNumber; product_type = $os.ProductType
              filesystem = $disk.FileSystem; architecture = $env:PROCESSOR_ARCHITECTURE; validator_cpython = '3.11.16'
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'evidence/runner.json') -Encoding utf8
-          uv pip install --python $python zstandard
+          $packages = Get-Content desktop/packaging/macos/requirements-resolved.txt |
+            Where-Object { $_ -match '^(annotated-doc|annotated-types|anyio|click|fastapi|h11|idna|pydantic|pydantic-core|sniffio|starlette|typing-extensions|typing-inspection|uvicorn|websockets|zstandard)==' }
+          $packages += Get-Content desktop/packaging/windows/requirements-resolved.txt | Where-Object { $_ -match '^colorama==' }
+          if ($packages.Count -ne 17) { throw 'Expected the exact runtime pins for the source control' }
+          uv pip install --python $python @packages
+          'py-spy==0.4.1 --hash=sha256:d92e522bd40e9bf7d87c204033ce5bb5c828fca45fa28d970f58d71128069fdc' |
+            Set-Content -LiteralPath (Join-Path $work 'sampler-requirements.txt') -Encoding ascii
+          uv pip install --python $python --require-hashes --only-binary :all: -r (Join-Path $work 'sampler-requirements.txt')
+      - name: Compare Uvicorn Proactor and Selector on the source control
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_RC6_ROOT
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          & $python .github/scripts/windows-backup-preflight/worker-loop-control.py `
+            --work (Join-Path $work 'private/loop-control') --receipt (Join-Path $work 'evidence/worker-loop-control.json')
       - name: Resolve and verify the exact paired release artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,14 +110,14 @@ jobs:
             '--output', (Join-Path $work 'evidence/installed-windows-candidate.json')
           )
           & $python desktop/packaging/windows/verify_candidate.py @verify
-      - name: Compare the first app request before the cold frontend load
+      - name: Sample the installed frozen worker after repeated response timeouts
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $work = $env:QA_RC6_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
           $probe = @(
-            '--work', (Join-Path $work 'private/worker-http-prelude'), '--receipt', (Join-Path $work 'evidence/worker-http-prelude.json'),
+            '--work', (Join-Path $work 'private/worker-http-stack'), '--receipt', (Join-Path $work 'evidence/worker-http-stack.json'),
             '--install', $env:QA_INSTALLED_RC6,
             '--provenance', (Join-Path $work 'evidence/build-provenance.json'),
             '--installed-metadata', (Join-Path $work 'evidence/installed-windows-candidate.json'),
@@ -117,18 +131,20 @@ jobs:
           $outside = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
           New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Enabled True -Program $privateBackend -RemoteAddress $outside | Out-Null
           try {
-            & $python .github/scripts/windows-backup-preflight/worker-http.py @probe --native-firewall --prelude-matrix
+            $sampler = Join-Path $work 'venv/Scripts/py-spy.exe'
+            & $python .github/scripts/windows-backup-preflight/worker-http.py @probe --native-firewall --stack-sampler $sampler
           } finally {
             Remove-NetFirewallRule -Name $rule
           }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-rc6-worker-http-prelude-diagnostic
+          name: windows-rc6-worker-http-loop-diagnostic
           path: |
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/runner.json
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/build-provenance.json
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/installed-windows-candidate.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-http-prelude.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-loop-control.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-http-stack.json
           if-no-files-found: warn
           retention-days: 7
