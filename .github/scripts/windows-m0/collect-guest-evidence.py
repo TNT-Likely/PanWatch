@@ -30,6 +30,7 @@ ALLOWED = {
     "native-probe.json",
     "local-window.png",
 }
+OPTIONAL = {"windows-kvm-remote.json", "remote-window.png"}
 NATIVE_CHECKS = ("v8", "tradingagents", "pdf", "chart", "tzdata")
 
 
@@ -117,7 +118,7 @@ def read_zip(payload):
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         for member in archive.infolist():
             name = member.filename
-            require(name in ALLOWED and name not in files and not member.is_dir(), "unexpected guest ZIP member")
+            require(name in ALLOWED | OPTIONAL and name not in files and not member.is_dir(), "unexpected guest ZIP member")
             total += member.file_size
             require(total <= MAX_BYTES, "guest ZIP uncompressed content exceeds the limit")
             files[name] = archive.read(member)
@@ -139,7 +140,7 @@ def validate(run, terminal, files):
     if terminal == "FAIL":
         return receipt
 
-    require(files.keys() == ALLOWED, "PASS requires all five reviewed guest receipts")
+    require(ALLOWED <= files.keys(), "PASS requires all five reviewed guest receipts")
     guest = read_json(files, "windows-guest-check.json")
     require(guest.get("accepted") is True and guest.get("architecture") == 9
             and guest.get("product_type") == 1 and guest.get("pointer_size") == 8
@@ -178,6 +179,29 @@ def validate(run, terminal, files):
     require(300 <= width <= 7680 and 300 <= height <= 7680
             and hashlib.sha256(screenshot).hexdigest() == gui.get("screenshot_sha256"),
             "actual screenshot size or checksum differs from the receipt")
+    if receipt.get("remote_https") == "PASS":
+        remote = read_json(files, "windows-kvm-remote.json")
+        require(remote.get("result") == "PASS" and remote.get("source_commit") == EXPECTED_IDENTITY["source_commit"]
+                and remote.get("verification_role") == "windows11-x64-kvm"
+                and remote.get("origin") == "https://10.0.2.100:8443"
+                and remote.get("service_version") == "0.27.0-m0-remote"
+                and remote.get("untrusted_ca_http_status") == 502
+                and remote.get("anonymous_accounts_http_status") == 401
+                and remote.get("local_database_unchanged") is True
+                and remote.get("remote_local_business_data") is False
+                and remote.get("owned_gui_and_gateway_exited") is True,
+                "installed remote receipt is incomplete")
+        gui = remote.get("visible_remote_gui")
+        if isinstance(gui, dict):
+            payload = files["remote-window.png"]
+            require(gui.get("visible_webview2") is True and payload.startswith(b"\x89PNG\r\n\x1a\n")
+                    and hashlib.sha256(payload).hexdigest() == gui.get("screenshot_sha256"),
+                    "remote window screenshot differs from its verified receipt")
+        else:
+            require(gui == "NOT_OBSERVED" and "remote-window.png" not in files,
+                    "inconsistent optional remote window evidence")
+    else:
+        require(not (files.keys() & OPTIONAL), "unexpected remote receipts for local-only PASS")
     return receipt
 
 

@@ -209,6 +209,11 @@ public static class PanWatchKvmWindow {
     $report.desktop_and_sidecar_exited = $true
     $report.scope = 'M0 installed x64 client: native dependency checks, local API persistence, visible first-run UI, clean exit'
     $report.remote_https = 'NOT_RUN'
+    $remoteProbe = Join-Path $PSScriptRoot 'probe-remote-shell.ps1'
+    if (Test-Path -LiteralPath $remoteProbe -PathType Leaf) {
+        $report.remote_https = & $remoteProbe -Launcher $installed -ReceiptDir $reportRoot -Baseline $sourceCommit
+        Require ($report.remote_https -eq 'PASS') 'Remote HTTPS evidence is incomplete'
+    }
     $report.stage = 'verified'
     $report.result = 'PASS'
 } catch {

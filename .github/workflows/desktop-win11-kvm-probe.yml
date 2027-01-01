@@ -1,8 +1,8 @@
-name: Windows 11 LTSC x64 M0 acceptance
+name: Windows 11 LTSC x64 local and HTTPS M0 acceptance
 
 on:
   push:
-    branches: [test/windows11-ltsc-m0]
+    branches: [test/windows11-ltsc-m0-https]
 
 permissions:
   contents: read
@@ -19,11 +19,15 @@ env:
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Allocate the isolated runner workspace
         run: echo "QA=$RUNNER_TEMP/panwatch-windows11-client" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -40,12 +44,19 @@ jobs:
           (
             set -e
             sudo apt-get update -qq
-            sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso python3-pil acl
+            sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso python3-pil acl netcat-openbsd
           ) > "$QA/receipt/host-packages.log" 2>&1 &
           packages=$!
+          (
+            set -e
+            python -m venv "$QA/remote-venv"
+            "$QA/remote-venv/bin/python" -m pip install --disable-pip-version-check -r requirements-runtime.txt
+          ) > "$QA/receipt/host-python.log" 2>&1 &
+          python_setup=$!
           curl --fail --silent --show-error --location --retry 3 --retry-max-time 570 --max-time 540 \
             --output "$QA/microsoft.iso" "$ISO_URL"
           wait "$packages"
+          wait "$python_setup"
           sudo setfacl -m "u:$(id -u):rw" /dev/kvm
           /usr/bin/python3 - <<'PY' > "$QA/receipt/host-kvm.txt"
           import fcntl, os
@@ -68,6 +79,10 @@ jobs:
           echo '3794c804fea0047009dc277a6adf387cbb0e5b7a0f6938ad5460e6ed5c7f9fff  PanWatch-M0-setup.exe' \
             | (cd "$QA/media"; sha256sum -c -)
           cp .github/scripts/windows-m0/{run-kvm-guest,windows-guest-check,run-panwatch-m0}.ps1 "$QA/media/"
+          remote_scripts=.github/scripts/windows-m0
+          "$QA/remote-venv/bin/python" "$remote_scripts/real-upstream.py" prepare "$QA/upstream"
+          cp "$QA/upstream"/{qa-ca.pem,remote-endpoint.json} "$QA/media/"
+          cp "$remote_scripts/probe-remote-shell.ps1" "$QA/media/"
           /usr/bin/python3 - <<'PY'
           import os,secrets
           from pathlib import Path
@@ -88,11 +103,29 @@ jobs:
             --log "file=$QA/receipt/swtpm.log,level=5" >"$QA/receipt/swtpm-start.log" 2>&1 &
           tpm_pid=$!
           vm_pid=
+          upstream_pid=
           cleanup() {
             if [[ -n "$vm_pid" ]]; then kill "$vm_pid" 2>/dev/null || true; wait "$vm_pid" 2>/dev/null || true; fi
+            if [[ -n "$upstream_pid" ]]; then kill "$upstream_pid" 2>/dev/null || true; wait "$upstream_pid" 2>/dev/null || true; fi
             kill "$tpm_pid" 2>/dev/null || true
           }
           trap cleanup EXIT
+          remote_scripts=.github/scripts/windows-m0
+          "$QA/remote-venv/bin/python" "$remote_scripts/real-upstream.py" serve "$PWD" "$QA/upstream" > "$QA/upstream.log" 2>&1 &
+          upstream_pid=$!
+          host_port=
+          for _ in {1..80}; do
+            kill -0 "$upstream_pid"
+            if [[ -s "$QA/upstream/host-endpoint.json" ]]; then
+              host_port=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$QA/upstream/host-endpoint.json")
+              if curl -fsS --noproxy '*' --max-time 2 --cacert "$QA/upstream/qa-ca.pem" \
+                "https://127.0.0.1:$host_port/api/health" >/dev/null; then break; fi
+            fi
+            sleep 1
+          done
+          [[ "$host_port" =~ ^[0-9]+$ ]]
+          curl -fsS --noproxy '*' --max-time 3 --cacert "$QA/upstream/qa-ca.pem" \
+            "https://127.0.0.1:$host_port/api/health" >/dev/null
           for _ in {1..50}; do
             [[ -S "$QA/tpm.sock" ]] && break
             sleep .2
@@ -129,7 +162,8 @@ jobs:
             -device ide-cd,drive=windows-media,bus=ide.1,bootindex=1 \
             -drive "if=none,id=qa-media,file=$QA/acceptance.iso,format=raw,media=cdrom,readonly=on" \
             -device ide-cd,drive=qa-media,bus=ide.2 \
-            -nic none -display none -vga std -usb -device usb-tablet \
+            -nic "user,model=e1000e,restrict=on,guestfwd=tcp:10.0.2.100:8443-cmd:/usr/bin/nc 127.0.0.1 $host_port" \
+            -display none -vga std -usb -device usb-tablet \
             -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/receipt/client.serial" \
             > "$QA/receipt/qemu.log" 2>&1 &
           vm_pid=$!
@@ -149,6 +183,10 @@ jobs:
               result=0
               /usr/bin/python3 .github/scripts/windows-m0/collect-guest-evidence.py \
                 "$QA/receipt/client.serial" "$QA/receipt/guest" --wait 5 || result=$?
+              if (( result == 0 )); then
+                "$QA/remote-venv/bin/python" "$remote_scripts/real-upstream.py" verify "$QA/upstream" \
+                  "$QA/receipt/guest/windows-kvm-remote.json" "$QA/receipt/remote-host-result.json" || result=$?
+              fi
               cleanup
               trap - EXIT
               exit "$result"
@@ -160,7 +198,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-m0-${{ env.BASELINE_SHA }}
+          name: windows-11-ltsc-client-m0-https-${{ env.BASELINE_SHA }}
           path: ${{ env.QA }}/receipt
           if-no-files-found: warn
           retention-days: 7
