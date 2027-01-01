@@ -21,11 +21,11 @@ HARNESS = "8bcf3031ede7311b4938ae4ef2dd71fef1d178fc"
 LEGACY_SHA = "ac00d49f84e60a4eb26b00010b1519f2e9977cf2325e44da1c054e12806f3632"
 IDENTITY = ("source_commit", "frontend_sha256", "capability_contract_sha256", "version", "server_compatibility_version")
 SCENARIOS = {
-    "full-offline": {"installed", "local_workspace", "offline_install", "remote_workspace", "native_dependencies"},
+    "full-offline": {"installed", "local_workspace", "offline_install", "remote_workspace", "native_dependencies", "webview_runtime_present", "slim_payload"},
     "lite-existing": {"installed", "no_local_backend", "remote_workspace", "webview_runtime_present"},
     "lite-missing": {"installed", "webview_runtime_missing", "webview_native_launch"},
-    "full-missing": {"installed", "webview_runtime_missing", "webview_native_launch"},
-    "migration": {"edition_switch", "legacy_upgrade"},
+    "full-missing": {"installed", "webview_runtime_missing", "webview_native_launch", "slim_payload"},
+    "migration": {"edition_switch", "legacy_upgrade", "slim_payload"},
 }
 SCENARIO_EDITIONS = {
     "full-offline": ("full",), "lite-existing": ("lite",), "lite-missing": ("lite",), "full-missing": ("full",), "migration": ("full", "lite"),
@@ -278,6 +278,8 @@ def collect(args):
                 and report["webview_launch"]["owned_process"], "Runtime prerequisite proof incomplete")
         upstream = None
     else:
+        require(report["normal_quits"] == {"full-offline": 4, "lite-existing": 2, "migration": 4}[scenario],
+                "Not all normal native quits completed")
         upstream = load_module(m1 / "candidate.py").verify_upstream(args.upstream, report)
     write_json(args.output / "verified-scenario.json", {
         **{key: manifest[key] for key in IDENTITY},
@@ -309,6 +311,11 @@ def combine(args):
         receipts[directory / "installed-acceptance.json"] = {
             **trusted, "edition": edition, "os": "windows", "arch": "x86_64", "installer_sha256": sha,
             "checks": checks, "authenticode": "NotSigned",
+            "native_evidence": [
+                {"scenario": case["scenario"], "guest": case["native_guest"],
+                 "guest_sha256": case["guest_report_sha256"]} for case in (*rows, migration)
+            ],
+            "bootstrap_scope": "WebView2 missing on a separate Windows 10 LTSC 2021 x64 guest. Product journeys on Windows 11 24H2.",
         }
     for path, receipt in receipts.items():
         require(not path.exists() or read_json(path) == receipt, "A different installer receipt already exists")

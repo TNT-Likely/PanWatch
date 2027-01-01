@@ -310,7 +310,23 @@ function Install-Edition([string]$Edition) {
     } else {
         $python = Join-Path $backend $inputManifest.backend_name
         Assert-X64Pe $python
-        if ($Edition -eq 'full') { Assert-File $python $metadata.backend_sha256 'Full backend' }
+        if ($Edition -eq 'full') {
+            Assert-File $python $metadata.backend_sha256 'Full backend'
+            $payload = Join-Path $backend '_internal'
+            $obsolete = @(
+                'browsers', 'playwright\driver\node.exe', 'playwright\driver\package\.local-browsers',
+                'static', 'fonts\NotoSansCJKsc-Regular.otf', 'fonts\NotoSansCJKsc-Bold.otf'
+            )
+            $obsoleteCount = @($obsolete | Where-Object { Test-Path -LiteralPath (Join-Path $payload $_) }).Count
+            if (-not $report.Contains('full_payloads')) { $report.full_payloads = @() }
+            $report.full_payloads += [ordered]@{
+                stage = $report.stage
+                obsolete_components = $obsoleteCount
+                installed_bytes = [int64](Get-ChildItem -LiteralPath $install -File -Recurse | Measure-Object -Property Length -Sum).Sum
+            }
+            Require ($obsoleteCount -eq 0) 'Full installer left obsolete runtime files'
+            $report.checks.slim_payload = 'PASS'
+        }
     }
     Require ((Get-FrontendHash $static).sha256 -ceq $identity.frontend_sha256) 'Installed UI differs from the canonical shared build'
     $script:indexSha = Hash-File (Join-Path $static 'index.html')
@@ -361,12 +377,14 @@ function Confirm-FullNativeDependencies {
     $native = Get-Content -LiteralPath (Join-Path $nativeRoot 'native-probe.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Require ($native.frozen -eq $true -and $native.architecture -ceq 'AMD64' -and
         $native.executable_sha256 -ceq $inputManifest.installers.full.backend_sha256) 'Native report uses another backend'
+    Require ($null -eq $native.checks.chart) 'The offline runner attempted an optional chart capture'
     $nativeChecks = [ordered]@{}
     foreach ($name in @('v8','tradingagents','pdf','tzdata','notifications')) {
         Require ($native.checks.$name.result -ceq 'PASS') "Packaged native dependency $name failed"
         $nativeChecks[$name] = 'PASS'
     }
     $report.native_checks = $nativeChecks
+    $report.offline_chart = 'not-run-by-design'
     $report.checks.native_dependencies = 'PASS'
 }
 
