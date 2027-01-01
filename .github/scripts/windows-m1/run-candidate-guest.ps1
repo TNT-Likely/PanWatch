@@ -15,7 +15,7 @@ $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
     protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-rc9-native-backup'
+    role = 'windows-server-x64-rc9-native-backup'
     run = $run
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
     result = 'FAIL'
@@ -23,6 +23,7 @@ $report = [ordered]@{
     checks = [ordered]@{}
 }
 $serial = $null
+$local = $null
 
 function Require([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw [InvalidOperationException]::new("QA assertion: $Message") }
@@ -355,41 +356,151 @@ function Observe-MenuBar([Diagnostics.Process]$App) {
     return [ordered]@{ root_items = $counts[0]; panwatch_items = $counts[1] }
 }
 
+function Get-AppTopLevelWindows([Diagnostics.Process]$App) {
+    $pidCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, $App.Id)
+    return [Windows.Automation.AutomationElement]::RootElement.FindAll(
+        [Windows.Automation.TreeScope]::Children, $pidCondition)
+}
+
 function Open-BackupMenu([Diagnostics.Process]$App, [bool]$Restore) {
     $operation = if ($Restore) { 'Restore' } else { 'Export' }
+    $label = if ($Restore) { '^(Restore Backup|\u6062\u590d\u5907\u4efd)(\u2026|\.{3})?$' }
+             else { '^(Export Backup|\u5bfc\u51fa\u5907\u4efd)(\u2026|\.{3})?$' }
     $target = Wait-For "enabled native PanWatch > $operation Backup menu" {
         try {
             $window = Get-Window $App
             if ($null -eq $window) { return }
             $handle = [IntPtr]$window.Current.NativeWindowHandle
             $command = [PanWatchCandidateWindow]::FindBackupMenuCommand($handle, [uint32]$App.Id, $Restore)
-            if ($command -ne 0) { @{ command = $command; handle = $handle } }
+            if ($command -ne 0) { @{ window = $window; command = $command; handle = $handle } }
         } catch [Windows.Automation.ElementNotAvailableException] { }
     } -Seconds 35
-    Require ([PanWatchCandidateWindow]::PostBackupMenuCommand($target.handle, [uint32]$App.Id, $target.command, $Restore)) 'Verified native backup action could not be queued'
+    $action = [ordered]@{
+        command_id = $target.command; visible_root_item = $false; visible_operation_item = $false
+        menu_open_method = $null; selection_method = $null
+    }
+    $report.native_backup["$($operation.ToLowerInvariant())_menu"] = $action
+
+    $rootItem = Find-Control $target.window '^PanWatch$' 'MenuItem'
+    $expand = $null
+    if ($null -ne $rootItem -and
+        $rootItem.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+        $action.visible_root_item = $true
+        $expand.Expand()
+        $action.menu_open_method = 'visible_menu_bar_expand'
+    } else {
+        Require ([PanWatchCandidateWindow]::GetForegroundWindow() -eq $target.handle) 'PanWatch is not foreground before native menu navigation'
+        [Windows.Forms.SendKeys]::SendWait('{F10}{DOWN}')
+        $action.menu_open_method = 'foreground_native_menu_keyboard'
+    }
+
+    try {
+        $item = Wait-For "visible native $operation Backup menu item" {
+            foreach ($rootWindow in @(Get-AppTopLevelWindows $App)) {
+                try {
+                    $match = Find-Control $rootWindow $label 'MenuItem'
+                    if ($match) { return $match }
+                } catch [Windows.Automation.ElementNotAvailableException] { }
+            }
+        } -Seconds 6
+        $action.visible_operation_item = $true
+        $invoke = $null
+        if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+            $invoke.Invoke()
+            $action.selection_method = 'visible_native_item_invoke'
+        } else {
+            $item.SetFocus()
+            [void](Wait-For 'focused visible native backup item' { $item.Current.HasKeyboardFocus } -Seconds 4)
+            [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            $action.selection_method = 'visible_native_item_enter'
+        }
+    } catch [TimeoutException] {
+        $foreground = [PanWatchCandidateWindow]::GetForegroundWindow()
+        [uint32]$owner = 0
+        [void][PanWatchCandidateWindow]::GetWindowThreadProcessId($foreground, [ref]$owner)
+        Require ($owner -eq $App.Id) 'Native menu navigation lost the owned application foreground'
+        [Windows.Forms.SendKeys]::SendWait('{ESC}')
+        [void](Wait-For 'original native menu window foreground after closing keyboard menu' {
+            [PanWatchCandidateWindow]::GetForegroundWindow() -eq $target.handle
+        } -Seconds 5)
+        Require ([PanWatchCandidateWindow]::PostBackupMenuCommand($target.handle, [uint32]$App.Id, $target.command, $Restore)) 'Verified native backup action could not be queued'
+        $action.selection_method = 'verified_native_command_fallback'
+    }
     return $target.command
 }
 
+function Capture-NativePicker($Window, [string]$Name) {
+    $raw = $Window.Current.BoundingRectangle
+    $bounds = [Drawing.Rectangle]::new([int]$raw.X, [int]$raw.Y, [int]$raw.Width, [int]$raw.Height)
+    $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+    if (-not $screen.Contains($bounds) -or $bounds.Width -lt 300 -or $bounds.Height -lt 250 -or
+        $bounds.Width -gt 1600 -or $bounds.Height -gt 1200) { return $false }
+    $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        try { $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size) }
+        finally { $graphics.Dispose() }
+        $bitmap.Save((Join-Path $publish $Name), [Drawing.Imaging.ImageFormat]::Png)
+        return $true
+    } catch [System.ComponentModel.Win32Exception] { return $false }
+    finally { $bitmap.Dispose() }
+}
+
 function Wait-NativeDialog([Diagnostics.Process]$App, [string]$Title, [string]$ButtonName, [string]$Body, [switch]$Picker) {
+    $observed = [ordered]@{
+        app_top_level_count = 0; any_same_pid_dialog = $false; expected_win32_title = $false
+        expected_uia_title = $false; expected_dialog_foreground = $false
+        expected_dialog_has_owner_handle = $false; expected_button = $false; filename_edit = $false
+        diagnostic_capture = $false
+    }
+    if (-not $report.native_backup.Contains('dialogs')) { $report.native_backup.dialogs = [ordered]@{} }
+    $report.native_backup.dialogs[$report.stage] = $observed
     return Wait-For "app-owned native $Title dialog with $ButtonName" {
-        try {
-            $window = Get-Window $App
-            if ($null -eq $window -or $window.Current.Name -ne $Title) { return }
-            if ($Body -and -not (Find-Control $window $Body 'Text')) { return }
-            $button = Find-Control $window $ButtonName 'Button'
-            if ($null -eq $button) { return }
-            if (-not $Picker) { return @{ button = $button } }
-            $name = Find-Control $window '^(File name:?|1148)$' 'Edit'
-            if ($null -eq $name) {
-                $hostControl = Find-Control $window '^FileNameControlHost$' ''
-                if ($null -eq $hostControl) {
-                    $hostControl = Find-Control $window '^(File name:?|1148)$' 'ComboBox'
+        $windows = @(Get-AppTopLevelWindows $App)
+        $observed.app_top_level_count = [Math]::Max($observed.app_top_level_count, $windows.Count)
+        $foreground = [PanWatchCandidateWindow]::GetForegroundWindow()
+        foreach ($window in $windows) {
+            try {
+                $handle = [IntPtr]$window.Current.NativeWindowHandle
+                if ($handle -eq [IntPtr]::Zero) { continue }
+                $classMatches = $window.Current.ClassName -eq '#32770'
+                $observed.any_same_pid_dialog = $observed.any_same_pid_dialog -or $classMatches
+                $titleMatches = $window.Current.Name -ceq $Title
+                $caption = [Text.StringBuilder]::new(128)
+                [void][PanWatchCandidateWindow]::GetWindowText($handle, $caption, $caption.Capacity)
+                $captionMatches = $caption.ToString() -ceq $Title
+                $observed.expected_uia_title = $observed.expected_uia_title -or $titleMatches
+                $observed.expected_win32_title = $observed.expected_win32_title -or $captionMatches
+                if (-not ($titleMatches -or $captionMatches)) { continue }
+                $inFront = $foreground -eq $handle
+                $observed.expected_dialog_foreground = $observed.expected_dialog_foreground -or $inFront
+                $observed.expected_dialog_has_owner_handle = $observed.expected_dialog_has_owner_handle -or
+                    ([PanWatchCandidateWindow]::GetWindow($handle, 4) -ne [IntPtr]::Zero)
+                if ($Picker -and $inFront -and -not $observed.diagnostic_capture) {
+                    $observed.diagnostic_capture = Capture-NativePicker $window "$($report.stage).png"
                 }
-                if ($null -ne $hostControl) { $name = Find-Control $hostControl '.*' 'Edit' }
-            }
-            if ($null -ne $name) { return @{ button = $button; file_name = $name } }
-        } catch [Windows.Automation.ElementNotAvailableException] { }
-    } -Seconds 95
+                if ($Body -and -not (Find-Control $window $Body 'Text')) { continue }
+                $button = Find-Control $window $ButtonName 'Button'
+                if ($null -eq $button) { continue }
+                $observed.expected_button = $true
+                if (-not $Picker) { return @{ button = $button } }
+                $name = Find-Control $window '^(File name:?|1148)$' 'Edit'
+                if ($null -eq $name) {
+                    $hostControl = Find-Control $window '^FileNameControlHost$' ''
+                    if ($null -eq $hostControl) {
+                        $hostControl = Find-Control $window '^(File name:?|1148)$' 'ComboBox'
+                    }
+                    if ($null -ne $hostControl) { $name = Find-Control $hostControl '.*' 'Edit' }
+                }
+                if ($null -ne $name) {
+                    $observed.filename_edit = $true
+                    if (-not $inFront) { [void][PanWatchCandidateWindow]::SetForegroundWindow($handle); continue }
+                    return @{ button = $button; file_name = $name }
+                }
+            } catch [Windows.Automation.ElementNotAvailableException] { }
+        }
+    } -Seconds 45
 }
 
 function Select-BackupFile($Dialog, [string]$Path) {
@@ -516,10 +627,11 @@ try {
     [void](Wait-For 'Windows Explorer' {
         Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session | Select-Object -First 1
     })
-    & (Join-Path $PSScriptRoot 'windows-guest-check.ps1') -Output (Join-Path $publish 'windows-guest-check.json')
-    $display = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion
-    Require ($display -eq '24H2') 'The guest is not Windows 11 24H2'
-    $report.checks.windows_11_24h2_x64 = 'PASS'
+    $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    Require ([Environment]::Is64BitOperatingSystem -and $env:PROCESSOR_ARCHITECTURE -eq 'AMD64' -and
+        $os.InstallationType -match '^Server' -and [int]$os.CurrentBuildNumber -ge 26100) 'Use the isolated interactive Windows Server 2025 x64 runner'
+    $report.host = [ordered]@{ installation_type = $os.InstallationType; build = [int]$os.CurrentBuildNumber; session = $session }
+    $report.checks.windows_server_x64 = 'PASS'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing, System.IO.Compression.FileSystem
     Add-Type -TypeDefinition @'
 using System;
@@ -529,6 +641,10 @@ using System.Text;
 
 public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr handle, uint command);
+    [DllImport("user32.dll", EntryPoint = "GetWindowTextW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int GetWindowText(IntPtr handle, StringBuilder title, int length);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
@@ -837,6 +953,15 @@ public static class PanWatchBackupReadback {
         $report.failure_detail = $_.Exception.Message
     }
     $report.failure_line = $_.InvocationInfo.ScriptLineNumber
+    if ($null -ne $local -and $report.stage -match '^(export|restore)-native-' -and
+        $report.checks.Contains('synthetic_account_write')) {
+        try {
+            $window = Get-Window $local
+            if ($null -ne $window -and $window.Current.Name -ceq 'PanWatch') {
+                Capture-Window $local 'native-backup-terminal-window.png'
+            }
+        } catch { }
+    }
     Write-Warning "Candidate QA stopped in $($report.stage): $($report.failure) at line $($report.failure_line)"
 } finally {
     try { Publish-Receipt }

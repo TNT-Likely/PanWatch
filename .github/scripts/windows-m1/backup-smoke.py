@@ -41,10 +41,20 @@ LOOPBACK = {
 
 def verify_pass(report, manifest, files):
     require(report["stage"] == "complete", "Passing evidence must reach the final guest stage")
-    require(report["checks"] == dict.fromkeys(EXPECTED_CHECKS, "PASS"), "Native backup checks are incomplete")
-    require(GUEST in files and CAPTURE in files, "Passing evidence lacks guest prerequisites or the scoped capture")
-    guest = json.loads(files[GUEST])
-    require(guest["accepted"] and guest["secure_boot"] and guest["architecture"] == 9, "Guest prerequisites failed")
+    server = report["role"] == "windows-server-x64-rc9-native-backup"
+    expected = EXPECTED_CHECKS
+    if server:
+        expected = expected - {"windows_11_24h2_x64"} | {"windows_server_x64"}
+        require(report["host"]["installation_type"].startswith("Server") and report["host"]["session"] > 0,
+                "Evidence is missing the interactive Server environment")
+        require({"export-native-save-picker.png", "restore-native-open-picker.png"} <= set(files),
+                "Both native pickers must have an app-scoped capture")
+    else:
+        require(GUEST in files, "Passing evidence lacks Windows 11 guest prerequisites")
+        guest = json.loads(files[GUEST])
+        require(guest["accepted"] and guest["secure_boot"] and guest["architecture"] == 9, "Guest prerequisites failed")
+    require(report["checks"] == dict.fromkeys(expected, "PASS"), "Native backup checks are incomplete")
+    require(CAPTURE in files, "Passing evidence lacks the scoped synthetic account capture")
     require(manifest["candidate"] == "windows-desktop" and manifest["version"] == "0.27.1-rc.9",
             "Smoke used a different candidate")
     for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256"):
@@ -75,6 +85,16 @@ def verify_pass(report, manifest, files):
     for window in ("chooser_menu", "workspace_menu"):
         require(backup[window]["root_items"] >= 3 and backup[window]["panwatch_items"] >= 8,
                 f"Native menu was invalid in {window}")
+    if server:
+        for operation, lookup in (("export", "export-native-save-picker"), ("restore", "restore-native-open-picker")):
+            require(backup[f"{operation}_menu"]["selection_method"] in (
+                "visible_native_item_invoke", "visible_native_item_enter", "verified_native_command_fallback"),
+                f"Native menu action for {operation} is missing")
+            dialog = backup["dialogs"][lookup]
+            require((dialog["expected_win32_title"] or dialog["expected_uia_title"])
+                    and dialog["expected_dialog_foreground"] and dialog["expected_button"]
+                    and dialog["filename_edit"] and dialog["diagnostic_capture"],
+                    f"Missing concrete app-owned picker evidence for {operation}")
     exports = backup["export_menu_command_id"]
     restores = backup["restore_menu_command_id"]
     require(0 < exports < 0xF000 and 0 < restores < 0xF000 and exports != restores,

@@ -1,0 +1,64 @@
+name: Windows Server exact RC9 native backup
+
+on:
+  push:
+    branches: [test/windows-server-rc9-native-backup]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  backup:
+    runs-on: windows-2025
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download and verify the exact RC9 Windows installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $qa = Join-Path $env:RUNNER_TEMP "panwatch-native-backup"
+          New-Item -ItemType Directory -Path "$qa/receipt" | Out-Null
+          python .github/scripts/windows-m1/artifact-inputs.py --repository "$env:GITHUB_REPOSITORY" --run-id 53111310916 --source-commit 0de82603ba22ead3a4e2eebc1827c2e76f94bd34 --output "$qa/inputs" --receipt "$qa/receipt/build-provenance.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .github/scripts/windows-m1/server-backup-smoke.py stage --inputs "$qa/inputs" --receipt "$qa/receipt/build-provenance.json" --media "$qa/media"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$qa/media/candidate.json" "$qa/receipt/candidate.json"
+      - name: Install and exercise normal native backup and restore
+        shell: pwsh
+        run: |
+          $qa = Join-Path $env:RUNNER_TEMP "panwatch-native-backup"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $env:NO_PROXY = "localhost,127.0.0.1"
+          powershell.exe -NoProfile -Sta -File "$qa/media/run-candidate-guest.ps1" -OutputRoot "$qa/results" -NoSerial
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify and preserve bounded evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $qa = Join-Path $env:RUNNER_TEMP "panwatch-native-backup"
+          python .github/scripts/windows-m1/server-backup-smoke.py validate --manifest "$qa/media/candidate.json" --results "$qa/results" --output "$qa/receipt/native"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-server-rc9-native-backup
+          path: |
+            ${{ runner.temp }}/panwatch-native-backup/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-native-backup/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-native-backup/receipt/native/windows-native-backup.json
+            ${{ runner.temp }}/panwatch-native-backup/receipt/native/local-account-window.png
+            ${{ runner.temp }}/panwatch-native-backup/receipt/native/export-native-save-picker.png
+            ${{ runner.temp }}/panwatch-native-backup/receipt/native/restore-native-open-picker.png
+            ${{ runner.temp }}/panwatch-native-backup/receipt/native/native-backup-terminal-window.png
+            ${{ runner.temp }}/panwatch-native-backup/receipt/native/host-result.json
+          if-no-files-found: warn
+          retention-days: 7
