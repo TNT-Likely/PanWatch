@@ -1,0 +1,37 @@
+name: Windows Server native backup dialog control
+
+on:
+  push:
+    branches: [test/windows-native-backup-dialog-control]
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile the standalone pinned Windows RFD control
+        working-directory: .github/scripts/windows-native-dialog-control
+        shell: pwsh
+        run: cargo build
+      - name: Observe unparented and parented Windows file dialogs
+        working-directory: .github/scripts/windows-native-dialog-control
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -Sta -File observe.ps1 -Executable "$PWD/target/debug/panwatch-native-dialog-control.exe" -Output "$env:RUNNER_TEMP/panwatch-native-dialog.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-backup-dialog-control
+          path: |
+            ${{ runner.temp }}/panwatch-native-dialog.json
+            ${{ runner.temp }}/panwatch-native-dialog.parentless.png
+            ${{ runner.temp }}/panwatch-native-dialog.parented.png
+          if-no-files-found: warn
+          retention-days: 7
