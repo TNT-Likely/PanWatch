@@ -25,6 +25,18 @@ def digest_frontend(directory: Path) -> str:
     return checksums.hexdigest()
 
 
+def stage_bootstrap_theme(repository: Path, bootstrap: Path) -> None:
+    """Use the web app's palette in the small native workspace chooser."""
+    styles = (repository / "frontend/src/index.css").read_text(encoding="utf-8")
+    light = re.search(r"(?m)^\s*:root\s*\{([^{}]*)\}", styles)
+    dark = re.search(r"(?m)^\s*\.dark\s*\{([^{}]*)\}", styles)
+    if not light or not dark:
+        raise ValueError("The PanWatch frontend must define both color schemes")
+    theme = f":root {{{light[1]}}}\n@media (prefers-color-scheme: dark) {{\n  :root {{{dark[1]}}}\n}}\n"
+    (bootstrap / "panwatch-theme.css").write_text(theme, encoding="utf-8")
+    shutil.copyfile(repository / "frontend/public/icon-192.png", bootstrap / "panwatch-mark.png")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", type=Path)
@@ -126,6 +138,7 @@ def main() -> None:
     if public_key:
         identity["updater_public_key_sha256"] = hashlib.sha256(public_key.encode("ascii")).hexdigest()
     shutil.copytree(source / "launcher", output)
+    stage_bootstrap_theme(repository, output / "bootstrap")
     if options.version:
         config = output / "tauri.conf.json"
         launcher = json.loads(config.read_text(encoding="utf-8"))

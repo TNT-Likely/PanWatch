@@ -4,12 +4,16 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>PanWatch Workspace</title>
+    <link rel="stylesheet" href="panwatch-theme.css">
     <link rel="stylesheet" href="workspace.css">
     <script src="workspace.js" defer></script>
   </head>
   <body>
     <main>
-      <h1>PanWatch</h1>
+      <div class="brand">
+        <img src="panwatch-mark.png" alt="" width="36" height="36">
+        <h1>PanWatch</h1>
+      </div>
       <form id="workspace-form">
         <fieldset id="workspace-modes">
           <legend data-copy="workspace">Choose a workspace</legend>
@@ -22,15 +26,19 @@
             <span><strong data-copy="remote">Remote workspace</strong><span data-copy="remoteHint">Keep tasks running on your PanWatch server.</span></span>
           </label>
         </fieldset>
+        <section id="lite-intro" aria-labelledby="lite-heading" hidden>
+          <h2 id="lite-heading" data-copy="remote">Remote workspace</h2>
+          <p data-copy="remoteHint">Keep tasks running on your PanWatch server.</p>
+        </section>
         <label id="remote-field" hidden>
           <span data-copy="address">PanWatch HTTPS address</span>
           <input id="remote-address" type="url" placeholder="https://panwatch.example.com" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
         </label>
+        <p id="workspace-status" role="status" aria-live="polite" hidden></p>
         <p id="lite-help" hidden>
-          <span data-copy="liteHint">For a workspace on this computer, install PanWatch Full.</span>
+          <span id="lite-hint" data-copy="liteHint">For a workspace on this computer, install PanWatch Full.</span>
           <button id="download-full" type="button" data-copy="downloadFull">Get Full</button>
         </p>
-        <p id="workspace-status" role="status" aria-live="polite" hidden></p>
         <div class="actions">
           <button id="new-port" type="button" hidden data-copy="changePort">Choose a new port</button>
           <button id="continue" type="submit" data-copy="open">Open workspace</button>

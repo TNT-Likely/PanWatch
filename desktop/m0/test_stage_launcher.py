@@ -52,6 +52,10 @@ def test_stage_keeps_one_frontend_and_edition_specific_resources(tmp_path, share
     assert not (staged / "panwatch-m0/_internal/static").exists()
     assert (staged / "panwatch-m0").is_dir() == (edition == "full")
     assert (staged / "edition").read_text() == edition
+    styles = (output / "bootstrap/panwatch-theme.css").read_text(encoding="utf-8")
+    assert styles.count("--primary:") == 2
+    assert "@media (prefers-color-scheme: dark)" in styles
+    assert (output / "bootstrap/panwatch-mark.png").is_file()
     assert json.loads((staged / "identity.json").read_bytes()) == {
         **json.loads(identity.read_bytes()), "candidate": f"{platform}-desktop", "edition": edition,
     }

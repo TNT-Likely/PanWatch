@@ -197,8 +197,16 @@ def package(
         run("/usr/bin/ditto", signed_app, image / app.name)
         (image / "Applications").symlink_to("/Applications", target_is_directory=True)
         installer = output / (f"PanWatch-{edition.title()}-macOS-arm64.dmg" if edition else DMG)
-        run("/usr/bin/hdiutil", "create", "-volname", "PanWatch", "-srcfolder", image,
-            "-format", "ULMO" if edition else "UDZO", installer)
+        if edition == "full":
+            # Finish the filesystem image before running LZMA. This avoids a
+            # long-lived source mount while compressing the bundled runtime.
+            intermediate = scratch / "PanWatch-intermediate.dmg"
+            run("/usr/bin/hdiutil", "create", "-volname", "PanWatch", "-srcfolder", image,
+                "-format", "UDZO", intermediate)
+            run("/usr/bin/hdiutil", "convert", intermediate, "-format", "ULMO", "-o", installer)
+        else:
+            run("/usr/bin/hdiutil", "create", "-volname", "PanWatch", "-srcfolder", image,
+                "-format", "ULMO" if edition else "UDZO", installer)
         if profile:
             run("/usr/bin/codesign", "--force", "--timestamp", "--sign", signing_identity, installer)
             notarize(installer, profile, output / "dmg-notarization.json")

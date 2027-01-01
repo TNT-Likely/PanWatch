@@ -43,9 +43,9 @@ for (const element of document.querySelectorAll('[data-copy]')) {
 
 const form = document.querySelector('#workspace-form');
 const modes = document.querySelector('#workspace-modes');
-const localOption = document.querySelector('#local-option');
-const localRadio = localOption.querySelector('input');
+const liteIntro = document.querySelector('#lite-intro');
 const liteHelp = document.querySelector('#lite-help');
+const liteHint = document.querySelector('#lite-hint');
 const downloadFull = document.querySelector('#download-full');
 const remoteField = document.querySelector('#remote-field');
 const remoteAddress = document.querySelector('#remote-address');
@@ -65,7 +65,10 @@ function refreshFields() {
 
 function report(failure) {
   status.hidden = false;
-  status.classList.add('error');
+  const resumeLocal = failure.code === 'full_required';
+  status.classList.toggle('notice', resumeLocal);
+  status.classList.toggle('error', !resumeLocal);
+  liteHint.hidden = resumeLocal;
   const message = strings[failure.code] ?? strings.launch_failed;
   status.textContent = failure.message ? `${message} ${failure.message}` : message;
 }
@@ -77,16 +80,18 @@ function display(view) {
     form.elements.mode.value = view.selection.mode;
     remoteAddress.value = view.selection.origin ?? '';
   }
-  localOption.hidden = !view.supportsLocal;
-  localRadio.disabled = !view.supportsLocal;
+  modes.hidden = !view.supportsLocal;
+  liteIntro.hidden = view.supportsLocal;
   liteHelp.hidden = view.supportsLocal;
   if (!view.supportsLocal) form.elements.mode.value = 'remote';
   refreshFields();
   modes.disabled = view.starting;
   remoteAddress.disabled = view.starting;
   openButton.disabled = view.starting;
+  downloadFull.disabled = view.starting;
   newPort.hidden = view.failure?.code !== 'port_busy';
-  status.classList.remove('error');
+  status.classList.remove('error', 'notice');
+  liteHint.hidden = false;
   status.hidden = !view.starting && !view.failure;
   if (view.starting) status.textContent = strings.starting;
   if (view.failure) report(view.failure);
