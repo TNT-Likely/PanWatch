@@ -135,6 +135,11 @@ def main() -> int:
 
             sys.addaudithook(offline_socket_guard)
 
+        if frozen and sys.platform == "win32":
+            # Finish NumPy's native initialization before AkShare can load it
+            # on a catalog worker while the HTTP thread pool starts.
+            import numpy  # noqa: F401
+
         from server import app
 
         if options.static_dir is not None and not frozen:
