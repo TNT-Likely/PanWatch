@@ -1,0 +1,40 @@
+name: RC3 Windows preferences atomic replacement diagnostic
+
+on:
+  push:
+    branches: ['test/desktop-lite-full-host-diagnostic']
+    paths:
+      - '.github/workflows/rc3-windows-preferences-rename.yml'
+      - '.github/scripts/rc3-windows-preferences-rename.*'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile standalone Rust preferences write-and-replace probe
+        shell: pwsh
+        run: |
+          rustc --version
+          rustc --edition 2021 .github/scripts/rc3-windows-preferences-rename.rs -o "$env:RUNNER_TEMP/pref-rename.exe"
+      - name: Test real Get-Content -Raw (PowerShell 7)
+        shell: pwsh
+        run: |
+          ./.github/scripts/rc3-windows-preferences-rename.ps1 -Probe "$env:RUNNER_TEMP/pref-rename.exe" | Tee-Object -FilePath "$env:RUNNER_TEMP/pref-result-pwsh.json"
+      - name: Test real Get-Content -Raw (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          ./.github/scripts/rc3-windows-preferences-rename.ps1 -Probe "$env:RUNNER_TEMP/pref-rename.exe" | Tee-Object -FilePath "$env:RUNNER_TEMP/pref-result-windows-powershell.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: windows-preferences-rename-diagnostic
+          path: ${{ runner.temp }}/pref-result-*.json
+          if-no-files-found: error
+          retention-days: 3
