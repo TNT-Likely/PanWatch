@@ -1,0 +1,41 @@
+name: RC3 original sibling Lite replacement diagnostic
+
+on:
+  push:
+    branches: ['test/desktop-lite-full-host-diagnostic']
+    paths:
+      - '.github/workflows/rc3-windows-lite-replacement-diagnostic.yml'
+      - '.github/scripts/rc3-windows-lite-replacement-diagnostic.ps1'
+      - '.github/scripts/rc3-windows-lite-replacement-restart-manager.cs'
+      - '.github/scripts/rc3-windows-lite-replacement-input.json'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the exact failed original paired installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 18406961527
+          run-id: 53150324104
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/panwatch-rc3-sibling-input
+      - name: Run the original silent Full-to-Lite sequence with read-only snapshots
+        shell: pwsh
+        run: |
+          ./.github/scripts/rc3-windows-lite-replacement-diagnostic.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc3-sibling-input" -Report "$env:RUNNER_TEMP/panwatch-rc3-sibling-snapshot.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: rc3-sibling-nsis-diagnostic
+          path: ${{ runner.temp }}/panwatch-rc3-sibling-snapshot.json
+          if-no-files-found: error
+          retention-days: 3

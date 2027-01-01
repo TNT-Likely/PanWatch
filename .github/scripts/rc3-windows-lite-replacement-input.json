@@ -1,0 +1,17 @@
+{
+  "source_commit": "ba3f8a301011293964bbfe8addde346dca0dd7cd",
+  "candidate_version": "0.2.0-rc.3",
+  "producer_run": 53150324104,
+  "producer_attempt": 1,
+  "failed_windows_job": 164588107809,
+  "artifact_id": 18406961527,
+  "archive_bytes": 530790899,
+  "downloaded_ranges_bytes": 4034784,
+  "artifact_sha256": "339e43783cc693733e706b5d9efe7693ee69822185516e9efb503f5a414c8d0c",
+  "full_installer_sha256": "ee04ed54832367643a079e640c82de1c769954201874e67f63d7cbc1d243a37d",
+  "full_manifest_sha256": "b8c729f5d2567264343ff24b966d3df2a95bd2d37b9af39eb219b74349011154",
+  "full_launcher_sha256": "2f446c17c7934972182cfcd8c0130e11039dc232b6be085b81457ab0f2ec259e",
+  "lite_installer_sha256": "b92be49a451f1b99195d31f7b567d41da094e468df5652a2733ba186acfc43d2",
+  "lite_installer_bytes": 4051889,
+  "lite_install_receipt_present": false
+}
