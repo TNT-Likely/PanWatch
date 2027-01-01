@@ -1,0 +1,43 @@
+name: Stage Desktop 0.1.0 draft assets
+
+on:
+  push:
+    branches: [test/desktop-010-draft-upload]
+    paths:
+      - .github/workflows/preview-draft-assets-010.yml
+      - .github/scripts/stage-desktop-010-draft-assets.py
+
+concurrency:
+  group: panwatch-desktop-010-draft-assets
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  stage-windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and attach the pinned Windows installer to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GODEBUG: http2client=0
+        run: python3 .github/scripts/stage-desktop-010-draft-assets.py windows
+
+  stage-macos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and assemble the signed Mac DMG inside the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GODEBUG: http2client=0
+        run: python3 .github/scripts/stage-desktop-010-draft-assets.py macos
