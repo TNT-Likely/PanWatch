@@ -1,8 +1,8 @@
-name: macOS desktop candidate
+name: Desktop candidates
 
 on:
   push:
-    branches: [feature/macos-desktop]
+    branches: [feature/macos-desktop, feature/windows-desktop]
   pull_request:
     paths: ['desktop/**', 'frontend/**', 'src/**', 'packages/**', 'server.py', 'pyproject.toml', 'requirements*.txt', '.github/workflows/desktop-macos.yml']
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
       version:
         description: PanWatch stable or release-candidate version
         type: string
-        default: 0.27.1-rc.4
+        default: 0.27.1-rc.5
       sign:
         description: Use the protected macOS signing environment
         type: boolean
@@ -26,12 +26,12 @@ concurrency:
 env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
   RUSTUP_TOOLCHAIN: '1.101.0'
-  DESKTOP_VERSION: ${{ inputs.version || '0.27.1-rc.4' }}
+  DESKTOP_VERSION: ${{ inputs.version || '0.27.1-rc.5' }}
 
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 45
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,17 +44,49 @@ jobs:
           node-version: 24.14.0
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and identify the shared frontend
+        run: |
+          [[ "$DESKTOP_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend check:i18n
+          pnpm --dir frontend check:market-colors
+          pnpm --dir frontend build
+          shared="$RUNNER_TEMP/panwatch-frontend"
+          mkdir "$shared"
+          mv frontend/dist "$shared/dist"
+          python desktop/m0/stage_launcher.py --frontend-dist "$shared/dist" --output "$shared/identity.json" \
+            --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-frontend-${{ github.sha }}
+          path: ${{ runner.temp }}/panwatch-frontend/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: frontend
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-frontend-${{ github.sha }}
+          path: ${{ runner.temp }}/panwatch-frontend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
       - uses: astral-sh/setup-uv@v7
         with:
           version: 0.12.17
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Build the shared frontend
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir frontend check:i18n
-          pnpm --dir frontend check:market-colors
-          pnpm --dir frontend build
       - name: Freeze and assemble PanWatch
         env:
           SIGN_REQUESTED: ${{ inputs.sign }}
@@ -64,7 +96,7 @@ jobs:
           mkdir "$work"
           test "$(uname -m)" = arm64
           uv run --no-project --python 3.11.16 python desktop/packaging/macos/prepare.py \
-            --frontend-dist frontend/dist --output "$work/inputs" --cache "$work/downloads"
+            --frontend-dist "$RUNNER_TEMP/panwatch-frontend/dist" --output "$work/inputs" --cache "$work/downloads"
           python="$work/inputs/venv/bin/python"
           "$python" desktop/m0/build_backend.py --assets "$work/inputs/assets" --work "$work/pyinstaller" --output "$work/frozen"
           options=()
@@ -74,7 +106,8 @@ jobs:
             options+=(--updater-public-key "$work/updater.pub")
           fi
           "$python" desktop/m0/stage_launcher.py --backend "$work/frozen/panwatch-m0" --output "$work/launcher" \
-            --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION" "${options[@]}"
+            --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION" \
+            --frontend-manifest "$RUNNER_TEMP/panwatch-frontend/identity.json" "${options[@]}"
           export CARGO_TARGET_DIR="$work/cargo"
           (cd "$work/launcher" && npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles app -- --locked)
           app="$CARGO_TARGET_DIR/release/bundle/macos/PanWatch.app"
@@ -93,6 +126,7 @@ jobs:
           /usr/bin/ditto "$work/mounted/PanWatch.app" "$work/Applications/PanWatch.app"
           app="$work/Applications/PanWatch.app"
           /usr/bin/codesign --verify --deep --strict "$app"
+          cp "$app/Contents/Resources/identity.json" "$work/identity.json"
           shasum -a 256 "$installer" > "$work/installer-sha256.txt"
           (
             executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
@@ -113,7 +147,7 @@ jobs:
             --native-report "$work/native/native-probe.json" --command "$backend" \
             --data-dir '{data_dir}' --port '{port}' --controlled-shutdown
           "$python" desktop/m0/test_remote_runtime.py --work-dir "$work/remote" \
-            --expected-frontend frontend/dist/index.html --openssl /usr/bin/openssl --command "$backend"
+            --expected-frontend "$RUNNER_TEMP/panwatch-frontend/dist/index.html" --openssl /usr/bin/openssl --command "$backend"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64-candidate-${{ github.sha }}
@@ -124,6 +158,7 @@ jobs:
             ${{ runner.temp }}/panwatch-macos/remote/remote-probe.json
             ${{ runner.temp }}/panwatch-macos/inputs/asset-inputs.json
             ${{ runner.temp }}/panwatch-macos/installer-sha256.txt
+            ${{ runner.temp }}/panwatch-macos/identity.json
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
@@ -133,6 +168,119 @@ jobs:
           path: ${{ runner.temp }}/panwatch-macos/PanWatch.app.zip*
           if-no-files-found: error
           retention-days: 3
+
+  windows:
+    needs: frontend
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-frontend-${{ github.sha }}
+          path: ${{ runner.temp }}/panwatch-frontend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.17
+      - name: Freeze and assemble PanWatch
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'The build host must be Windows x64' }
+          $work = Join-Path $env:RUNNER_TEMP 'panwatch-windows'
+          New-Item -ItemType Directory "$work/assets", "$work/evidence", "$work/candidate" | Out-Null
+          $shared = Join-Path $env:RUNNER_TEMP 'panwatch-frontend'
+          $env:UV_CACHE_DIR = "$work/uv"
+          uv venv --python 3.11.16 "$work/venv"
+          $python = "$work/venv/Scripts/python.exe"
+          & $python -c 'import platform; assert platform.machine() == "AMD64" and platform.python_version() == "3.11.16"'
+          Get-Content requirements-runtime.txt | Where-Object { $_ -like '-e ./packages/*' } |
+            Set-Content -Encoding utf8NoBOM "$work/local-requirements.txt"
+          uv pip sync --python $python desktop/packaging/windows/requirements-resolved.txt "$work/local-requirements.txt"
+          uv pip check --python $python
+          uv pip freeze --python $python | Set-Content -Encoding utf8 "$work/evidence/python-packages.txt"
+
+          & $python desktop/packaging/windows/stage_weasyprint.py --lock desktop/packaging/windows/native-lock.json --output "$work/pdf"
+          Copy-Item "$work/pdf/resource-evidence.json" "$work/evidence/pdf-resources.json"
+          Copy-Item -Recurse "$shared/dist" "$work/assets/static"
+          Copy-Item -Recurse "$work/pdf/fonts" "$work/assets/fonts"
+          Copy-Item -Recurse "$work/pdf/native" "$work/assets/native"
+          Copy-Item -Recurse "$work/pdf/licenses" "$work/assets/native/licenses"
+          $env:PLAYWRIGHT_BROWSERS_PATH = "$work/assets/browsers"
+          & $python -m playwright install chromium --only-shell
+          & $python desktop/m0/build_backend.py --assets "$work/assets" --work "$work/pyinstaller" --output "$work/frozen"
+          & $python desktop/m0/stage_launcher.py --backend "$work/frozen/panwatch-m0" --output "$work/launcher" `
+            --source-commit $env:GITHUB_SHA --version $env:DESKTOP_VERSION --frontend-manifest "$shared/identity.json"
+
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
+          $env:CARGO_TARGET_DIR = "$work/cargo"
+          Push-Location "$work/launcher"
+          try {
+            npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+          } finally {
+            Pop-Location
+          }
+          $installers = @(Get-ChildItem "$work/cargo/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe")
+          if ($installers.Count -ne 1) { throw 'Expected one x64 NSIS installer' }
+          Copy-Item $installers[0].FullName "$work/candidate/PanWatch-Windows-x64-setup.exe"
+      - name: Install and exercise the packaged runtime on Windows Server
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'panwatch-windows'
+          $python = "$work/venv/Scripts/python.exe"
+          $shared = Join-Path $env:RUNNER_TEMP 'panwatch-frontend'
+          $installer = "$work/candidate/PanWatch-Windows-x64-setup.exe"
+          $installDir = "$work/installed"
+          $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installDir") -PassThru -Wait
+          if ($process.ExitCode) { throw "NSIS install failed with exit $($process.ExitCode)" }
+          Copy-Item "$installDir/identity.json" "$work/candidate/identity.json"
+          & $python desktop/packaging/windows/verify_candidate.py --installed $installDir --installer $installer `
+            --frontend-manifest "$shared/identity.json" --output "$work/candidate/windows-candidate.json"
+          $os = Get-CimInstance Win32_OperatingSystem
+          [ordered]@{
+            os = $os.Caption
+            os_version = $os.Version
+            os_product_type = $os.ProductType
+            architecture = $env:PROCESSOR_ARCHITECTURE
+          } | ConvertTo-Json | Set-Content -Encoding utf8 "$work/evidence/runner.json"
+
+          $backend = "$installDir/backend/panwatch-m0.exe"
+          & $backend --data-dir "$work/probe-data" --self-test "$work/evidence/native"
+          & $python desktop/m0/m0_http.py --work-dir "$work/evidence/http" --require-frontend --version $env:DESKTOP_VERSION `
+            --native-report "$work/evidence/native/native-probe.json" --command $backend `
+            --data-dir '{data_dir}' --port '{port}' --controlled-shutdown
+          $openssl = Get-Command openssl -ErrorAction SilentlyContinue
+          $opensslPath = if ($openssl) { $openssl.Source } else { Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
+          & $python desktop/m0/test_remote_runtime.py --work-dir "$work/evidence/remote" `
+            --expected-frontend "$shared/dist/index.html" --openssl $opensslPath --command $backend
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/panwatch-windows/candidate/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-server-x64-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/panwatch-windows/evidence/*.json
+            ${{ runner.temp }}/panwatch-windows/evidence/python-packages.txt
+            ${{ runner.temp }}/panwatch-windows/evidence/native/*
+            ${{ runner.temp }}/panwatch-windows/evidence/http/http-probe.json
+            ${{ runner.temp }}/panwatch-windows/evidence/http/server-*.log
+            ${{ runner.temp }}/panwatch-windows/evidence/remote/remote-probe.json
+          if-no-files-found: warn
+          retention-days: 7
 
   sign:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.sign == true }}

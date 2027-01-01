@@ -9,8 +9,12 @@ import re
 import shutil
 import subprocess
 
+
 def digest_frontend(directory: Path) -> str:
-    files = sorted(path for path in directory.rglob("*") if path.is_file())
+    files = sorted(
+        (path for path in directory.rglob("*") if path.is_file()),
+        key=lambda path: path.relative_to(directory).as_posix(),
+    )
     if not files or not (directory / "index.html").is_file():
         raise ValueError("A compiled frontend is required")
     checksums = hashlib.sha256()
@@ -23,20 +27,18 @@ def digest_frontend(directory: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", type=Path, required=True)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--backend", type=Path)
+    inputs.add_argument("--frontend-dist", type=Path, help="Record the shared frontend without staging a launcher")
+    parser.add_argument("--frontend-manifest", type=Path, help="Require the shared frontend identity")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-commit", help="Source identity for an exported QA checkout")
     parser.add_argument("--snapshot-sha256", help="Content digest for an uncommitted QA checkout")
     parser.add_argument("--version", help="PanWatch release version, including a candidate suffix")
     parser.add_argument("--updater-public-key", type=Path, help="File containing the Tauri updater public key")
     options = parser.parse_args()
-    from PIL import Image
-
     source = Path(__file__).resolve().parent
     repository = source.parents[1]
-    backend = options.backend.resolve()
-    if not any((backend / name).is_file() for name in ("panwatch-m0", "panwatch-m0.exe")):
-        parser.error("--backend must point to the frozen onedir output")
     output = options.output.resolve()
     if output.is_relative_to(repository):
         parser.error("--output must be outside the repository")
@@ -50,6 +52,29 @@ def main() -> None:
         parser.error("--snapshot-sha256 must be a SHA-256 digest")
     if options.version and re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", options.version) is None:
         parser.error("--version must be a PanWatch version")
+    if options.frontend_dist:
+        if not options.version or options.snapshot_sha256 or options.updater_public_key or options.frontend_manifest:
+            parser.error("Record the shared frontend with a committed source and version")
+        frontend = options.frontend_dist
+    else:
+        backend = options.backend.resolve()
+        executables = [name for name in ("panwatch-m0", "panwatch-m0.exe") if (backend / name).is_file()]
+        if len(executables) != 1:
+            parser.error("--backend must identify one frozen platform onedir output")
+        frontend = backend / "_internal" / "static"
+    identity = {"source_commit": commit, "frontend_sha256": digest_frontend(frontend)}
+    if options.version:
+        contract = repository / "desktop/capability-contract.json"
+        identity.update(version=options.version,
+                        capability_contract_sha256=hashlib.sha256(contract.read_bytes()).hexdigest())
+
+    if options.frontend_dist:
+        output.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+        return
+    if options.frontend_manifest and identity != json.loads(options.frontend_manifest.read_bytes()):
+        parser.error("The staged frontend, source, version or capabilities differ from the shared manifest")
+
+    platform = "windows" if executables[0].endswith(".exe") else "macos"
     public_key = None
     if options.updater_public_key:
         if not options.version or options.snapshot_sha256:
@@ -61,17 +86,9 @@ def main() -> None:
             parser.error("Invalid Tauri updater public key")
         if not key_data.startswith(b"untrusted comment:") or len(key_data) > 1024:
             parser.error("Invalid Tauri updater public key")
-    identity = {
-        "candidate": "m0-internal",
-        "source_commit": commit,
-        "frontend_sha256": digest_frontend(backend / "_internal" / "static"),
-    }
-    if options.version:
-        contract = repository / "desktop/capability-contract.json"
-        identity.update(candidate="macos-desktop", version=options.version,
-                        capability_contract_sha256=hashlib.sha256(contract.read_bytes()).hexdigest())
+    identity["candidate"] = f"{platform}-desktop" if options.version else "m0-internal"
     if options.snapshot_sha256:
-        identity.update(candidate="macos-qa-snapshot", snapshot_sha256=options.snapshot_sha256)
+        identity.update(candidate=f"{platform}-qa-snapshot", snapshot_sha256=options.snapshot_sha256)
     if public_key:
         identity["updater_public_key_sha256"] = hashlib.sha256(public_key.encode("ascii")).hexdigest()
     shutil.copytree(source / "launcher", output)
@@ -88,6 +105,8 @@ def main() -> None:
     stage = output / "stage"
     shutil.copytree(backend, stage / "panwatch-m0", symlinks=True)
     (stage / "identity.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+
+    from PIL import Image
 
     icons = output / "icons"
     icons.mkdir()

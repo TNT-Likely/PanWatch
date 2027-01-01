@@ -1,0 +1,50 @@
+"""Verify the installed Windows x64 candidate and record the internal artifact identity."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from desktop.m0.stage_launcher import digest_frontend
+from desktop.packaging.windows.stage_weasyprint import require_x64_dll
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--installed", type=Path, required=True)
+    parser.add_argument("--installer", type=Path, required=True)
+    parser.add_argument("--frontend-manifest", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    options = parser.parse_args()
+
+    backend = options.installed / "backend"
+    for binary in (options.installed / "PanWatch.exe", backend / "panwatch-m0.exe"):
+        require_x64_dll(binary.read_bytes(), binary.name)
+
+    expected = json.loads(options.frontend_manifest.read_bytes())
+    identity = json.loads((options.installed / "identity.json").read_bytes())
+    if (
+        identity != {**expected, "candidate": "windows-desktop"}
+        or identity["frontend_sha256"] != digest_frontend(backend / "_internal/static")
+    ):
+        raise ValueError("The installed Windows identity differs from the shared frontend manifest")
+
+    with options.installer.open("rb") as installer:
+        digest = hashlib.file_digest(installer, "sha256").hexdigest()
+    candidate = {
+        **identity,
+        "os": "windows",
+        "arch": "x86_64",
+        "minimum_system": "11",
+        "signed": False,
+        "assets": {options.installer.name: digest},
+    }
+    options.output.write_text(json.dumps(candidate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

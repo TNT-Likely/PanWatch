@@ -1,7 +1,8 @@
 {
   "schema": 1,
   "targets": {
-    "darwin-aarch64": {"minimum_system": "14.0"}
+    "darwin-aarch64": {"minimum_system": "14.0"},
+    "windows-x86_64": {"minimum_system": "11"}
   },
   "checks": {
     "D01": "Install a signed candidate on a clean OS and complete first launch without developer runtimes.",
