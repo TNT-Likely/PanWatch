@@ -62,6 +62,15 @@ def verify_pass(report, manifest, files):
     }, "Clean current-user installer registration is missing")
     require(report["loopback"] == report["loopback_after_restore"] == LOOPBACK,
             "Same-origin installed frontend verification is missing")
+    auth = report["post_save_auth"]
+    require(auth["method"] == "focused_enter_on_setup_form" and auth["add_account_ready"] is True,
+            "Password setup did not lead to an authenticated Portfolio")
+    require(auth["guide_action"] in (None, "explore_without_key", "do_this_later")
+            and type(auth["portfolio_navigation"]) is bool and type(auth["observed_password_created"]) is bool,
+            "Unexpected getting-started observations")
+    require(auth["last_observation"]["add_account"] is True
+            and auth["last_observation"]["setup_form"] is False and auth["last_observation"]["sign_in"] is False,
+            "Authenticated Portfolio controls did not replace the setup form")
     backup = report["native_backup"]
     for window in ("chooser_menu", "workspace_menu"):
         require(backup[window]["root_items"] >= 3 and backup[window]["panwatch_items"] >= 8,
