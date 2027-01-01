@@ -140,9 +140,13 @@ def workspace_lock(data_dir: Path) -> Iterator[None]:
 
 
 def _sync(path: Path) -> None:
-    if path.is_dir() and os.name == "nt":
-        return
-    fd = os.open(path, os.O_RDONLY)
+    flags = os.O_RDONLY
+    if os.name == "nt":
+        if path.is_dir():
+            return
+        # Windows requires a writable file handle for fsync.
+        flags = os.O_RDWR
+    fd = os.open(path, flags)
     try:
         os.fsync(fd)
     finally:
