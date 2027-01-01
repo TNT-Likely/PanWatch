@@ -255,9 +255,70 @@ function Setup-Login([Diagnostics.Process]$App, [string]$User, [string]$Password
     Set-Field (Wait-Control $App '^(Username|login-username)$' 'Edit') $User
     Set-Field (Wait-Control $App '^(Create password|login-password)$' 'Edit') $Password
     Set-Field (Wait-Control $App '^(Confirm password|login-confirm-password)$' 'Edit') $Password
-    Activate (Wait-Control $App '^Save password and continue$' 'Button')
-    Activate (Wait-Control $App '^Explore without AI key$' 'Button')
-    [void](Wait-Control $App '^Add account$' 'Button')
+    $submit = Wait-Control $App '^Save password and continue$' 'Button'
+    $submit.SetFocus()
+    [void](Wait-For 'focused normal setup form submit button' { $submit.Current.HasKeyboardFocus } -Seconds 15)
+    $report.post_save_auth = [ordered]@{
+        method = 'focused_enter_on_setup_form'
+        guide_action = $null
+        portfolio_navigation = $false
+        add_account_ready = $false
+        last_observation = $null
+        observed_password_created = $false
+    }
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    $progress = @{ workspace_visible_since = $null }
+    [void](Wait-For 'an authenticated Portfolio or an actionable normal getting-started route' {
+        try {
+            $window = Get-Window $App
+            if ($null -eq $window) { return }
+            $setup = Find-Control $window '^Save password and continue$' 'Button' -IncludeDisabled
+            $signin = Find-Control $window '^Sign in$' 'Button' -IncludeDisabled
+            $welcome = Find-Control $window '^Interactive getting started$' ''
+            $explore = Find-Control $window '^Explore without AI key$' 'Button' -IncludeDisabled
+            $later = Find-Control $window '^Do this later$' 'Button'
+            $portfolio = Find-Control $window '^Portfolio$' 'Hyperlink'
+            $add = Find-Control $window '^Add account$' 'Button'
+            $exploreReady = $null -ne $explore -and $explore.Current.IsEnabled
+            $report.post_save_auth.last_observation = [ordered]@{
+                setup_form = $null -ne $setup
+                setup_submit_enabled = $null -ne $setup -and $setup.Current.IsEnabled
+                sign_in = $null -ne $signin
+                guide_dialog = $null -ne $welcome
+                guide_center_label = $null -ne (Find-Control $window '^Guide center$' '')
+                explore_without_key = $null -ne $explore
+                explore_enabled = $exploreReady
+                defer_guide = $null -ne $later
+                setup_load_error = $null -ne (Find-Control $window '^Could not load setup progress\. Please retry\.$' '')
+                portfolio_link = $null -ne $portfolio
+                add_account = $null -ne $add
+            }
+            if (Find-Control $window '^Password created$' '') { $report.post_save_auth.observed_password_created = $true }
+            if ($null -ne $setup -or $null -ne $signin) { return }
+            if ($exploreReady -and -not $report.post_save_auth.guide_action) {
+                Activate $explore
+                $report.post_save_auth.guide_action = 'explore_without_key'
+                return
+            }
+            if ($null -ne $later -and -not $report.post_save_auth.guide_action) {
+                Activate $later
+                $report.post_save_auth.guide_action = 'do_this_later'
+                return
+            }
+            if ($null -ne $add -and $null -eq $welcome) {
+                $report.post_save_auth.add_account_ready = $true
+                return $true
+            }
+            if ($null -ne $portfolio -and $null -eq $welcome -and -not $report.post_save_auth.portfolio_navigation) {
+                if ($null -eq $progress.workspace_visible_since) { $progress.workspace_visible_since = [DateTime]::UtcNow }
+                if ($report.post_save_auth.guide_action -eq 'do_this_later' -or
+                    ([DateTime]::UtcNow - $progress.workspace_visible_since).TotalSeconds -ge 15) {
+                    Activate $portfolio
+                    $report.post_save_auth.portfolio_navigation = $true
+                }
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    })
 }
 
 function Open-Portfolio([Diagnostics.Process]$App, [string]$User, [string]$Password) {
@@ -766,6 +827,11 @@ public static class PanWatchCsvReadback {
     Require ($inputManifest.app_identifier -match '^[a-zA-Z0-9.-]+$') 'Invalid app identifier'
     $installer = Join-Path $PSScriptRoot 'PanWatch-candidate-setup.exe'
     Assert-File $installer $inputManifest.installer_sha256 'NSIS installer'
+    $report.installer_sha256 = Hash-File $installer
+    $signature = Get-AuthenticodeSignature -LiteralPath $installer
+    $report.authenticode = [string]$signature.Status
+    Require ($report.authenticode -ceq 'NotSigned') 'Preview installer Authenticode status differs from the approved unsigned policy'
+    $report.checks.installer_authenticode_not_signed = 'PASS'
     $registryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
     $install = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'PanWatch'))
     $userPrefix = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') + '\'
@@ -813,13 +879,13 @@ public static class PanWatchCsvReadback {
         Require ($report.backend_sha256 -ceq $inputManifest.backend_sha256) 'Installed backend SHA-256 differs from build evidence'
     }
     $identity = Get-Content -LiteralPath $identityPath -Encoding UTF8 -Raw | ConvertFrom-Json
-    foreach ($name in @('source_commit','version','candidate','frontend_sha256','capability_contract_sha256')) {
+    foreach ($name in @('source_commit','version','candidate','frontend_sha256','capability_contract_sha256','server_compatibility_version')) {
         Require ([string]$identity.$name -ceq [string]$inputManifest.$name) "Installed identity does not match candidate manifest $name"
     }
     $front = Get-FrontendHash $static
     Require ($front.sha256 -ceq $inputManifest.frontend_sha256) 'Installed frontend fails canonical all-file SHA-256'
     $script:indexSha = Hash-File (Join-Path $static 'index.html')
-    $report.identity = $identity | Select-Object source_commit,version,candidate,frontend_sha256,capability_contract_sha256
+    $report.identity = $identity | Select-Object source_commit,version,candidate,frontend_sha256,capability_contract_sha256,server_compatibility_version
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
 

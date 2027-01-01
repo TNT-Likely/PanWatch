@@ -23,6 +23,9 @@ HISTORY_TITLE = "PanWatch Windows M0 synthetic history"
 HISTORY_CONTENT = "Synthetic historical note for Windows M0 HTTPS verification."
 
 
+SUPPORT_SCRIPTS = None
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -132,6 +135,8 @@ def serve(source, work):
         str(source), str(source / "desktop/m0"),
         *(str(path) for path in sorted((source / "packages").glob("*/src"))),
     ]
+    if SUPPORT_SCRIPTS is not None:
+        sys.path.append(str(SUPPORT_SCRIPTS))
     from m0_http import offline_socket_guard
 
     sys.addaudithook(offline_socket_guard)

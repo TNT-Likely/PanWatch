@@ -10,17 +10,21 @@ import re
 import secrets
 import shutil
 import sqlite3
+import ssl
 import struct
 import subprocess
 import sys
 import uuid
 import zipfile
 from contextlib import closing
+from http.client import HTTPSConnection
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows-m1-candidate.json"
+REMOTE_RELEASE_COMMIT = "59f9545bbcb197b38c5395a7df24e28673e3598c"
+REMOTE_RELEASE_VERSION = "0.27.0"
 CORE = "windows-m1-core.json"
 LOCAL_CSV = "windows-m1-local-csv.json"
 GUEST = "windows-guest-check.json"
@@ -29,6 +33,7 @@ OPTIONAL_IMAGES = {"local-csv-window.png"}
 CHECKS = {
     "windows_11_24h2_x64",
     "exact_nsis_and_resources",
+    "installer_authenticode_not_signed",
     "normal_chooser_and_same_origin",
     "local_no_key_stock_list",
     "local_account_write",
@@ -80,12 +85,15 @@ def check_digest(value):
 
 def stage(args):
     expected = read_json(args.shared_manifest)
-    require(set(expected) == {"source_commit", "frontend_sha256", "version", "capability_contract_sha256"},
+    require(set(expected) == {"source_commit", "frontend_sha256", "version", "capability_contract_sha256",
+                              "server_compatibility_version"},
             "Shared manifest must contain the exact candidate source, frontend, version and capabilities")
     require(re.fullmatch("[a-f0-9]{40}", expected["source_commit"]), "Expected a full committed source SHA")
     require(re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", expected["version"]), "Invalid candidate version")
     require(expected["source_commit"] == args.source_commit, "Shared manifest is for a different source commit")
-    require(expected["version"] == args.version, "Shared manifest is for a different candidate version")
+    require(expected["version"] == args.version == "0.1.0", "Expected the first public desktop preview 0.1.0")
+    require(expected["server_compatibility_version"] == REMOTE_RELEASE_VERSION,
+            "Expected compatibility with the released PanWatch 0.27.0 backend")
     for field in ("frontend_sha256", "capability_contract_sha256"):
         check_digest(expected[field])
     metadata = read_json(args.candidate_metadata) if args.candidate_metadata else None
@@ -94,6 +102,7 @@ def stage(args):
     launcher_sha = args.launcher_sha256
     if metadata:
         require(all(metadata.get(key) == expected[key] for key in expected), "Windows candidate and shared manifests differ")
+        require(metadata.get("signed") is False, "This preview expects a Windows candidate declared unsigned")
         require(metadata.get("candidate") == args.candidate and metadata.get("os") == "windows"
                 and metadata.get("arch") == "x86_64", "Windows metadata has an unexpected platform or role")
         asset_sha = metadata["assets"].get(args.installer.name)
@@ -116,7 +125,7 @@ def stage(args):
 
     args.media.mkdir(mode=0o700, parents=True, exist_ok=False)
     upstream = load_asset(args.m0_scripts, "real-upstream")
-    upstream.SERVICE_VERSION = args.version
+    upstream.SERVICE_VERSION = REMOTE_RELEASE_VERSION
     upstream.prepare(args.upstream, args.openssl)
     run = uuid.uuid4().hex
     receipt = dict(
@@ -164,10 +173,13 @@ def serve(args):
     manifest = read_json(args.manifest)
     source = args.source.resolve()
     resolved = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
-    require(resolved == manifest["source_commit"], "Use a clean checkout at the exact candidate source commit")
+    require(resolved == REMOTE_RELEASE_COMMIT, "Use a clean checkout at the exact PanWatch 0.27.0 release")
+    require(manifest["server_compatibility_version"] == REMOTE_RELEASE_VERSION,
+            "Unexpected remote service version for the desktop preview")
     upstream = load_asset(args.m0_scripts, "real-upstream")
     upstream.BASELINE = resolved
-    upstream.SERVICE_VERSION = manifest["version"]
+    upstream.SERVICE_VERSION = REMOTE_RELEASE_VERSION
+    upstream.SUPPORT_SCRIPTS = ROOT.parents[2] / "desktop/m0"
     upstream.serve(source, args.upstream.resolve())
 
 
@@ -204,7 +216,8 @@ def verify_csv_checkpoint(content, manifest_path, manifest, run):
     report = json.loads(content)
     verify_receipt_identity(report, manifest_path, run, "windows11-x64-m1-local-csv")
     require(report["result"] == "PASS", "Local CSV checkpoint must pass")
-    for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256"):
+    for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256",
+                "server_compatibility_version"):
         require(report["identity"][key] == manifest[key], f"Local CSV checkpoint is for a different {key}")
     for key in ("launcher_sha256", "backend_sha256"):
         check_digest(report[key])
@@ -226,7 +239,12 @@ def verify_pass(report, manifest, guest, names, stage, checks):
         "no_resource_redirects": True,
     }
     require(report["installation"] == expected_installation, "Default clean current-user NSIS registration evidence is missing")
-    for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256"):
+    require(report["installer_sha256"] == manifest["installer_sha256"] and report["authenticode"] == "NotSigned",
+            "Guest did not verify the exact intentionally unsigned Windows installer")
+    require(type(report.get("frontend_files")) is int and report["frontend_files"] > 0,
+            "Guest did not report installed frontend files")
+    for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256",
+                "server_compatibility_version"):
         require(report["identity"][key] == manifest[key], f"Guest tested a different {key}")
     for key in ("launcher_sha256", "backend_sha256"):
         check_digest(report[key])
@@ -234,6 +252,16 @@ def verify_pass(report, manifest, guest, names, stage, checks):
             require(report[key] == manifest[key], f"Guest {key} differs from build metadata")
     require(report["loopback"] == {"static": 200, "no_session": 403, "unrelated_origin": 403, "installed_index_match": True},
             "Desktop same-origin evidence is incomplete")
+    attempts = report.get("quit_attempts", [])
+    expected_quit_stages = {
+        "local-hide-reopen-quit", "local-restart-readback",
+        "remote-https-chooser-and-no-key", "remote-restart-readback",
+    }
+    require(expected_quit_stages <= {attempt["stage"] for attempt in attempts}
+            and all(attempt["action"] == "native_panwatch_menu" and attempt["command_queued"] is True
+                    and attempt["app_running"] is False and attempt["worker_running"] is False
+                    and attempt["app_exit_code"] == 0 for attempt in attempts),
+            "Native desktop and sidecar shutdown was not verified for each workspace and restart")
     verify_csv_fields(report, manifest)
     require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}", "Unexpected remote synthetic account identifier")
 
@@ -298,6 +326,17 @@ def verify_upstream(upstream_dir, report):
             "Expected one HTTPS account write and repeated reads including after the write")
     require(not any(path == "/" or path.startswith("/assets/") for _, path, _ in requests),
             "Guest tried to use upstream HTML or shared frontend assets")
+    require(any(method == "GET" and path == "/api/version" and status == 200
+                for method, path, status in requests), "Guest did not probe the upstream version")
+    port = read_json(upstream_dir / "host-endpoint.json")["port"]
+    context = ssl.create_default_context(cafile=str(upstream_dir / "qa-ca.pem"))
+    with closing(HTTPSConnection("127.0.0.1", port, context=context, timeout=8)) as connection:
+        connection.request("GET", "/api/version")
+        response = connection.getresponse()
+        payload = json.loads(response.read(16385))
+        version = payload.get("data", payload)["version"]
+        require(response.status == 200 and version == REMOTE_RELEASE_VERSION,
+                "Trusted HTTPS service did not report the exact remote version")
     db = upstream_dir / "run/upstream-data/panwatch.db"
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as connection:
         row = connection.execute("SELECT name, available_funds, cash_currency FROM accounts WHERE name = ?",
@@ -307,7 +346,8 @@ def verify_upstream(upstream_dir, report):
             "Direct upstream PanWatch database does not contain the expected account amount")
     return {"api_setup": True, "account_write": len(account_writes), "account_reads": len(account_gets),
             "account_read_routes": sorted({path for _, path in account_gets}),
-            "direct_db_readback": True, "upstream_html_or_assets": False}
+            "direct_db_readback": True, "upstream_html_or_assets": False, "service_version": version,
+            "server_source_commit": REMOTE_RELEASE_COMMIT}
 
 
 def collect(args):
@@ -342,6 +382,15 @@ def collect(args):
         return
     require(report["result"] == "PASS", f"Guest validation stopped at {report['stage']}")
     save_json(args.output / "m1-host-result.json", {"role": report["role"], **common})
+    save_json(args.output / "windows-preview-smoke.json", {
+        "source_commit": report["identity"]["source_commit"],
+        "version": report["identity"]["version"],
+        "installer_sha256": report["installer_sha256"],
+        "os": "windows",
+        "arch": "x86_64",
+        "checks": {"installed": "PASS", "local_workspace": "PASS", "remote_workspace": "PASS"},
+        "authenticode": report["authenticode"],
+    })
     print(f"All enabled M1 candidate checks passed for {run}")
 
 
