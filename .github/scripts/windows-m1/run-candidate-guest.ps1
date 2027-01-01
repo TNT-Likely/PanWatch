@@ -437,21 +437,6 @@ public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
-    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
-    public static void OpenNotificationCenter() {
-        keybd_event(0x5b, 0, 0, UIntPtr.Zero);
-        keybd_event(0x4e, 0, 0, UIntPtr.Zero);
-        keybd_event(0x4e, 0, 2, UIntPtr.Zero);
-        keybd_event(0x5b, 0, 2, UIntPtr.Zero);
-    }
-    public static void Tap(int x, int y) {
-        if (!SetCursorPos(x, y)) return;
-        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-    }
-
     private const uint ByPosition = 0x400;
     private const uint DisabledOrGrayed = 0x3;
     private const uint MenuCommand = 0x0111;
@@ -582,6 +567,7 @@ public static class PanWatchCandidateWindow {
     $remotePassword = $credential.password
     $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
 
+    Disable-D07DoNotDisturb
     Stage 'remote-normal-chooser'
     Assert-File (Join-Path $PSScriptRoot 'qa-ca.pem') $inputManifest.remote_ca_sha256 'One-run test CA'
     $uri = [Uri]$inputManifest.remote_origin
@@ -633,7 +619,7 @@ public static class PanWatchCandidateWindow {
     $report.checks.remote_no_local_business_data = 'PASS'
     $report.checks.native_app_and_gateway_quit_after_both_starts = 'PASS'
     Stage 'd07-native-toast-result'
-    Require ($report.d07.shell_surface -ne 'not-observed') 'Windows shell never showed the synthetic notification'
+    Require $report.d07.toast_tap_raises_window 'Live banner click did not restore the original PanWatch window'
     $report.checks.d07_native_notification = 'PASS'
     $report.result = 'PASS'
     Stage 'complete'

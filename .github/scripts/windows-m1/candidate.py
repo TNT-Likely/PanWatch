@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows11-remote-candidate.json"
 GUEST = "windows-guest-check.json"
-IMAGES = {"remote-account-window.png", "d07-windows-shell-toast.png"}
-DIAGNOSTIC_IMAGES = {"d07-shell-center-diagnostic.png", "d07-remote-chooser-diagnostic.png"}
+IMAGES = {"remote-account-window.png"}
+DIAGNOSTIC_IMAGES = {"d07-remote-chooser-diagnostic.png"}
 ROLE = "windows11-x64-rc9-native-notification"
 SCOPE = "remote-native-notification"
 CHECKS = {
@@ -214,8 +214,8 @@ def verify_pass(report, manifest, guest):
     notice = report["d07"]
     require(notice["title"] == f"PanWatch QA D07 {manifest['run'][:8]}" and notice["baseline"] == 0
             and type(notice["notification_id"]) is int and notice["notification_id"] > 0
-            and notice["window_hidden_with_gateway"] is True and notice["window_hidden_at_shell_observation"] is True
-            and notice["shell_surface"] in {"windows-banner", "windows-notification-center"}
+            and notice["window_hidden_with_gateway"] is True and notice["do_not_disturb_off"] is True
+            and notice["toast_tap_raises_window"] is True
             and notice["in_app_target"] is True and notice["read_after_restart"] is True,
             "The guest did not prove native notification and in-app readback")
 
@@ -255,7 +255,7 @@ def verify_upstream(upstream_dir, report):
     ]
     account_gets = [
         index for index, (method, path, status) in enumerate(requests)
-        if method == "GET" and path == "/api/accounts" and 200 <= status < 300
+        if method == "GET" and path == "/api/portfolio/summary" and 200 <= status < 300
     ]
     require(len(account_writes) == 1 and len(account_gets) >= 2 and account_gets[-1] > account_writes[0],
             "Expected one HTTPS account write and repeated reads including after the write")

@@ -8,45 +8,43 @@ function Get-D07Cursor([string]$Path) {
     return -1
 }
 
-function Find-D07ShellToast([string]$Title, [int]$Seconds) {
+function Get-D07DndToggle {
     $rootElement = [Windows.Automation.AutomationElement]::RootElement
-    $condition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::NameProperty, $Title)
-    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
-    do {
-        $processIds = @(Get-Process -Name ShellExperienceHost, ShellHost, explorer -ErrorAction SilentlyContinue |
-            Where-Object SessionId -eq (Get-Process -Id $PID).SessionId | ForEach-Object Id)
-        try {
-            foreach ($shellWindow in $rootElement.FindAll([Windows.Automation.TreeScope]::Children,
-                    [Windows.Automation.Condition]::TrueCondition)) {
-                if ($shellWindow.Current.ProcessId -notin $processIds -or $shellWindow.Current.IsOffscreen) { continue }
-                foreach ($entry in $shellWindow.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
-                    if (-not $entry.Current.IsOffscreen) { return $entry }
-                }
-                $type = [Windows.Automation.AutomationElement]::ControlTypeProperty
-                $text = [Windows.Automation.PropertyCondition]::new($type, [Windows.Automation.ControlType]::Text)
-                foreach ($entry in $shellWindow.FindAll([Windows.Automation.TreeScope]::Descendants, $text)) {
-                    if (-not $entry.Current.IsOffscreen -and $entry.Current.Name.Contains($Title)) { return $entry }
-                }
+    $nameProperty = [Windows.Automation.AutomationElement]::NameProperty
+    $name = [Windows.Automation.PropertyCondition]::new($nameProperty, 'Do not disturb')
+    $settingsIds = @(Get-Process -Name SystemSettings -ErrorAction SilentlyContinue | ForEach-Object Id)
+    foreach ($settings in $rootElement.FindAll([Windows.Automation.TreeScope]::Children,
+            [Windows.Automation.Condition]::TrueCondition)) {
+        if ($settings.Current.IsOffscreen -or ($settings.Current.ProcessId -notin $settingsIds -and
+                $settings.Current.Name -cne 'Settings')) { continue }
+        foreach ($entry in $settings.FindAll([Windows.Automation.TreeScope]::Descendants, $name)) {
+            $toggle = $null
+            if ($entry.Current.IsEnabled -and -not $entry.Current.IsOffscreen -and
+                    $entry.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+                return [pscustomobject]@{ Toggle = $toggle; Window = $settings }
             }
-        } catch [Windows.Automation.ElementNotAvailableException] {}
-        Start-Sleep -Milliseconds 300
-    } while ([DateTime]::UtcNow -lt $deadline)
+        }
+    }
 }
 
-function Save-D07ShellCapture($Entry, [string]$File) {
-    $raw = $Entry.Current.BoundingRectangle
-    $target = [Drawing.Rectangle]::new([int]$raw.X, [int]$raw.Y, [int]$raw.Width, [int]$raw.Height)
-    $screen = [Windows.Forms.SystemInformation]::VirtualScreen
-    $area = [Drawing.Rectangle]::Intersect($target, $screen)
-    Require ($area.Width -ge 50 -and $area.Height -ge 15) 'Windows shell toast could not be captured'
-    $bitmap = [Drawing.Bitmap]::new($area.Width, $area.Height)
-    try {
-        $graphics = [Drawing.Graphics]::FromImage($bitmap)
-        try { $graphics.CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size) }
-        finally { $graphics.Dispose() }
-        $bitmap.Save((Join-Path $publish $File), [Drawing.Imaging.ImageFormat]::Png)
-    } finally { $bitmap.Dispose() }
+function Disable-D07DoNotDisturb {
+    Stage 'd07-verify-do-not-disturb-off'
+    Start-Process 'ms-settings:notifications'
+    $setting = Wait-For 'the Windows Notifications Do not disturb toggle' { Get-D07DndToggle } 18
+    if ($setting.Toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) {
+        $setting.Toggle.Toggle()
+    }
+    $confirmed = Wait-For 'the Windows Notifications Do not disturb toggle to read Off' {
+        $current = Get-D07DndToggle
+        if ($null -ne $current -and $current.Toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) {
+            $current
+        }
+    } 8
+    $window = $null
+    if ($confirmed.Window.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern, [ref]$window)) {
+        $window.Close()
+    }
+    Stage 'd07-do-not-disturb-off'
 }
 
 function Open-D07Inbox([Diagnostics.Process]$App) {
@@ -59,9 +57,8 @@ function Invoke-D07Notification([Diagnostics.Process]$App, [int]$GatewayId, [str
     $cursor = Join-Path $Profile "workspaces\$($Workspace.id)\notifications.cursor"
     $report.d07 = [ordered]@{
         title = $title; baseline = 0; window_hidden_with_gateway = $false
-        start_menu_aumid = $false; shell_surface = 'not-observed'; toast_tap_raises_window = $false
-        tap_attempted = $false; notification_id = -1; in_app_target = $false; read_after_restart = $false
-        window_hidden_at_shell_observation = $false; center_diagnostic_captured = $false
+        start_menu_aumid = $false; toast_tap_raises_window = $false
+        do_not_disturb_off = $true; notification_id = -1; in_app_target = $false; read_after_restart = $false
     }
     try {
         $report.d07.start_menu_aumid = [bool](Get-StartApps |
@@ -80,63 +77,22 @@ function Invoke-D07Notification([Diagnostics.Process]$App, [int]$GatewayId, [str
                 (Get-Process -Id $GatewayId -ErrorAction SilentlyContinue)) { $true }
     })
     $report.d07.window_hidden_with_gateway = $true
-    Stage 'd07-hidden-await-toast'
-    $entry = Find-D07ShellToast $title 36
-    $surface = 'windows-banner'
-    if ($null -eq $entry) {
-        Stage 'd07-notification-center-fallback'
-        [PanWatchCandidateWindow]::OpenNotificationCenter()
-        $entry = Find-D07ShellToast $title 12
-        $surface = 'windows-notification-center'
-        if ($null -eq $entry -and -not [PanWatchCandidateWindow]::IsWindowVisible($handle)) {
-            try {
-                $foreground = [PanWatchCandidateWindow]::GetForegroundWindow()
-                [uint32]$shellOwner = 0
-                [void][PanWatchCandidateWindow]::GetWindowThreadProcessId($foreground, [ref]$shellOwner)
-                $process = Get-Process -Id $shellOwner -ErrorAction SilentlyContinue
-                if ($process.ProcessName -in @('ShellExperienceHost', 'ShellHost')) {
-                    $shellCenter = [Windows.Automation.AutomationElement]::FromHandle($foreground)
-                    if ($shellCenter.Current.BoundingRectangle.Width -le 720) {
-                        Save-D07ShellCapture $shellCenter 'd07-shell-center-diagnostic.png'
-                        $report.d07.center_diagnostic_captured = $true
-                    }
-                }
-            } catch {}
+    Stage 'd07-live-banner-await-tap'
+    # The isolated QMP driver recognizes and taps the title on the live guest display.
+    # Do not open Notification Center or activate PanWatch while observing the click.
+    [void](Wait-For 'the original PanWatch window to return after the live banner click' {
+        $App.Refresh()
+        if ($App.HasExited) { throw 'Installed app exited before the live banner click' }
+        $foreground = [PanWatchCandidateWindow]::GetForegroundWindow()
+        if ($foreground -eq $handle -and [PanWatchCandidateWindow]::IsWindowVisible($handle)) {
+            [uint32]$owner = 0
+            [void][PanWatchCandidateWindow]::GetWindowThreadProcessId($foreground, [ref]$owner)
+            if ($owner -eq $App.Id) { $true }
         }
-    }
-    if ($null -ne $entry) {
-        Require (-not [PanWatchCandidateWindow]::IsWindowVisible($handle)) 'PanWatch was visible at the shell observation'
-        $report.d07.window_hidden_at_shell_observation = $true
-        $report.d07.shell_surface = $surface
-        Save-D07ShellCapture $entry 'd07-windows-shell-toast.png'
-        try {
-            $point = [Windows.Point]::new()
-            if ($entry.TryGetClickablePoint([ref]$point)) {
-                $report.d07.tap_attempted = $true
-                [PanWatchCandidateWindow]::Tap([int]$point.X, [int]$point.Y)
-            }
-            if ($report.d07.tap_attempted) {
-                $deadline = [DateTime]::UtcNow.AddSeconds(7)
-                do {
-                    [uint32]$owner = 0
-                    [void][PanWatchCandidateWindow]::GetWindowThreadProcessId(
-                        [PanWatchCandidateWindow]::GetForegroundWindow(), [ref]$owner)
-                    if ($owner -eq $App.Id -and [PanWatchCandidateWindow]::IsWindowVisible($handle)) {
-                        $report.d07.toast_tap_raises_window = $true
-                        break
-                    }
-                    Start-Sleep -Milliseconds 200
-                } while ([DateTime]::UtcNow -lt $deadline)
-            }
-        } catch [Windows.Automation.ElementNotAvailableException] {}
-    }
+    } 55)
+    $report.d07.toast_tap_raises_window = $true
+    Stage 'd07-live-banner-tap-restored'
     Stage 'd07-in-app-target'
-    if (-not $report.d07.toast_tap_raises_window) {
-        [void](Launch-App)
-        [void](Wait-For 'same workspace foreground after fallback relaunch' {
-            if ([PanWatchCandidateWindow]::IsWindowVisible($handle)) { Get-Window $App }
-        })
-    }
     $noticeId = Wait-For 'advanced authenticated native inbox cursor' {
         $value = Get-D07Cursor $cursor
         if ($value -gt 0) { $value }

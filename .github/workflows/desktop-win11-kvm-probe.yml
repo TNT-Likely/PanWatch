@@ -1,8 +1,8 @@
-name: Windows 11 LTSC RC9 native notification acceptance
+name: Windows 11 LTSC RC9 live notification tap acceptance
 
 on:
   push:
-    branches: [test/windows11-rc9-native-notification]
+    branches: [test/windows11-rc9-live-notification-tap]
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ jobs:
           (
             set -e
             sudo apt-get update -qq
-            sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso python3-pil acl netcat-openbsd
+            sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso python3-pil acl netcat-openbsd tesseract-ocr tesseract-ocr-eng
           ) > "$QA/private/host-packages.log" 2>&1 &
           packages=$!
           (
@@ -231,12 +231,18 @@ jobs:
               printf '%s\n' "$current_stage"
               reported_stage=$current_stage
             fi
-            if (( d07_armed == 0 )) && grep -aq "PANWATCH_CANDIDATE1 STAGE $run d07-hidden-await-toast" "$QA/private/client.serial"; then
+            if (( d07_armed == 0 )) && grep -aq "PANWATCH_CANDIDATE1 STAGE $run d07-live-banner-await-tap" "$QA/private/client.serial"; then
               d07_armed=1
               if "$QA/remote-venv/bin/python" "$M1_SCRIPTS/d07-fixture.py" --port "$host_port" \
                 --media "$QA/media" --work "$QA/upstream" --source "$PWD/production" --receipt "$QA/upstream/d07-arm.json" \
                 > "$QA/private/d07-arm.log" 2>&1; then
-                printf 'D07 production alert engine triggered once while original window is hidden.\n'
+                printf 'D07 production alert engine triggered with the original window hidden and Do not disturb off.\n'
+                if /usr/bin/python3 "$M1_SCRIPTS/d07-live-banner.py" "$QA/client.qmp" "$QA/private" "$QA/receipt" \
+                  "$M0_SCRIPTS/capture-guest.py" "$run" > "$QA/private/d07-live.log" 2>&1; then
+                  printf 'Clicked the exact synthetic title on a live Windows banner.\n'
+                else
+                  printf 'Live banner was not uniquely observed or could not be clicked.\n' >&2
+                fi
               else
                 printf 'D07 could not trigger the synthetic price rule; the guest timeout remains diagnostic.\n' >&2
                 printf 'fixture-arm-failed\n' > "$QA/receipt/d07-arm-failure.txt"
@@ -247,7 +253,13 @@ jobs:
               python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" collect \
                 --serial "$QA/private/client.serial" --manifest "$QA/media/candidate.json" \
                 --upstream "$QA/upstream" --output "$QA/receipt/guest" --timeout 5 || result=$?
-              if (( result != 0 )); then record_boot_failure; fi
+              if (( result == 0 )); then
+                jq -e --arg title "PanWatch QA D07 ${run:0:8}" \
+                  '.title == $title and .unique_bottom_right_match and .click_dispatched' \
+                  "$QA/receipt/d07-live-banner-host.json" >/dev/null
+              else
+                record_boot_failure
+              fi
               cleanup
               trap - EXIT
               exit "$result"
@@ -275,10 +287,10 @@ jobs:
             ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/windows11-remote-candidate.json
             ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/windows-guest-check.json
             ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-windows-shell-toast.png
-            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-shell-center-diagnostic.png
             ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-remote-chooser-diagnostic.png
             ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/d07-arm-failure.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/d07-live-banner-host.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/d07-live-banner-title.png
             ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/d07-upstream-result.json
             ${{ runner.temp }}/panwatch-windows11-rc9-d07/receipt/guest/windows11-remote-host-result.json
           if-no-files-found: warn
