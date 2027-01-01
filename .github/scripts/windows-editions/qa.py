@@ -90,7 +90,8 @@ def prepare_guest(harness, media, upstream, manifest):
     helpers = (
         baseline[baseline.index("function Require("):baseline.index("function Write-Frame(")]
         + baseline[baseline.index("function Stage("):baseline.index("function Wait-Control(")]
-        + baseline[baseline.index("function Activate("):baseline.index("function Open-Portfolio(")]
+        + baseline[baseline.index("function Activate("):baseline.index("function Get-Workspace(")]
+        + baseline[baseline.index("function Get-ResponseCode("):baseline.index("function Open-Portfolio(")]
         + baseline[baseline.index("function Assert-Watchlist("):baseline.index("function Choose-Remote(")]
         + baseline[baseline.index("function Open-Chooser("):baseline.index("function Check-PortConflict(")]
     )

@@ -86,6 +86,31 @@ function Open-Portfolio([Diagnostics.Process]$App, [string]$User, [string]$Passw
     [void](Wait-Control $App '^Add account$' 'Button')
 }
 
+function Read-WorkspacePreferences([string]$Profile) {
+    $path = Join-Path $Profile 'state\workspaces.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    try { $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing) }
+    catch [IO.FileNotFoundException] { return }
+    try {
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
+        try { return ($reader.ReadToEnd() | ConvertFrom-Json) }
+        finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Get-Workspace([string]$Profile, [string]$Mode) {
+    return Wait-For "persisted $Mode workspace" {
+        $prefs = Read-WorkspacePreferences $Profile
+        if ($prefs) {
+            $prefs.workspaces | Where-Object {
+                $_.id -eq $prefs.active -and $_.selection.mode -eq $Mode -and
+                ([int]$_.port -ge 1 -and [int]$_.port -le 65535)
+            } | Select-Object -First 1
+        }
+    }
+}
+
 function Choose-Remote([Diagnostics.Process]$App) {
     $selection = Wait-For 'the Full mode picker or the Lite remote workspace form' {
         foreach ($window in @(Get-VisibleOwnedWindows $App)) {
@@ -248,9 +273,8 @@ function Start-LocalFixture {
                 $poll.samples++
                 if (Get-Worker $app) { $poll.backend_seen = $true }
             }
-            $path = Join-Path $profile 'state\workspaces.json'
-            if (Test-Path -LiteralPath $path -PathType Leaf) {
-                $prefs = Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json
+            $prefs = Read-WorkspacePreferences $profile
+            if ($prefs) {
                 $prefs.workspaces | Where-Object {
                     $_.id -eq $prefs.active -and $_.selection.mode -eq 'local' -and
                     ([int]$_.port -ge 1 -and [int]$_.port -le 65535)
@@ -283,8 +307,21 @@ function Confirm-ExistingLocal([Diagnostics.Process]$App, $Workspace) {
 }
 
 function Choose-AndSeedRemote([Diagnostics.Process]$App, [string]$Profile) {
-    Choose-Remote $App
-    $remote = Get-Workspace $Profile 'remote'
+    $previous = Read-WorkspacePreferences $Profile
+    $priorActive = $null
+    if ($previous) {
+        $priorActive = $previous.workspaces | Where-Object id -eq $previous.active | Select-Object -First 1
+    }
+    Stage 'remote-submit'
+    try {
+        Choose-Remote $App
+        Stage 'remote-wait-persisted-workspace'
+        $remote = Get-Workspace $Profile 'remote'
+    } catch {
+        Record-RemoteSubmitDiagnostic $App $Profile $priorActive
+        throw
+    }
+    Stage 'remote-auth-and-account'
     [void](Assert-Loopback $remote)
     Setup-Login $App $remoteUser $remotePassword
     Assert-Watchlist $App
@@ -345,12 +382,14 @@ function Record-RestartDiagnostic([Diagnostics.Process]$App, [string]$Profile, $
         }
     } catch { $diagnostic.window_probe_exception = $_.Exception.GetType().Name }
     try {
-        $saved = Get-Content -LiteralPath (Join-Path $Profile 'state\workspaces.json') -Encoding UTF8 -Raw | ConvertFrom-Json
-        $workspace = $saved.workspaces | Where-Object id -eq $saved.active | Select-Object -First 1
-        $diagnostic.saved_mode = $workspace.selection.mode
-        $diagnostic.active_id_matches = $workspace.id -ceq $Expected.id
-        $diagnostic.saved_port_matches = $workspace.port -eq $Expected.port
-        $diagnostic.saved_remote_matches = $workspace.selection.origin -ceq $inputManifest.remote_origin
+        $saved = Read-WorkspacePreferences $Profile
+        if ($saved) {
+            $workspace = $saved.workspaces | Where-Object id -eq $saved.active | Select-Object -First 1
+            $diagnostic.saved_mode = $workspace.selection.mode
+            $diagnostic.active_id_matches = $workspace.id -ceq $Expected.id
+            $diagnostic.saved_port_matches = $workspace.port -eq $Expected.port
+            $diagnostic.saved_remote_matches = $workspace.selection.origin -ceq $inputManifest.remote_origin
+        }
     } catch { $diagnostic.preferences_probe_exception = $_.Exception.GetType().Name }
     if ($Expected.port) {
         try {
@@ -364,6 +403,40 @@ function Record-RestartDiagnostic([Diagnostics.Process]$App, [string]$Profile, $
         } catch { $diagnostic.loopback_probe_exception = $_.Exception.GetType().Name }
     }
     $report.restart_diagnostic = $diagnostic
+}
+
+function Record-RemoteSubmitDiagnostic([Diagnostics.Process]$App, [string]$Profile, $PriorActive) {
+    Record-RestartDiagnostic $App $Profile ([pscustomobject]@{ id = $PriorActive.id; port = 0 })
+    $report.remote_submit_diagnostic = $report.restart_diagnostic
+    $report.Remove('restart_diagnostic')
+    $diagnostic = $report.remote_submit_diagnostic
+    $diagnostic.prior_active_mode = $PriorActive.selection.mode
+    $diagnostic.preferences_opened_with_share_delete = $true
+    try {
+        $saved = Read-WorkspacePreferences $Profile
+        if ($saved -and $PriorActive) {
+            $retained = $saved.workspaces | Where-Object id -ceq $PriorActive.id | Select-Object -First 1
+            $diagnostic.prior_workspace_still_saved = $null -ne $retained
+            $diagnostic.prior_port_preserved = $null -ne $retained -and $retained.port -eq $PriorActive.port
+            $diagnostic.prior_id_still_active = $saved.active -ceq $PriorActive.id
+        }
+    } catch { $diagnostic.prior_workspace_probe_exception = $_.Exception.GetType().Name }
+    try {
+        $listeners = @(Get-NetTCPConnection -State Listen -OwningProcess $App.Id -ErrorAction SilentlyContinue |
+            Where-Object LocalAddress -eq '127.0.0.1' | Select-Object -First 3)
+        $diagnostic.owned_loopback_listener_count = $listeners.Count
+        $diagnostic.owned_http_listeners = @(
+            foreach ($listener in $listeners) {
+                $reply = [ordered]@{ saved_local_port = $null -ne $PriorActive -and $listener.LocalPort -eq $PriorActive.port }
+                $uri = "http://127.0.0.1:$($listener.LocalPort)"
+                try {
+                    $reply.root_status = Get-ResponseCode "$uri/"
+                    $reply.sessionless_health_status = Get-ResponseCode "$uri/_desktop/health"
+                } catch { $reply.probe_exception = $_.Exception.GetType().Name }
+                $reply
+            }
+        )
+    } catch { $diagnostic.owned_listener_probe_exception = $_.Exception.GetType().Name }
 }
 
 function Record-LocalStartDiagnostic([Diagnostics.Process]$App, [string]$Profile, $Poll) {
