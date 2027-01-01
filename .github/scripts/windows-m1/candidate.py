@@ -22,9 +22,9 @@ ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://10.0.2.100:8443"
 REPORT = "windows11-remote-candidate.json"
 GUEST = "windows-guest-check.json"
-IMAGES = {"remote-account-window.png"}
-ROLE = "windows11-x64-rc9-remote-only"
-SCOPE = "remote-only-native-desktop"
+IMAGES = {"remote-account-window.png", "remote-notification-window.png"}
+ROLE = "windows11-x64-rc9-d14"
+SCOPE = "native-windows-cloud-job-after-exit"
 CHECKS = {
     "windows_11_24h2_x64",
     "exact_nsis_and_resources",
@@ -34,6 +34,9 @@ CHECKS = {
     "remote_restart_account_readback",
     "remote_no_local_business_data",
     "native_app_and_gateway_quit_after_both_starts",
+    "authenticated_cloud_rule_before_exit",
+    "three_cloud_scans_and_one_notice_after_native_quit",
+    "native_inbox_reads_same_notice_after_reopen",
 }
 
 
@@ -109,6 +112,9 @@ def stage(args):
     upstream = load_asset(args.m0_scripts, "real-upstream")
     upstream.SERVICE_VERSION = args.version
     upstream.prepare(args.upstream, args.openssl)
+    leaf_der = subprocess.check_output(
+        [args.openssl, "x509", "-in", args.upstream / "server.pem", "-outform", "DER"],
+    )
     run = uuid.uuid4().hex
     receipt = dict(
         expected,
@@ -118,8 +124,13 @@ def stage(args):
         backend_sha256=backend_sha, launcher_sha256=launcher_sha,
         backend_name=args.backend_name, launcher_name=args.launcher_name,
         app_identifier=args.app_identifier, remote_ca_sha256=file_sha(args.upstream / "qa-ca.pem"),
-        remote_origin=ORIGIN, scope=SCOPE,
+        remote_origin=ORIGIN, scope=SCOPE, remote_leaf_sha256=hashlib.sha256(leaf_der).hexdigest(),
     )
+    control = {"run": run, "control_key": secrets.token_hex(24)}
+    for destination in (args.upstream, args.media):
+        path = destination / "d14-private.json"
+        save_json(path, control)
+        path.chmod(0o600)
     answer = (args.m0_scripts / "Autounattend.xml").read_text(encoding="utf-8")
     old = "'run-kvm-guest.ps1') -RemoteOnly;"
     require(answer.count(old) == 1 and answer.count("__EPHEMERAL_QA_PASSWORD__") == 2,
@@ -158,7 +169,7 @@ def serve(args):
     upstream = load_asset(args.m0_scripts, "real-upstream")
     upstream.BASELINE = resolved
     upstream.SERVICE_VERSION = manifest["version"]
-    upstream.serve(source, args.upstream.resolve())
+    upstream.serve(source, args.upstream.resolve(), load_asset(args.m0_scripts, "d14-schedule").run)
 
 
 def verify_capture(name, data):
@@ -319,6 +330,21 @@ def collect(args):
     print(f"Remote-only native Windows guest and direct upstream verification passed for {run}", flush=True)
 
 
+def collect_schedule(args):
+    manifest = read_json(args.manifest)
+    guest = read_json(args.guest)
+    verify_receipt_identity(guest, args.manifest, manifest["run"])
+    require(guest["result"] == "PASS" and guest["checks"] == dict.fromkeys(CHECKS, "PASS"),
+            "Guest did not complete the native remote scheduling scenario")
+    cloud_exit = int(args.cloud_exit.read_text().strip())
+    schedule = load_asset(args.m0_scripts, "d14-schedule")
+    result = schedule.verify_after_shutdown(args.upstream, manifest["run"], cloud_exit, guest)
+    save_json(args.output, {
+        "status": "PASS", "scope": SCOPE, "source_commit": manifest["source_commit"],
+        "run": manifest["run"], "manifest_sha256": file_sha(args.manifest), **result,
+    })
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--m0-scripts", required=True, type=Path, help="Directory of the established Windows M0 KVM scripts")
@@ -355,9 +381,12 @@ def main():
     write.add_argument("--manifest", required=True, type=Path)
     write.add_argument("--upstream", required=True, type=Path)
     write.add_argument("--output", required=True, type=Path)
+    schedule = commands.add_parser("schedule-result")
+    for name in ("manifest", "guest", "upstream", "cloud-exit", "output"):
+        schedule.add_argument(f"--{name}", required=True, type=Path)
     args = parser.parse_args()
     try:
-        {"stage": stage, "serve": serve, "collect": collect, "initial-write": collect_initial_write}[args.command](args)
+        {"stage": stage, "serve": serve, "collect": collect, "initial-write": collect_initial_write, "schedule-result": collect_schedule}[args.command](args)
     except (ValueError, OSError, TimeoutError) as error:
         print(f"Remote-only desktop QA failed: {error}", file=sys.stderr)
         sys.exit(1)

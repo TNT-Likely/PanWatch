@@ -15,9 +15,9 @@ $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
     protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-rc9-remote-only'
+    role = 'windows11-x64-rc9-d14'
     run = $run
-    scope = 'remote-only-native-desktop'
+    scope = 'native-windows-cloud-job-after-exit'
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
     result = 'FAIL'
     stage = 'starting'
@@ -296,6 +296,32 @@ function Choose-Remote([Diagnostics.Process]$App) {
     Activate (Wait-Control $App '^Open workspace$' 'Button')
 }
 
+function Invoke-CloudJson([string]$Path, [string]$Method = 'GET', $Data = $null, [string]$Token = '', [string]$Control = '') {
+    Require ($Path.StartsWith('/') -and -not $Path.StartsWith('//')) 'Cloud request path is not relative to the fixed HTTPS origin'
+    $request = [Net.HttpWebRequest]::Create($inputManifest.remote_origin + $Path)
+    $request.Proxy = $null
+    $request.Method = $Method
+    $request.AllowAutoRedirect = $false
+    [PanWatchCandidateWindow]::PinSyntheticCloudLeaf($request, $inputManifest.remote_leaf_sha256)
+    $request.Timeout = 7000
+    $request.ReadWriteTimeout = 7000
+    if ($Token) { $request.Headers['Authorization'] = "Bearer $Token" }
+    if ($Control) { $request.Headers['X-PanWatch-QA-Key'] = $Control }
+    if ($null -ne $Data) {
+        $encoded = [Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 8 -Compress))
+        $request.ContentType = 'application/json'
+        $request.ContentLength = $encoded.Length
+        $stream = $request.GetRequestStream()
+        try { $stream.Write($encoded, 0, $encoded.Length) } finally { $stream.Dispose() }
+    }
+    $response = $request.GetResponse()
+    try {
+        $reader = [IO.StreamReader]::new($response.GetResponseStream(), [Text.Encoding]::UTF8)
+        try { return ($reader.ReadToEnd() | ConvertFrom-Json) }
+        finally { $reader.Dispose() }
+    } finally { $response.Dispose() }
+}
+
 function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
     $worker = Get-Process -Id $WorkerId -ErrorAction SilentlyContinue
     Require ($null -ne $worker) 'The owned worker was absent before explicit quit'
@@ -389,11 +415,33 @@ try {
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
+
+    public static void PinSyntheticCloudLeaf(HttpWebRequest request, string expected) {
+        if (request.RequestUri.Scheme != "https" || request.RequestUri.Host != "10.0.2.100" ||
+            request.RequestUri.Port != 8443 || expected == null || expected.Length != 64) {
+            throw new InvalidOperationException("Invalid synthetic QA HTTPS endpoint or certificate pin.");
+        }
+        request.ServerCertificateValidationCallback = (sender, certificate, chain, errors) => {
+            if (certificate == null || (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None)
+                return false;
+            using (var leaf = new X509Certificate2(certificate))
+            using (var sha256 = SHA256.Create()) {
+                var now = DateTime.UtcNow;
+                return leaf.NotBefore.ToUniversalTime() <= now && now <= leaf.NotAfter.ToUniversalTime() &&
+                    String.Equals(BitConverter.ToString(sha256.ComputeHash(leaf.RawData)).Replace("-", ""),
+                        expected, StringComparison.OrdinalIgnoreCase);
+            }
+        };
+    }
 
     private const uint ByPosition = 0x400;
     private const uint DisabledOrGrayed = 0x3;
@@ -528,6 +576,8 @@ public static class PanWatchCandidateWindow {
     Require ($uri.Scheme -ceq 'https' -and $uri.Host -ceq '10.0.2.100' -and $uri.Port -eq 8443 -and
         -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment) 'Remote fixture must be the restricted QEMU forwarding address'
     $env:SSL_CERT_FILE = Join-Path $PSScriptRoot 'qa-ca.pem'
+    $d14Control = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'd14-private.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+    Require ($d14Control.run -ceq $run -and $d14Control.control_key -cmatch '^[a-f0-9]{48}$') 'Unexpected cloud scheduling control material'
     $remote = Launch-App
     Choose-Remote $remote
     $remoteWorkspace = Get-Workspace $remoteProfile 'remote'
@@ -545,8 +595,50 @@ public static class PanWatchCandidateWindow {
     Require ([string]::Equals($worker.ExecutablePath, $backend, [StringComparison]::OrdinalIgnoreCase)) 'Remote gateway is not the exact installed executable'
     $report.remote_account = $remoteAccount
     $report.checks.real_https_setup_and_account_write = 'PASS'
+    Stage 'remote-create-authenticated-cloud-rule'
+    $login = Invoke-CloudJson '/api/auth/login' 'POST' @{ username = $remoteUser; password = $remotePassword }
+    Require ($login.success -and $login.data.token) 'The cloud did not issue a real authenticated session'
+    $token = $login.data.token
+    $stockList = Invoke-CloudJson '/api/stocks' -Token $token
+    Require ($stockList.success) 'Cloud stock list unavailable'
+    $stock = @($stockList.data | Where-Object { $_.symbol -eq '600987' -and $_.market -eq 'CN' })
+    if ($stock.Count -eq 0) {
+        $added = Invoke-CloudJson '/api/stocks' 'POST' @{ symbol = '600987'; name = 'D14 synthetic test'; market = 'CN' } $token
+        Require ($added.success -and $added.data.id) 'Could not create the synthetic cloud stock'
+        $stock = @($added.data)
+    }
+    Require ($stock.Count -eq 1) 'Expected one synthetic stock for the scheduled task'
+    $ruleName = "QA RC9 Cloud alert $($run.Substring(0, 8))"
+    $rule = Invoke-CloudJson '/api/price-alerts' 'POST' @{
+        stock_id = [int]$stock[0].id
+        name = $ruleName
+        market_hours_mode = 'always'
+        repeat_mode = 'once'
+        notify_channel_ids = @()
+        condition_group = @{ items = @(@{ type = 'price'; op = '>='; value = 40 }) }
+    } $token
+    Require ($rule.success -and $rule.data.id) 'The authenticated cloud price-alert POST did not succeed'
+    $ruleId = [int]$rule.data.id
+    $report.checks.authenticated_cloud_rule_before_exit = 'PASS'
     Stage 'remote-native-menu-quit-first'
     Quit-Normally $remote $worker.ProcessId
+    Stage 'remote-cloud-scheduled-scans-with-no-desktop'
+    $exit = $report.quit_attempts[0]
+    $arm = Invoke-CloudJson '/__qa_d14/arm' 'POST' @{
+        run = $run; rule_id = $ruleId
+        app_pid = $exit.app_pid; worker_pid = $exit.worker_pid; app_exit_code = $exit.app_exit_code
+        app_running = $exit.app_running; worker_running = $exit.worker_running
+    } -Control $d14Control.control_key
+    Require ($arm.armed) 'The cloud rejected scheduling after normal desktop exit'
+    $completion = Wait-For 'three cloud scans and one notice while the desktop remains exited' {
+        $status = Invoke-CloudJson '/__qa_d14/state' -Control $d14Control.control_key
+        if ($status.ready) { return $status }
+    } -Seconds 45
+    Require ($completion.scans.Count -eq 3 -and $completion.state_after_scans.hit_ids.Count -eq 1 -and
+        $completion.state_after_scans.notices.Count -eq 1 -and $completion.state_after_scans.rule_id -eq $ruleId) 'The cloud scheduler did not create exactly one result'
+    $noticeId = [int]$completion.state_after_scans.notices[0].id
+    $report.d14 = [ordered]@{ rule_id = $ruleId; notification_id = $noticeId; native_inbox_read = $false }
+    $report.checks.three_cloud_scans_and_one_notice_after_native_quit = 'PASS'
 
     Stage 'remote-restart-readback'
     $remote = Launch-App
@@ -560,6 +652,12 @@ public static class PanWatchCandidateWindow {
     Require ($restartedWorker.ProcessId -ne $worker.ProcessId -and
         [string]::Equals($restartedWorker.ExecutablePath, $backend, [StringComparison]::OrdinalIgnoreCase)) 'A different installed gateway process did not start'
     $report.checks.remote_restart_account_readback = 'PASS'
+    Stage 'remote-native-notification-inbox'
+    Activate (Wait-Control $remote '^Notifications: \d+ unread$' 'Button')
+    [void](Wait-Control $remote ([Regex]::Escape($ruleName)) 'Button')
+    Capture-Window $remote 'remote-notification-window.png'
+    $report.d14.native_inbox_read = $true
+    $report.checks.native_inbox_reads_same_notice_after_reopen = 'PASS'
     Stage 'remote-native-menu-quit-after-restart'
     Quit-Normally $remote $restartedWorker.ProcessId
     Assert-RemoteProfile $remoteProfile $reopened

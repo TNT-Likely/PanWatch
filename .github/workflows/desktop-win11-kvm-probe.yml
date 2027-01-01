@@ -1,15 +1,15 @@
-name: Windows 11 LTSC RC9 native remote workspace acceptance
+name: Windows 11 LTSC RC9 cloud task after native exit
 
 on:
   push:
-    branches: [test/windows11-desktop-rc9-remote]
+    branches: [test/windows11-desktop-rc9-d14]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-rc9-remote-${{ github.ref }}
+  group: windows11-ltsc-desktop-rc9-d14-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-rc9-remote"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc9-d14"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
@@ -115,7 +115,16 @@ jobs:
           xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
           qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
           cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$QA/ovmf-vars.fd"
-      - name: Install Windows 11 and run the candidate through its normal desktop UI
+      - name: Preflight the exact cloud control before starting a guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          "$QA/remote-venv/bin/python" "$M0_SCRIPTS/d14-host-preflight.py" \
+            --source "$PWD/production" --commit "$SOURCE_COMMIT" \
+            --work "$QA/private/cloud-preflight" --output "$QA/receipt/d14-host-preflight.json" \
+            --candidate "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS"
+      - name: Install Windows 11 and run the cloud task through the native application
         shell: bash
         run: |
           set -euo pipefail
@@ -125,21 +134,40 @@ jobs:
           tpm_pid=$!
           vm_pid=
           upstream_pid=
+          mkfifo "$QA/private/cloud-control"
+          exec 9<>"$QA/private/cloud-control"
           cleanup() {
             if [[ -n "$vm_pid" ]]; then kill "$vm_pid" 2>/dev/null || true; wait "$vm_pid" 2>/dev/null || true; fi
-            if [[ -n "$upstream_pid" ]]; then kill "$upstream_pid" 2>/dev/null || true; wait "$upstream_pid" 2>/dev/null || true; fi
+            if [[ -n "$upstream_pid" ]]; then
+              printf 'stop\n' >&9 || true
+              for _ in {1..60}; do
+                if ! kill -0 "$upstream_pid" 2>/dev/null; then break; fi
+                sleep .2
+              done
+              cloud_exit=0
+              if kill -0 "$upstream_pid" 2>/dev/null; then
+                kill "$upstream_pid" 2>/dev/null || true
+                wait "$upstream_pid" 2>/dev/null || true
+                cloud_exit=124
+              else
+                wait "$upstream_pid" || cloud_exit=$?
+              fi
+              printf '%s\n' "$cloud_exit" > "$QA/private/cloud-exit.txt"
+            fi
             kill "$tpm_pid" 2>/dev/null || true
           }
           trap cleanup EXIT
           "$QA/remote-venv/bin/python" "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" serve \
             --source "$PWD/production" --manifest "$QA/media/candidate.json" \
-            --upstream "$QA/upstream" > "$QA/private/upstream.log" 2>&1 &
+            --upstream "$QA/upstream" <&9 > "$QA/private/upstream.log" 2>&1 &
           upstream_pid=$!
           host_port=
           for _ in {1..80}; do
             kill -0 "$upstream_pid"
-            if [[ -s "$QA/upstream/host-endpoint.json" ]]; then
-              host_port=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$QA/upstream/host-endpoint.json")
+            if [[ -s "$QA/private/upstream.log" ]]; then
+              host_port=$(sed -n 's/^M0_LISTENER=\([0-9][0-9]*\)$/\1/p' "$QA/private/upstream.log" | head -n 1)
+            fi
+            if [[ "$host_port" =~ ^[0-9]+$ ]]; then
               if curl -fsS --noproxy '*' --max-time 2 --cacert "$QA/upstream/qa-ca.pem" \
                 "https://127.0.0.1:$host_port/api/health" >/dev/null; then break; fi
             fi
@@ -245,6 +273,15 @@ jobs:
           record_boot_failure
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
           exit 1
+      - name: Corroborate the D14 guest against persisted cloud state after shutdown
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" schedule-result \
+            --manifest "$QA/media/candidate.json" --guest "$QA/receipt/guest/windows11-remote-candidate.json" \
+            --upstream "$QA/upstream" --cloud-exit "$QA/private/cloud-exit.txt" \
+            --output "$QA/receipt/d14-windows11-cloud-evidence.json"
       - name: Preserve independent proof of the initial remote write
         if: always()
         shell: bash
@@ -258,18 +295,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-rc9-remote-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-client-desktop-rc9-d14-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/windows11-remote-upstream-write.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/windows11-remote-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc9-remote/receipt/guest/windows11-remote-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/windows11-remote-upstream-write.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/d14-host-preflight.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/d14-windows11-cloud-evidence.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/windows11-remote-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/remote-notification-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc9-d14/receipt/guest/windows11-remote-host-result.json
           if-no-files-found: warn
           retention-days: 7

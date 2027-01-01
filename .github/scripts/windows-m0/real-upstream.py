@@ -107,13 +107,13 @@ class RequestReceipt:
         await self.app(scope, receive, tracked_send)
 
 
-def serve(source, work):
+def serve(source, work, scheduled_fixture=None):
     require(not (source / ".env").exists(), "Use a clean export that contains no .env")
     # Additional test workflow files are fine; the production API and support modules
     # must have precisely the contents at the tested application's source commit.
     paths = (
         "server.py", "server.json", "VERSION", "requirements-runtime.txt", "src",
-        "packages", "desktop/m0/m0_http.py",
+        "packages", "desktop/m0/m0_http.py", "desktop/m0/test_desktop_scheduled_alert.py",
     )
     subprocess.run(["git", "-C", source, "diff", "--exit-code", BASELINE, "--", *paths],
                    check=True, stdout=subprocess.DEVNULL)
@@ -145,6 +145,9 @@ def serve(source, work):
     sys.addaudithook(offline_socket_guard)
     import uvicorn
     from server import app
+    if scheduled_fixture is not None:
+        scheduled_fixture(app, work, RequestReceipt)
+        return
     from src.platform.persistence.database import SessionLocal
     from src.platform.persistence.models import AnalysisHistory
 
