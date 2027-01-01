@@ -1,4 +1,4 @@
-name: RC6 Windows Server frozen backup preflight
+name: RC6 Windows Server installed worker HTTP preflight
 
 on:
   push:
@@ -50,8 +50,8 @@ jobs:
           @{ os = $os.Caption; windows_build = $os.BuildNumber; product_type = $os.ProductType
              filesystem = $disk.FileSystem; architecture = $env:PROCESSOR_ARCHITECTURE; validator_cpython = '3.11.16'
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'evidence/runner.json') -Encoding utf8
-          uv pip install --python $python sqlalchemy pydantic pyyaml zstandard
-      - name: Resolve exact paired artifacts and audit both portable inputs
+          uv pip install --python $python zstandard
+      - name: Resolve and verify the exact paired release artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -64,7 +64,6 @@ jobs:
             '--output', (Join-Path $work 'inputs'), '--receipt', (Join-Path $work 'evidence/build-provenance.json')
           )
           & $python .github/scripts/windows-backup-preflight/artifact-inputs.py @fetch
-          & $python .github/scripts/windows-backup-preflight/preflight.py audit --work (Join-Path $work 'private/audit') --receipt (Join-Path $work 'evidence/fixture-audit.json')
       - name: Install the registered current-user RC6 NSIS build
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -97,28 +96,27 @@ jobs:
             '--output', (Join-Path $work 'evidence/installed-windows-candidate.json')
           )
           & $python desktop/packaging/windows/verify_candidate.py @verify
-      - name: Run backup, restoration and recovery through the installed frozen backend
+      - name: Compare installed worker HTTP, loopback authorization and clean shutdown
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $work = $env:QA_RC6_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
           $probe = @(
-            '--work', (Join-Path $work 'private/exact-frozen'), '--receipt', (Join-Path $work 'evidence/frozen-preflight.json'),
-            '--source', (Get-Location).Path, '--install', $env:QA_INSTALLED_RC6, '--inputs', (Join-Path $work 'inputs'),
+            '--work', (Join-Path $work 'private/worker-http'), '--receipt', (Join-Path $work 'evidence/worker-http.json'),
+            '--install', $env:QA_INSTALLED_RC6,
             '--provenance', (Join-Path $work 'evidence/build-provenance.json'),
             '--installed-metadata', (Join-Path $work 'evidence/installed-windows-candidate.json'),
-            '--fixture-audit', (Join-Path $work 'evidence/fixture-audit.json')
+            '--published-metadata', (Join-Path $work 'inputs/windows/windows-candidate.json')
           )
-          & $python .github/scripts/windows-backup-preflight/preflight.py run @probe
+          & $python .github/scripts/windows-backup-preflight/worker-http.py @probe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-backup-rc6-preflight
+          name: windows-rc6-worker-http-diagnostic
           path: |
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/runner.json
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/build-provenance.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/fixture-audit.json
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/installed-windows-candidate.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/frozen-preflight.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-http.json
           if-no-files-found: warn
           retention-days: 7
