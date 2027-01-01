@@ -1,17 +1,15 @@
-param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$OutputRoot)
+param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)][long]$ProducerArtifact,
+      [Parameter(Mandatory)][long]$ProducerRun, [Parameter(Mandatory)][string]$ExpectedManifest)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$source = '2900a7dd7d9e48ae7e063ef65452fabdb404cada'
-$version = '0.2.0-rc.2'
-$installerSha = '3bc82de382fdb86ea5ee9e5815b2bd4dc3bfd1f20e0b93e64cd40e042de18283'
-$launcherSha = '7d0793a51c1cced57c5458ced54a28ad4fe20826742221029c564ee5ec5d3d56'
-$backendSha = '1ea2ebd3c688b13dc58440c5554a24c9f19b50835c8745222ac8e71b33c7e47a'
+$source = 'ba3f8a301011293964bbfe8addde346dca0dd7cd'
+$version = '0.2.0-rc.3'
 $report = [ordered]@{
     os = (Get-CimInstance Win32_OperatingSystem).Caption
     version = $version
     source_commit = $source
-    original_artifact = 18404028503
-    original_build_run = 53143646423
+    original_artifact = $ProducerArtifact
+    original_build_run = $ProducerRun
 }
 New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null
 $work = Join-Path $env:RUNNER_TEMP ('panwatch-host-probe-' + [Guid]::NewGuid().ToString('N'))
@@ -150,25 +148,36 @@ function Get-WindowState([Diagnostics.Process]$Process) {
 }
 
 function Invoke-Probe([string]$Name) {
+    $desktop = $Name -in @('native_launcher', 'native_reopen')
+    $profile = if ($desktop) { Join-Path $work 'native-profile' } else { Join-Path $work $Name }
     $port = New-ProbePort
-    $profile = Join-Path $work $Name
     $id = [Guid]::NewGuid().ToString()
     $environment = @{ APP_VERSION = $version }
     $category = [ordered]@{mode=$Name}
     New-Item -ItemType Directory -Path (Join-Path $profile 'state') -Force | Out-Null
     $seedFile = Join-Path $profile 'state/workspaces.json'
-    $desktop = $Name -eq 'native_launcher'
     $launchSession = ''
     $target = '/api/health'
     if ($desktop) {
-        $seed = @{version=1;active=$id;workspaces=@(@{id=$id;selection=@{mode='local'};port=$port})}
-        [IO.File]::WriteAllText($seedFile, ($seed | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        if ($Name -eq 'native_launcher') {
+            $seed = @{version=1;active=$id;workspaces=@(@{id=$id;selection=@{mode='local'};port=$port})}
+            [IO.File]::WriteAllText($seedFile, ($seed | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        } else {
+            $savedBefore = Get-Content -LiteralPath $seedFile -Raw | ConvertFrom-Json
+            $id = [string]$savedBefore.active
+            $port = [int]$savedBefore.workspaces[0].port
+        }
         $process = Start-Probe $launcher @('--desktop-test-profile',$profile) $profile $environment
         $target = '/'
     } else {
+        $assetArgument = $assets
+        if ($Name -eq 'direct_production_verbatim') {
+            $slash = [char]92
+            $assetArgument = [string]$slash + $slash + "?" + $slash + $assets
+        }
         $arguments = @('--data-dir',(Join-Path $profile 'data'),'--port',[string]$port,
-                       '--controlled-shutdown','--static-dir',$assets)
-        if ($Name -eq 'direct_production') {
+                       '--controlled-shutdown','--static-dir',$assetArgument)
+        if ($Name -ne 'direct_nonproduction') {
             $launchSession = [Guid]::NewGuid().ToString('N')
             $environment['PANWATCH_DESKTOP_RUNTIME'] = '1'
             $environment['PANWATCH_DESKTOP_SESSION'] = $launchSession
@@ -205,6 +214,14 @@ function Invoke-Probe([string]$Name) {
         $category.db_created = Test-Path -LiteralPath (Join-Path $profile 'data/panwatch.db')
         if ($desktop) {
             $category.window = Get-WindowState $process
+            if ($category.readiness.status -eq 200) {
+                $windowDeadline = [DateTime]::UtcNow.AddSeconds(12)
+                while ($category.window.kind -ne 'main' -and -not $process.HasExited -and
+                       [DateTime]::UtcNow -lt $windowDeadline) {
+                    Start-Sleep -Milliseconds 350
+                    $category.window = Get-WindowState $process
+                }
+            }
             $saved = Get-Content -LiteralPath $seedFile -Raw | ConvertFrom-Json
             $category.same_saved_workspace = ($saved.active -ceq $id -and $saved.workspaces[0].port -eq $port)
             $listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue
@@ -234,6 +251,19 @@ try {
     Add-Type -Path (Join-Path $PSScriptRoot 'desktop-lite-full-diagnostic-window.cs')
     $candidate = @(Get-ChildItem -LiteralPath $InputRoot -Filter 'PanWatch-Full-Windows-x64-setup.exe' -File -Recurse)
     Require ($candidate.Count -eq 1) 'expected_one_full_installer'
+    $manifestFile = Join-Path $candidate[0].DirectoryName 'windows-candidate.json'
+    Require ($ExpectedManifest -cmatch '^[0-9a-f]{64}$' -and
+        (Hash-File $manifestFile) -ceq $ExpectedManifest) 'authenticated_producer_manifest_mismatch'
+    $report.producer_manifest_sha256 = $ExpectedManifest
+    $artifact = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Require ($artifact.source_commit -ceq $source -and $artifact.version -ceq $version -and
+        $artifact.os -ceq 'windows' -and $artifact.arch -ceq 'x86_64' -and $artifact.edition -ceq 'full' -and
+        $artifact.signed -eq $false) 'unexpected_producer_candidate_identity'
+    $installerSha = $artifact.assets.'PanWatch-Full-Windows-x64-setup.exe'
+    $launcherSha = $artifact.launcher_sha256
+    $backendSha = $artifact.backend_sha256
+    Require (($installerSha -cmatch '^[0-9a-f]{64}$') -and ($launcherSha -cmatch '^[0-9a-f]{64}$') -and
+        ($backendSha -cmatch '^[0-9a-f]{64}$')) 'producer_hashes_invalid'
     Require ((Hash-File $candidate[0].FullName) -ceq $installerSha) 'full_installer_hash_mismatch'
     $report.installer_sha256 = $installerSha
     $report.stage = 'install'
@@ -244,7 +274,7 @@ try {
     Require ($setup.ExitCode -eq 0) 'nsis_failed'
     $identity = Get-Content -LiteralPath (Join-Path $installed 'identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Require ($identity.source_commit -ceq $source -and $identity.version -ceq $version -and
-        $identity.edition -ceq 'full') 'installed_identity_mismatch'
+        $identity.edition -ceq 'full' -and $identity.frontend_sha256 -ceq $artifact.frontend_sha256) 'installed_identity_mismatch'
     $launcher = Join-Path $installed 'PanWatch.exe'
     $backend = Join-Path $installed 'backend/panwatch-m0.exe'
     $assets = Join-Path $installed 'static'
@@ -253,7 +283,7 @@ try {
     $report.launcher_sha256 = $launcherSha
     $report.backend_sha256 = $backendSha
     $report.index_sha256 = $indexSha
-    foreach ($name in @('direct_nonproduction','direct_production','native_launcher')) {
+    foreach ($name in @('direct_nonproduction','direct_production','direct_production_verbatim','native_launcher','native_reopen')) {
         $report.stage = $name
         $report[$name] = Invoke-Probe $name
     }

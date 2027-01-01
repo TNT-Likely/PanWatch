@@ -1,4 +1,4 @@
-name: RC2 Windows Full launcher diagnostic
+name: RC3 Windows Full launcher diagnostic
 
 on:
   push:
@@ -21,27 +21,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download the original RC2 candidate artifact
+      - name: Download the original RC3 candidate artifact
         uses: actions/download-artifact@v4
         with:
-          artifact-ids: 18404028503
-          run-id: 53143646423
+          artifact-ids: 18407380068
+          run-id: 53150318042
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/panwatch-rc2-input
+          path: ${{ runner.temp }}/panwatch-rc3-input
       - name: Run the exact installed Full diagnostic
         shell: pwsh
         run: |
-          ./.github/scripts/desktop-lite-full-host-diagnostic.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc2-input" -OutputRoot "$env:RUNNER_TEMP/panwatch-rc2-diagnostic"
+          ./.github/scripts/desktop-lite-full-host-diagnostic.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc3-input" -OutputRoot "$env:RUNNER_TEMP/panwatch-rc3-diagnostic" -ProducerArtifact 18407380068 -ProducerRun 53150318042 -ExpectedManifest 3ee05d5d748ec1b0e672521b87dcac48c0448d90172554183a99d199702b1b9a
       - name: Measure Winsock default loopback rebind
         if: ${{ always() }}
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/panwatch-rc2-diagnostic" | Out-Null
-          ./.github/scripts/desktop-lite-full-winsock-diagnostic.ps1 -Report "$env:RUNNER_TEMP/panwatch-rc2-diagnostic/winsock-rebind.json"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/panwatch-rc3-diagnostic" | Out-Null
+          ./.github/scripts/desktop-lite-full-winsock-diagnostic.ps1 -Report "$env:RUNNER_TEMP/panwatch-rc3-diagnostic/winsock-rebind.json"
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: rc2-windows-host-diagnostic-receipts
-          path: ${{ runner.temp }}/panwatch-rc2-diagnostic/*.json
+          name: rc3-windows-host-diagnostic-receipts
+          path: ${{ runner.temp }}/panwatch-rc3-diagnostic/*.json
           if-no-files-found: error
           retention-days: 3
