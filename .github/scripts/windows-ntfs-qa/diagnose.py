@@ -12,7 +12,8 @@ from contextlib import closing
 from zipfile import ZIP_DEFLATED, ZipFile
 
 PRODUCTION = "48e0ef3bf33b8f1281c3d40a531f8d8c15fe6b82"
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "desktop/m0"))
+source_module_root = os.environ.get("PANWATCH_NTFS_SOURCE_PATH", str(Path(__file__).resolve().parents[3] / "desktop/m0"))
+sys.path.insert(0, source_module_root)
 import data_backup
 
 
@@ -113,12 +114,13 @@ if __name__ == "__main__":
     work.mkdir()
     results = {
         "role": "windows-server-x64-ntfs-diagnostic",
-        "production_commit": PRODUCTION,
+        "production_commit": os.environ.get("PANWATCH_NTFS_SOURCE_COMMIT", PRODUCTION),
         "python": platform.python_version(),
         "architecture": platform.machine(),
         "sqlite_version": sqlite3.sqlite_version,
         "windows_build": sys.getwindowsversion().build,
         "source_module_sha256": hashlib.sha256(Path(data_backup.__file__).read_bytes()).hexdigest(),
+        "source_module_lf_sha256": hashlib.sha256(Path(data_backup.__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
         "checks": measure(work),
     }
     print(json.dumps(results, indent=2))

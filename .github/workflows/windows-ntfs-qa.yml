@@ -13,6 +13,8 @@ jobs:
     timeout-minutes: 15
     env:
       PRODUCTION_COMMIT: 48e0ef3bf33b8f1281c3d40a531f8d8c15fe6b82
+      BACKUP_FIX_COMMIT: 0d28da026b322a484bcd407c52e17027baeee669
+      BACKUP_FIX_SHA256: ece71c7098d1eaae74d20d7c35202eb5be88d4e5497728ea819369269a58e0bf
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     defaults:
@@ -22,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: astral-sh/setup-uv@v7
         with:
           version: 0.12.17
@@ -53,15 +55,36 @@ jobs:
           uv venv --python 3.11.16 "$work/venv"
           $python = Join-Path $work 'venv/Scripts/python.exe'
           & $python .github/scripts/windows-ntfs-qa/diagnose.py (Join-Path $work 'cpython') (Join-Path $work 'evidence/cpython-ntfs.json')
-      - name: Run unchanged source backup tests with synthetic data
+      - name: Apply the exact Windows sync patch in scratch and test junctions
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_NTFS_ROOT
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          $scratch = Join-Path $work 'patched-source'
+          $modules = Join-Path $scratch 'desktop/m0'
+          New-Item -ItemType Directory $modules | Out-Null
+          & $python -c 'import pathlib,subprocess,sys; m=pathlib.Path(sys.argv[2]); [(m/name).write_bytes(subprocess.check_output(["git","show",f"{sys.argv[1]}:desktop/m0/{name}"])) for name in ("data_backup.py","test_data_backup.py")]' $env:PRODUCTION_COMMIT $modules
+          git -C $scratch init --quiet
+          $patch = Join-Path (Get-Location).Path '.github/scripts/windows-ntfs-qa/windows-sync-under-test.patch'
+          git -C $scratch -c core.autocrlf=false apply --unidiff-zero $patch
+          $fixed = Join-Path $modules 'data_backup.py'
+          if ((Get-FileHash -LiteralPath $fixed).Hash.ToLowerInvariant() -cne $env:BACKUP_FIX_SHA256) {
+            throw 'The isolated patched backup module does not match the reviewed product commit bytes'
+          }
+          $env:PANWATCH_NTFS_SOURCE_PATH = $modules
+          $env:PANWATCH_NTFS_SOURCE_COMMIT = $env:BACKUP_FIX_COMMIT
+          & $python .github/scripts/windows-ntfs-qa/diagnose.py (Join-Path $work 'patched-logic') (Join-Path $work 'evidence/patched-ntfs.json')
+          & $python .github/scripts/windows-ntfs-qa/junctions.py (Join-Path $work 'owned-junctions') (Join-Path $work 'evidence/ntfs-junctions.json')
+      - name: Run the unchanged backup tests against the isolated sync patch
         continue-on-error: true
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $work = $env:QA_NTFS_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
           uv pip install --python $python pytest sqlalchemy pydantic pyyaml
-          $env:PYTHONPATH = ((Get-Location).Path + [IO.Path]::PathSeparator + (Join-Path (Get-Location).Path 'desktop/m0'))
-          & $python -m pytest -q desktop/m0/test_data_backup.py --basetemp (Join-Path $work 'pytest-temp') --junitxml (Join-Path $work 'evidence/source-tests.xml') |
+          $modules = Join-Path $work 'patched-source/desktop/m0'
+          $env:PYTHONPATH = ($modules + [IO.Path]::PathSeparator + (Get-Location).Path)
+          & $python -m pytest -q (Join-Path $modules 'test_data_backup.py') --basetemp (Join-Path $work 'pytest-temp') --junitxml (Join-Path $work 'evidence/source-tests.xml') |
             Tee-Object -FilePath (Join-Path $work 'evidence/source-tests.log')
       - uses: actions/upload-artifact@v4
         if: always()
@@ -71,6 +94,8 @@ jobs:
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/runner.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/win32-ntfs.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/cpython-ntfs.json
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/patched-ntfs.json
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/ntfs-junctions.json
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/source-tests.xml
             ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/source-tests.log
           if-no-files-found: warn
