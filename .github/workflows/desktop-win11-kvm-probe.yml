@@ -54,8 +54,14 @@ jobs:
               os.close(fcntl.ioctl(kvm,0xAE01,0))
               print("KVM API 12 opened a hardware-accelerated guest")
           PY
-          /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
-            "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json"
+          echo "67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68  $QA/microsoft.iso" | sha256sum -c -
+          (
+            mkdir -p "$QA/original-media"
+            sudo mount -t udf -o loop,ro,nodev,nosuid,noexec "$QA/microsoft.iso" "$QA/original-media"
+            trap 'sudo umount "$QA/original-media"' EXIT
+            /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
+              "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json" "$QA/original-media"
+          )
           installer=$(find "$QA/baseline" -type f -name '*-setup.exe' -print -quit)
           test -n "$installer"
           cp "$installer" "$QA/media/PanWatch-M0-setup.exe"

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import sys
 
 SOURCE_SHA256 = "67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68"
@@ -21,18 +20,13 @@ def digest(path):
 
 
 def main():
-    source, target, evidence = map(Path, sys.argv[1:])
+    source, target, evidence, mounted = map(Path, sys.argv[1:])
     if target.exists() or source.stat().st_size != MEDIA_SIZE or digest(source) != SOURCE_SHA256:
         raise SystemExit("Original Microsoft ISO size or SHA-256 mismatch, or target already exists")
-    boot = "/efi/microsoft/boot"
-    for name in ("efisys.bin", "efisys_noprompt.bin", "cdboot_noprompt.efi"):
-        subprocess.run(
-            ["xorriso", "-osirrox", "on", "-indev", source, "-extract", f"{boot}/{name}", target.parent / name],
-            check=True,
-        )
-    original = (target.parent / "efisys.bin").read_bytes()
-    replacement = (target.parent / "efisys_noprompt.bin").read_bytes()
-    loader = (target.parent / "cdboot_noprompt.efi").read_bytes()
+    boot = mounted / "efi/microsoft/boot"
+    original = (boot / "efisys.bin").read_bytes()
+    replacement = (boot / "efisys_noprompt.bin").read_bytes()
+    loader = (boot / "cdboot_noprompt.efi").read_bytes()
     if len(original) != 1474560 or len(replacement) != len(original) or not loader.startswith(b"MZ") or loader not in replacement:
         raise SystemExit("Missing the original Microsoft-signed alternate EFI boot image")
     with source.open("rb") as media:
