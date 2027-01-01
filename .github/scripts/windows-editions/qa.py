@@ -89,7 +89,9 @@ def prepare_guest(harness, media, upstream, manifest):
     baseline = (m1 / "run-candidate-guest.ps1").read_text(encoding="utf-8-sig")
     helpers = (
         baseline[baseline.index("function Require("):baseline.index("function Write-Frame(")]
-        + baseline[baseline.index("function Stage("):baseline.index("function Choose-Remote(")]
+        + baseline[baseline.index("function Stage("):baseline.index("function Wait-Control(")]
+        + baseline[baseline.index("function Activate("):baseline.index("function Open-Portfolio(")]
+        + baseline[baseline.index("function Assert-Watchlist("):baseline.index("function Choose-Remote(")]
         + baseline[baseline.index("function Open-Chooser("):baseline.index("function Check-PortConflict(")]
     )
     csharp = baseline[baseline.index("    Add-Type -AssemblyName UIAutomationClient"):]
@@ -194,6 +196,18 @@ def collect(args):
     for name, data in selected.items():
         # Only console-independent synthetic UI captures and bounded structured JSON are staged.
         (args.output / name).write_bytes(data)
+    if result != "PASS" and (args.upstream / "requests.jsonl").is_file():
+        requests = [json.loads(line) for line in (args.upstream / "requests.jsonl").read_text().splitlines()]
+        routes = {
+            "version_probes": ("GET", "/api/version"),
+            "auth_setup": ("POST", "/api/auth/setup"),
+            "account_writes": ("POST", "/api/accounts"),
+            "portfolio_reads": ("GET", "/api/portfolio/summary"),
+        }
+        write_json(args.output / "host-request-counts.json", {
+            key: sum((method, path) == route and 200 <= status < 300 for method, path, status in requests)
+            for key, route in routes.items()
+        })
     require(result == "PASS", f"Windows {scenario} stopped at {report.get('stage')}")
     guest = json.loads(selected[GUEST].decode("utf-8-sig"))
     require(guest["accepted"] is True and guest["architecture"] == 9 and guest["product_type"] == 1

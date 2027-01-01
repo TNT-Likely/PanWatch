@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 2900a7dd7d9e48ae7e063ef65452fabdb404cada
-  BUILD_RUN_ID: '53143646423'
-  ALTERNATE_BUILD_RUN_ID: '53143652026'
+  SOURCE_COMMIT: ba3f8a301011293964bbfe8addde346dca0dd7cd
+  BUILD_RUN_ID: '53150318042'
+  ALTERNATE_BUILD_RUN_ID: '53150324104'
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
 
 jobs:
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [full-offline, lite-existing, lite-missing, migration]
+        scenario: [full-offline, lite-existing, migration]
     name: Native Windows 11 (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}

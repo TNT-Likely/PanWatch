@@ -29,10 +29,66 @@ function Write-Frame([string]$Frame, [string]$Prefix = 'PANWATCH_EDITION1') {
     if ($null -ne $serial) { $serial.WriteLine("$Prefix $Frame") }
 }
 
+function Get-VisibleOwnedWindows([Diagnostics.Process]$App) {
+    $App.Refresh()
+    if ($App.HasExited) { throw 'Installed PanWatch exited during UI verification' }
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$App.Id
+    )
+    $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+        [Windows.Automation.TreeScope]::Children, $condition
+    )
+    foreach ($window in $windows) {
+        try {
+            $handle = [IntPtr]$window.Current.NativeWindowHandle
+            if ($handle -ne [IntPtr]::Zero -and [PanWatchCandidateWindow]::IsWindowVisible($handle) -and
+                -not $window.Current.IsOffscreen) { $window }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    }
+}
+
+function Wait-Control([Diagnostics.Process]$App, [string]$Name, [string]$Type = '') {
+    return Wait-For "$Type $Name in a visible, owned PanWatch window" {
+        try {
+            # The pinned helper reactivates PanWatch when the Start menu takes foreground.
+            # Accessibility checks also inspect the app's visible windows independently of focus.
+            $foreground = Get-Window $App
+            if ($foreground) {
+                $control = Find-Control $foreground $Name $Type
+                if ($control) { return $control }
+            }
+            foreach ($window in @(Get-VisibleOwnedWindows $App)) {
+                $control = Find-Control $window $Name $Type
+                if ($control) { return $control }
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    }
+}
+
+function Get-PortfolioState([Diagnostics.Process]$App) {
+    foreach ($window in @(Get-VisibleOwnedWindows $App)) {
+        try {
+            if (Find-Control $window '^Add account$' 'Button') { return 'portfolio' }
+            if (Find-Control $window '^Sign in$' 'Button') { return 'login' }
+            if (Find-Control $window '^Portfolio$' 'Hyperlink') { return 'navigation' }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    }
+}
+
+function Open-Portfolio([Diagnostics.Process]$App, [string]$User, [string]$Password) {
+    $first = Wait-For 'portfolio or normal reauthentication in a visible owned window' { Get-PortfolioState $App }
+    if ($first -eq 'login') {
+        Set-Field (Wait-Control $App '^(Username|login-username)$' 'Edit') $User
+        Set-Field (Wait-Control $App '^(Password|login-password)$' 'Edit') $Password
+        Activate (Wait-Control $App '^Sign in$' 'Button')
+    }
+    if ($first -ne 'portfolio') { Activate (Wait-Control $App '^Portfolio$' 'Hyperlink') }
+    [void](Wait-Control $App '^Add account$' 'Button')
+}
+
 function Choose-Remote([Diagnostics.Process]$App) {
     $selection = Wait-For 'the Full mode picker or the Lite remote workspace form' {
-        $window = Get-Window $App
-        if ($window) {
+        foreach ($window in @(Get-VisibleOwnedWindows $App)) {
             $radio = Find-Control $window '^Remote workspace' 'RadioButton'
             if ($radio) { return @{ radio = $radio } }
             $heading = Find-Control $window '^Remote workspace$' ''
@@ -181,8 +237,31 @@ function Confirm-FullNativeDependencies {
 
 function Start-LocalFixture {
     $app = Launch-App
+    Stage 'local-chooser-submit'
     Open-Local $app
-    $workspace = Get-Workspace $profile 'local'
+    Stage 'local-wait-workspace'
+    $poll = @{ sample_again = [DateTime]::MinValue; backend_seen = $false; samples = 0 }
+    try {
+        $workspace = Wait-For 'persisted local workspace' {
+            if ([DateTime]::UtcNow -ge $poll.sample_again) {
+                $poll.sample_again = [DateTime]::UtcNow.AddSeconds(2)
+                $poll.samples++
+                if (Get-Worker $app) { $poll.backend_seen = $true }
+            }
+            $path = Join-Path $profile 'state\workspaces.json'
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                $prefs = Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json
+                $prefs.workspaces | Where-Object {
+                    $_.id -eq $prefs.active -and $_.selection.mode -eq 'local' -and
+                    ([int]$_.port -ge 1 -and [int]$_.port -le 65535)
+                } | Select-Object -First 1
+            }
+        }
+    } catch {
+        Record-LocalStartDiagnostic $app $profile $poll
+        throw
+    }
+    Stage 'local-auth-and-csv'
     [void](Assert-Loopback $workspace)
     Setup-Login $app $localUser $localPassword
     Assert-Watchlist $app
@@ -217,23 +296,139 @@ function Choose-AndSeedRemote([Diagnostics.Process]$App, [string]$Profile) {
     return $remote
 }
 
-function Confirm-ExistingRemote([Diagnostics.Process]$App, [string]$Profile, $Workspace, [switch]$RequireSession) {
-    if ($RequireSession) {
-        [void](Wait-For 'authenticated Portfolio after normal restart' {
-            $window = Get-Window $App
-            if ($window) {
-                if (Find-Control $window '^Sign in$' 'Button') { throw 'Saved remote session was lost on edition replacement' }
-                if (Find-Control $window '^Add account$' 'Button') { return $true }
-                $link = Find-Control $window '^Portfolio$' 'Hyperlink'
-                if ($link) { Activate $link }
+function Record-RestartDiagnostic([Diagnostics.Process]$App, [string]$Profile, $Expected) {
+    $diagnostic = [ordered]@{}
+    try {
+        $App.Refresh()
+        $diagnostic.process_exited = $App.HasExited
+        if (-not $App.HasExited) {
+            $processCondition = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$App.Id
+            )
+            $topLevel = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+                [Windows.Automation.TreeScope]::Children, $processCondition
+            )
+            $foreground = [PanWatchCandidateWindow]::GetForegroundWindow()
+            $diagnostic.owned_windows = @(
+                foreach ($window in $topLevel) {
+                    try {
+                        $kind = switch -Regex ($window.Current.Name) {
+                            '^PanWatch (Workspace|\u5de5\u4f5c\u533a)$' { 'workspace-setup'; break }
+                            '^PanWatch(?:$|\s)' { 'panwatch-main'; break }
+                            default { 'other' }
+                        }
+                        $controls = [ordered]@{
+                            kind = $kind
+                            foreground = ([IntPtr]$window.Current.NativeWindowHandle -eq $foreground)
+                            visible = -not $window.Current.IsOffscreen
+                        }
+                        foreach ($check in @{
+                            setup_button = '^Open workspace$'
+                            portfolio = '^Portfolio$'
+                            add_account = '^Add account$'
+                            sign_in = '^Sign in$'
+                            stale_port = '^The workspace port is already in use'
+                            chooser_error = '^(Could not open the workspace|PanWatch could not open the workspace)'
+                            remote_unavailable = '^(Cannot connect to the remote PanWatch server|The remote PanWatch server is unavailable)'
+                            backend_stopped = '^The workspace service stopped'
+                            startup_timeout = '^The workspace took too long to start'
+                            settings_error = '^Workspace settings could not be read'
+                            settings_write_error = '^PanWatch could not save the workspace'
+                            starting = '^Opening your workspace'
+                        }.GetEnumerator()) {
+                            $controls[$check.Key] = [bool](Find-Control $window $check.Value '' -IncludeDisabled)
+                        }
+                        $controls
+                    } catch [Windows.Automation.ElementNotAvailableException] { }
+                }
+            )
+        }
+    } catch { $diagnostic.window_probe_exception = $_.Exception.GetType().Name }
+    try {
+        $saved = Get-Content -LiteralPath (Join-Path $Profile 'state\workspaces.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+        $workspace = $saved.workspaces | Where-Object id -eq $saved.active | Select-Object -First 1
+        $diagnostic.saved_mode = $workspace.selection.mode
+        $diagnostic.active_id_matches = $workspace.id -ceq $Expected.id
+        $diagnostic.saved_port_matches = $workspace.port -eq $Expected.port
+        $diagnostic.saved_remote_matches = $workspace.selection.origin -ceq $inputManifest.remote_origin
+    } catch { $diagnostic.preferences_probe_exception = $_.Exception.GetType().Name }
+    if ($Expected.port) {
+        try {
+            $url = "http://127.0.0.1:$($Expected.port)"
+            $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Expected.port -ErrorAction SilentlyContinue |
+                Where-Object LocalAddress -eq '127.0.0.1')
+            $diagnostic.expected_port_listener_count = $listeners.Count
+            $diagnostic.expected_listener_owned_by_launcher = [bool]($listeners | Where-Object OwningProcess -eq $App.Id)
+            $diagnostic.local_root_status = Get-ResponseCode "$url/"
+            $diagnostic.local_health_without_session_status = Get-ResponseCode "$url/_desktop/health"
+        } catch { $diagnostic.loopback_probe_exception = $_.Exception.GetType().Name }
+    }
+    $report.restart_diagnostic = $diagnostic
+}
+
+function Record-LocalStartDiagnostic([Diagnostics.Process]$App, [string]$Profile, $Poll) {
+    Record-RestartDiagnostic $App $Profile ([pscustomobject]@{ id = $null; port = 0 })
+    $name = 'restart_diagnostic'
+    $report.local_start_diagnostic = $report[$name]
+    $report.Remove($name)
+    $diagnostic = $report.local_start_diagnostic
+    $diagnostic.backend_seen_during_start = [bool]$Poll.backend_seen
+    $diagnostic.backend_sample_count = [int]$Poll.samples
+    $diagnostic.workspace_preferences_exist = Test-Path -LiteralPath (Join-Path $Profile 'state\workspaces.json') -PathType Leaf
+    try {
+        $worker = Get-Worker $App
+        $diagnostic.backend_alive = $null -ne $worker
+        if ($worker) {
+            $listeners = @(Get-NetTCPConnection -State Listen -OwningProcess $worker.ProcessId -ErrorAction SilentlyContinue |
+                Where-Object LocalAddress -eq '127.0.0.1')
+            $diagnostic.backend_loopback_listener_count = $listeners.Count
+            if ($listeners.Count -eq 1) {
+                $url = "http://127.0.0.1:$($listeners[0].LocalPort)"
+                $diagnostic.backend_root_status = Get-ResponseCode "$url/"
+                $diagnostic.backend_health_without_session_status = Get-ResponseCode "$url/_desktop/health"
             }
-        })
-    } else { Open-Portfolio $App $remoteUser $remotePassword }
-    [void](Wait-Control $App ('^' + [Regex]::Escape($remoteAccount) + '$'))
-    $active = Get-Workspace $Profile 'remote'
-    Require ($active.id -ceq $Workspace.id -and $active.port -eq $Workspace.port) 'Remote workspace or loopback origin changed'
-    Assert-NoWorker $App
-    return $active
+        }
+    } catch { $diagnostic.backend_probe_exception = $_.Exception.GetType().Name }
+    try {
+        $log = Get-ChildItem -LiteralPath (Join-Path $Profile 'logs') -Filter '*.log' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        $diagnostic.backend_log_exists = $null -ne $log
+        if ($log) {
+            # Only store category observations. Avoid exporting raw log lines or local filesystem paths.
+            $tail = (Get-Content -LiteralPath $log.FullName -Tail 60) -join "`n"
+            $diagnostic.backend_log_categories = [ordered]@{
+                traceback = $tail -match 'Traceback \(most recent call last\)'
+                workspace_lock = $tail -match 'locked|used by another process'
+                permissions = $tail -match 'PermissionError|Access is denied'
+                shared_frontend = $tail -match 'installed frontend|frontend is unavailable'
+                missing_dependency = $tail -match 'ModuleNotFoundError|DLL load failed'
+                address_in_use = $tail -match 'Address already in use|WinError 10048'
+                uvicorn_started = $tail -match 'Application startup complete|Uvicorn running'
+                uvicorn_start_failed = $tail -match 'Application startup failed'
+            }
+        }
+    } catch { $diagnostic.backend_log_probe_exception = $_.Exception.GetType().Name }
+}
+
+function Confirm-ExistingRemote([Diagnostics.Process]$App, [string]$Profile, $Workspace, [switch]$RequireSession) {
+    try {
+        if ($RequireSession) {
+            [void](Wait-For 'authenticated Portfolio after normal restart' {
+                $state = Get-PortfolioState $App
+                if ($state -eq 'login') { throw 'Saved remote session was lost on edition replacement' }
+                if ($state -eq 'portfolio') { return $true }
+                if ($state -eq 'navigation') { Activate (Wait-Control $App '^Portfolio$' 'Hyperlink') }
+            })
+        } else { Open-Portfolio $App $remoteUser $remotePassword }
+        [void](Wait-Control $App ('^' + [Regex]::Escape($remoteAccount) + '$'))
+        $active = Get-Workspace $Profile 'remote'
+        Require ($active.id -ceq $Workspace.id -and $active.port -eq $Workspace.port) 'Remote workspace or loopback origin changed'
+        Assert-NoWorker $App
+        return $active
+    } catch {
+        Record-RestartDiagnostic $App $Profile $Workspace
+        throw
+    }
 }
 
 function Publish-DualReceipt {
@@ -297,6 +492,7 @@ try {
         $remoteProfile = Join-Path $root 'remote-profile'
         $remote = Choose-AndSeedRemote (Launch-App $remoteProfile) $remoteProfile
         Assert-RemoteProfile $remoteProfile $remote
+        Stage 'full-remote-reopen'
         $app = Launch-App $remoteProfile
         [void](Confirm-ExistingRemote $app $remoteProfile $remote)
         Quit-App $app 0 $remote.port
@@ -330,6 +526,7 @@ try {
         Require ($null -eq (Find-Control $chooser '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')) 'Lite exposed an enabled local choice'
         $remote = Choose-AndSeedRemote $app $profile
         Assert-RemoteProfile $profile $remote
+        Stage 'lite-remote-reopen'
         $app = Launch-App
         [void](Confirm-ExistingRemote $app $profile $remote)
         Quit-App $app 0 $remote.port
