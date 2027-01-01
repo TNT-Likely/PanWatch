@@ -18,6 +18,7 @@ $work = Join-Path $env:RUNNER_TEMP ('panwatch-lite-probe-' + [Guid]::NewGuid().T
 $fixture = $null
 $thumbprint = $null
 $rootImported = $false
+$certificate = $null
 
 function Require($Condition, [string]$Category) {
   if (-not $Condition) { throw [InvalidOperationException]::new($Category) }
@@ -82,6 +83,7 @@ function Native-Quit([Diagnostics.Process]$Process) {
 }
 function Test-Launch([string]$Stage, [string]$Operation) {
   $receipt.stage = $Stage
+  Write-Host "Begin $Stage"
   $state = [ordered]@{ started = $false }
   $receipt[$Stage] = $state
   $priorVersions = Read-Events 'version'
@@ -141,6 +143,7 @@ try {
   New-Item -ItemType Directory -Path $work | Out-Null
   Add-Type -Path (Join-Path $PSScriptRoot 'desktop-lite-full-diagnostic-window.cs')
   $receipt.stage = 'install'
+  Write-Host 'Verify exact bytes and install Lite'
   $candidate = @(Get-ChildItem -LiteralPath $InputRoot -Filter 'PanWatch-Lite-Windows-x64-setup.exe' -File -Recurse)
   Require ($candidate.Count -eq 1) 'expected_one_lite_installer'
   $manifestFile = Join-Path $candidate[0].DirectoryName 'windows-candidate.json'
@@ -154,7 +157,11 @@ try {
   $receipt.producer_manifest_sha256 = $manifestSha
   $installed = Join-Path $env:LOCALAPPDATA 'PanWatch'
   Require (-not (Test-Path -LiteralPath $installed)) 'runner_application_directory_not_empty'
-  $setup = Start-Process -FilePath $candidate[0].FullName -ArgumentList '/S' -PassThru -Wait
+  $setup = Start-Process -FilePath $candidate[0].FullName -ArgumentList '/S' -PassThru
+  if (-not $setup.WaitForExit(55000)) {
+    $setup.Kill($true)
+    throw [InvalidOperationException]::new('nsis_timeout')
+  }
   $receipt.nsis_exit = $setup.ExitCode
   Require ($setup.ExitCode -eq 0) 'nsis_failed'
   $identity = Get-Content -LiteralPath (Join-Path $installed 'identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -170,6 +177,7 @@ try {
   Require (-not $receipt.backend_directory_present) 'unexpected_python_backend'
 
   $receipt.stage = 'trusted_fixture'
+  Write-Host 'Start disposable loopback HTTPS and register its test issuer'
   $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
   if (-not (Test-Path -LiteralPath $openssl)) { $openssl = (Get-Command openssl -ErrorAction Stop).Source }
   $python = (Get-Command python -ErrorAction Stop).Source
@@ -190,16 +198,19 @@ try {
   Require ((Test-Path -LiteralPath $portPath) -and -not $fixture.HasExited) 'fixture_did_not_start'
   $origin = 'https://127.0.0.1:' + (Get-Content -LiteralPath $portPath -Raw).Trim()
   $ca = Join-Path $work 'ca.pem'
-  $der = Join-Path $work 'ca.der'
-  & $openssl x509 -in $ca -outform DER -out $der 2>$null
-  Require ($LASTEXITCODE -eq 0) 'fixture_certificate_conversion_failed'
-  $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
-  try { $thumbprint = $certificate.Thumbprint } finally { $certificate.Dispose() }
-  Require (-not (Test-Path -LiteralPath "Cert:/CurrentUser/Root/$thumbprint")) 'fixture_ca_already_present'
-  & certutil.exe -user -f -addstore Root $der | Out-Null
-  $rootImported = Test-Path -LiteralPath "Cert:/CurrentUser/Root/$thumbprint"
-  Require ($LASTEXITCODE -eq 0 -and $rootImported) 'fixture_ca_import_failed'
-  $receipt.fixture_scope = 'disposable_runner_current_user_root_loopback_only'
+  $encoded = (Get-Content -LiteralPath $ca -Raw) -replace '-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s', ''
+  $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($encoded))
+  $thumbprint = $certificate.Thumbprint
+  $rootPath = "Cert:/LocalMachine/Root/$thumbprint"
+  Require (-not (Test-Path -LiteralPath $rootPath)) 'fixture_ca_already_present'
+  $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+  try {
+    $store.Open('ReadWrite')
+    $store.Add($certificate)
+    $rootImported = $true
+  } finally { $store.Dispose() }
+  Require (Test-Path -LiteralPath $rootPath) 'fixture_ca_import_failed'
+  $receipt.fixture_scope = 'disposable_runner_root_loopback_only'
 
   $profile = Join-Path $work 'profile'
   New-Item -ItemType Directory -Path (Join-Path $profile 'state') -Force | Out-Null
@@ -227,10 +238,20 @@ try {
     $fixture.Dispose()
   }
   if ($rootImported) {
-    & certutil.exe -user -delstore Root $thumbprint | Out-Null
-    $receipt.fixture_ca_removed = -not (Test-Path -LiteralPath "Cert:/CurrentUser/Root/$thumbprint")
+    try {
+      $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+      try {
+        $store.Open('ReadWrite')
+        $store.Remove($certificate)
+      } finally { $store.Dispose() }
+      $receipt.fixture_ca_removed = -not (Test-Path -LiteralPath $rootPath)
+    } catch {
+      $receipt.fixture_ca_removed = $false
+      $receipt.fixture_cleanup_error = $_.Exception.GetType().Name
+    }
     if (-not $receipt.fixture_ca_removed) { $receipt.result = 'FAIL' }
   }
+  if ($certificate) { $certificate.Dispose() }
   $payload = $receipt | ConvertTo-Json -Depth 12
   [IO.File]::WriteAllText($Report, $payload + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
   Write-Host $payload
