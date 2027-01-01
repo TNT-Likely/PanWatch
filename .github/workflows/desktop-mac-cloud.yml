@@ -1,0 +1,80 @@
+name: PanWatch installed macOS Cloud verification
+
+on:
+  push:
+    branches: [test/desktop-020-mac-cloud]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 18
+    if: github.repository == 'TNT-Likely/PanWatch' && github.ref == 'refs/heads/test/desktop-020-mac-cloud'
+    env:
+      CLOUD_SHA: 59f9545bbcb197b38c5395a7df24e28673e3598c
+      SOURCE_SHA: 4b2dffee2bd5294635c3a30db0dd83d3438e351e
+      ARTIFACT_SHA: d6083ecb32d5e97ec30e094596fd5b3f3fa523f80c0f2c04d413d4b92dc4136f
+      SIGNED: "no"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CLOUD_SHA }}
+          path: cloud
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: |
+            desktop/m0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.17
+      - name: Prepare isolated test directories
+        env:
+          HOSTED: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$HOSTED" = github-hosted
+          echo "HOSTED=$HOSTED" >> "$GITHUB_ENV"
+          test "$(uname -m)" = arm64
+          test "$(git -C cloud rev-parse HEAD)" = "$CLOUD_SHA"
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -m 700 "$RUNNER_TEMP/qa" "$RUNNER_TEMP/qa/receipts"
+          echo "QA=$RUNNER_TEMP/qa" >> "$GITHUB_ENV"
+      - name: Download and verify pinned unsigned rehearsal artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 200 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/TNT-Likely/PanWatch/actions/artifacts/18412080273/zip" -o "$QA/unsigned.zip"
+          echo "$ARTIFACT_SHA  $QA/unsigned.zip" | shasum -a 256 -c -
+          unzip -q "$QA/unsigned.zip" '*.dmg' -d "$QA"
+      - name: Prepare tagged Cloud 0.27.0 and AppKit helper
+        run: |
+          set -euo pipefail
+          xcrun swiftc .github/scripts/desktop-qa.swift -o "$QA/appkit" &
+          swiftpid=$!
+          uv venv --python 3.11.16 "$QA/venv"
+          (cd cloud && uv pip install --python "$QA/venv/bin/python" -r requirements-runtime.txt)
+          wait "$swiftpid"
+      - name: Verify signed or rehearsal applications on isolated trusted HTTPS
+        run: |
+          set -euo pipefail
+          "$QA/venv/bin/python" .github/scripts/desktop-mac-cloud.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-cloud-native-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/qa/receipts/*.json
+          if-no-files-found: warn
+          retention-days: 7
