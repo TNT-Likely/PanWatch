@@ -258,7 +258,8 @@ def main():
         if token:
             headers["Authorization"] = "Bearer " + token
         try:
-            conn.request("POST" if payload else "GET", "/api" + path, json.dumps(payload) if payload else None, headers)
+            method = "PATCH" if path == "/onboarding" and payload else "POST" if payload else "GET"
+            conn.request(method, "/api" + path, json.dumps(payload) if payload else None, headers)
             reply = conn.getresponse()
             data = json.loads(reply.read())
             assert reply.status == 200 and data["success"], (path, reply.status)
@@ -291,6 +292,8 @@ def main():
                 token = api("/auth/setup", login)["token"]
                 credentials = (login["username"] + " " + login["password"] + "\n").encode()
                 account = api("/accounts", {"name": "Synthetic Desktop QA", "available_funds": 357.25}, token)
+                assert api("/onboarding", {"deferred": True}, token)["deferred"]
+                result["synthetic_account_deferred_onboarding"] = True
                 failed = []
                 for edition in ("lite", "full"):
                     report = result["editions"][edition] = {}
@@ -311,6 +314,7 @@ def main():
                     proc.terminate()
                     proc.wait(timeout=20)
         assert len({r["frontend_sha256"] for r in result["editions"].values()}) == 1
+        assert all(r["native_login_and_reopen"] == "PASS" for r in result["editions"].values())
         result["result"] = "PASS"
     finally:
         with contextlib.suppress(subprocess.TimeoutExpired):
