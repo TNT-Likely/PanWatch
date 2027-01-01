@@ -183,6 +183,11 @@ def probe_http(port, production, session, expected_index, record, started, prote
         delay_start = time.perf_counter()
         time.sleep(1.5)
         record["prelude"] = {"result": "PASS", "duration_ms": elapsed(delay_start)}
+    elif prelude == "foreign-origin":
+        check("prelude", 403, "GET", "/", {**scoped, "Origin": "https://origin.invalid"})
+    elif prelude == "auth-setup":
+        check("prelude", 200, "POST", "/api/auth/setup", scoped,
+              {"username": "rc6-worker-fixture", "password": secrets.token_urlsafe(24)})
     elif prelude:
         check("prelude", 200, "GET", prelude, scoped)
     elif production and protected_checks_before_root:
@@ -308,7 +313,9 @@ def main():
     if args.prelude_matrix:
         cases = [("desktop-delay", True, False, "delay"),
                  ("desktop-version-first", True, False, "/api/version"),
-                 ("desktop-auth-status-first", True, False, "/api/auth/status")]
+                 ("desktop-auth-status-first", True, False, "/api/auth/status"),
+                 ("desktop-foreign-origin-first", True, False, "foreign-origin"),
+                 ("desktop-auth-setup-first", True, False, "auth-setup")]
     else:
         cases = [("unscoped", False, False, None), ("desktop", True, False, None)]
         if args.native_firewall:
@@ -317,6 +324,7 @@ def main():
         result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production,
                                          args.native_firewall, protected_first, prelude)
         print(f"{label} installed worker: {result['modes'][label]['result']}", flush=True)
+        print(json.dumps({"mode": label, **result["modes"][label]}), flush=True)
         args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     passed = all(case["result"] == "PASS" for case in result["modes"].values())
     result["result"] = "PASS" if passed else "FAIL"
