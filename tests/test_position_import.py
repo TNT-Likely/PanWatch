@@ -102,6 +102,17 @@ def test_csv_template_preview_and_atomic_apply_preserves_existing(import_client)
     )
     assert prev2.status_code == 200
     assert prev2.json()["summary"]["to_update"] == 1
+    items = prev2.json()["items"]
+    assert items[0]["previous_trading_style"] == "long"
+    assert "trading_style" not in items[0]
+    with TestSession() as db:
+        pos = db.query(Position).join(Stock).filter(Stock.symbol == "600519").one()
+        pos.trading_style = "short"
+        db.commit()
+    assert client.post("/api/positions/import/apply", json={"positions": items}).json()["updated"] == 1
+    with TestSession() as db:
+        pos = db.query(Position).join(Stock).filter(Stock.symbol == "600519").one()
+        assert (pos.quantity, pos.trading_style) == (200, "short")
 
 
 def test_screenshot_import_validation_missing_model_and_mocked_ocr(import_client):

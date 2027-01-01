@@ -112,6 +112,8 @@ Clients supporting MCP Prompts (`prompts/list`, `prompts/get`) immediately get f
 | `upsert_position` / `delete_position` | Create, update, or remove a single live holding (positive quantities up to 8 decimals; HK codes zero-padded). |
 | `import_positions` | Batch import live holdings supporting English and Chinese keys. Defaults to `dry_run: true` preview; transactional apply on `dry_run: false`; unspecified existing holdings are preserved. |
 
+For `upsert_position` and `import_positions`, omit `trading_style` to keep an existing holding's style. New holdings default to `swing`. To change a style, send `short`, `swing`, or `long`. The import preview shows both `previous_trading_style` and the resulting `trading_style`.
+
 ## 5. Symbol Conventions & Protocol Notes
 
 - Use canonical symbols like `600519` (`CN`), `00700` (`HK`), and `AAPL` (`US`). Prefixed/suffixed inputs such as `SH600519`, `600519.SH`, and `700.HK` are normalized automatically.

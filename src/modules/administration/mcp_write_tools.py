@@ -16,6 +16,7 @@ from src.modules.administration.mcp_market_tools import (
 from src.modules.administration.mcp_read_tools import _iso, _positive_int, fetch_stock_catalog
 from src.modules.market import price_alert_service
 from src.modules.market.watchlist import add_stock
+from src.modules.portfolio.position_import import PositionImportError, parse_trading_style, write_position
 from src.modules.portfolio.quantity import normalize_quantity, validate_position_quantity
 from src.platform.marketdata.instruments import infer_asset_type
 from src.platform.persistence.models import (
@@ -28,7 +29,7 @@ from src.platform.persistence.models import (
     StockAgent,
 )
 
-_STYLE_ALIASES = {"short": "short", "短线": "short", "swing": "swing", "波段": "swing", "long": "long", "长线": "long"}
+_STYLE_DESCRIPTION = "省略 trading_style 时，新增持仓默认为 swing，更新持仓保留原交易风格。"
 
 
 def _finite(value: Any, field: str, *, allow_zero: bool = True) -> float:
@@ -43,14 +44,11 @@ def _finite(value: Any, field: str, *, allow_zero: bool = True) -> float:
     return num
 
 
-def _style(value: Any, default: str = "swing") -> str:
-    if value is None or not str(value).strip():
-        return default
-    raw = str(value).strip()
-    found = _STYLE_ALIASES.get(raw.lower()) or _STYLE_ALIASES.get(raw)
-    if not found:
-        raise McpToolError("trading_style 仅支持 short/swing/long（或 短线/波段/长线）")
-    return found
+def _style(value: Any) -> str | None:
+    try:
+        return parse_trading_style(value)
+    except PositionImportError as exc:
+        raise McpToolError(str(exc)) from exc
 
 
 def _quantity(value: Any) -> float:
@@ -195,16 +193,11 @@ async def upsert_position(db: Session, args: dict) -> dict:
     trading_style = _style(args.get("trading_style"))
     invested = _finite(args["invested_amount"], "invested_amount") if args.get("invested_amount") not in (None, "") else None
     stock = _ensure_stock(db, symbol=symbol, market=market, stock_name=args.get("stock_name"), asset_type=args.get("asset_type"))
-    pos = db.query(Position).filter(Position.account_id == acc.id, Position.stock_id == stock.id).first()
-    action = "updated"
-    if pos is None:
-        action = "created"
-        pos = Position(account_id=acc.id, stock_id=stock.id, quantity=qty, cost_price=cost, trading_style=trading_style, invested_amount=invested)
-        db.add(pos)
-    else:
-        pos.quantity, pos.cost_price, pos.trading_style = qty, cost, trading_style
-        if invested is not None:
-            pos.invested_amount = invested
+    pos, created = write_position(
+        db, account_id=acc.id, stock_id=stock.id, quantity=qty, cost_price=cost,
+        trading_style=trading_style, invested_amount=invested,
+    )
+    action = "created" if created else "updated"
     db.commit()
     db.refresh(pos)
     return {
@@ -298,12 +291,15 @@ async def import_positions(db: Session, args: dict) -> dict:
             if stock is None and f"{market}:{symbol}" not in new_stocks:
                 new_stocks.append(f"{market}:{symbol}")
             ex = existing_pos.get((aid, stock.id)) if aid is not None and stock is not None else None
+            if dry_run and trading_style is None:
+                trading_style = ex.trading_style if ex is not None else "swing"
             parsed.append({
                 "row": idx, "action": "update" if ex else "create", "account_id": aid, "account_name": aname,
                 "symbol": symbol, "market": market, "stock_name": sname or (stock.name if stock else symbol),
                 "quantity": normalize_quantity(qty), "cost_price": cost, "trading_style": trading_style, "invested_amount": invested,
                 "previous_quantity": normalize_quantity(ex.quantity) if ex else None,
                 "previous_cost_price": float(ex.cost_price) if ex else None,
+                "previous_trading_style": ex.trading_style if ex else None,
             })
         except McpToolError as exc:
             errors.append({"row": idx, "error": str(exc)})
@@ -335,14 +331,13 @@ async def import_positions(db: Session, args: dict) -> dict:
                 db.add(stock)
                 db.flush()
                 stocks_by_key[(stock.market, stock.symbol)] = stock
-            pos = db.query(Position).filter(Position.account_id == acc.id, Position.stock_id == stock.id).first()
-            if pos is None:
-                db.add(Position(account_id=acc.id, stock_id=stock.id, quantity=float(item["quantity"]), cost_price=float(item["cost_price"]), trading_style=item["trading_style"], invested_amount=item["invested_amount"]))
+            _, created = write_position(
+                db, account_id=acc.id, stock_id=stock.id, quantity=float(item["quantity"]),
+                cost_price=item["cost_price"], trading_style=item["trading_style"], invested_amount=item["invested_amount"],
+            )
+            if created:
                 created_n += 1
             else:
-                pos.quantity, pos.cost_price, pos.trading_style = float(item["quantity"]), float(item["cost_price"]), item["trading_style"]
-                if item["invested_amount"] is not None:
-                    pos.invested_amount = item["invested_amount"]
                 updated_n += 1
         db.commit()
     except Exception as exc:
@@ -425,7 +420,7 @@ DOMAIN_WRITE_TOOLS = (
     (delete_price_alert, "删除指定价格提醒规则及触发历史（需 mcp:write）。", {"rule_id": {"type": "integer", "minimum": 1}}, ["rule_id"], {"title": "Delete Price Alert", **_W_DEL}),
     (create_account, "新建实盘交易账户（需 mcp:write）。", {"name": {"type": "string"}, "available_funds": {"type": "number", "minimum": 0, "default": 0}, "enabled": {"type": "boolean", "default": True}}, ["name"], {"title": "Create Account", **_W_CREATE}),
     (update_account, "更新实盘账户名称、可用资金或启用状态（需 mcp:write）。", {"account_id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "available_funds": {"type": "number", "minimum": 0}, "enabled": {"type": "boolean"}}, ["account_id"], {"title": "Update Account", **_W_IDEM}),
-    (upsert_position, "新增或更新单条实盘持仓（需 mcp:write），数量支持正数且最多 8 位小数。", {"account_id": {"type": "integer", "minimum": 1}, "symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}, "quantity": {"type": "number"}, "cost_price": {"type": "number", "minimum": 0}, "stock_name": {"type": "string"}, "asset_type": {"type": "string", "enum": ["stock", "etf"]}, "trading_style": {"type": "string", "enum": ["short", "swing", "long"], "default": "swing"}, "invested_amount": {"type": "number", "minimum": 0}}, ["account_id", "symbol", "quantity", "cost_price"], {"title": "Upsert Position", **_W_IDEM}),
+    (upsert_position, "新增或更新单条实盘持仓（需 mcp:write），数量支持正数且最多 8 位小数。", {"account_id": {"type": "integer", "minimum": 1}, "symbol": _SYMBOL_PROP, "market": {**_MARKET_PROP, "default": "CN"}, "quantity": {"type": "number"}, "cost_price": {"type": "number", "minimum": 0}, "stock_name": {"type": "string"}, "asset_type": {"type": "string", "enum": ["stock", "etf"]}, "trading_style": {"type": "string", "enum": ["short", "swing", "long"], "description": _STYLE_DESCRIPTION}, "invested_amount": {"type": "number", "minimum": 0}}, ["account_id", "symbol", "quantity", "cost_price"], {"title": "Upsert Position", **_W_IDEM}),
     (delete_position, "删除单条实盘持仓记录（需 mcp:write）。", {"position_id": {"type": "integer", "minimum": 1}}, ["position_id"], {"title": "Delete Position", **_W_DEL}),
-    (import_positions, "批量导入实盘持仓（需 mcp:write），默认 dry_run=true 预览，确认后 dry_run=false 事务落库，保留未列出持仓。", {"positions": {"type": "array", "items": {"type": "object"}}, "default_account_id": {"type": "integer", "minimum": 1}, "default_account_name": {"type": "string"}, "create_missing_accounts": {"type": "boolean", "default": True}, "dry_run": {"type": "boolean", "default": True}}, ["positions"], {"title": "Import Positions", **_W_IDEM}),
+    (import_positions, "批量导入实盘持仓（需 mcp:write），默认 dry_run=true 预览，确认后 dry_run=false 事务落库，保留未列出持仓。" + _STYLE_DESCRIPTION, {"positions": {"type": "array", "items": {"type": "object"}}, "default_account_id": {"type": "integer", "minimum": 1}, "default_account_name": {"type": "string"}, "create_missing_accounts": {"type": "boolean", "default": True}, "dry_run": {"type": "boolean", "default": True}}, ["positions"], {"title": "Import Positions", **_W_IDEM}),
 )

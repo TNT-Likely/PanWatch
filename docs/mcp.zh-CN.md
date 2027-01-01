@@ -112,6 +112,8 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | `upsert_position` / `delete_position` | 新增、更新或删除单条实盘持仓（数量支持正数且最多 8 位小数，港股代码自动补零）。 |
 | `import_positions` | 批量导入实盘持仓，支持中英文字段名。默认 `dry_run: true` 仅预览不写库；`dry_run: false` 事务落库，未列出的既有持仓保持不变。 |
 
+`upsert_position` 和 `import_positions` 省略 `trading_style` 时，已有持仓保留原交易风格，新持仓默认使用 `swing`。要修改风格，请明确传入 `short`、`swing` 或 `long`。批量导入预览会同时显示原风格 `previous_trading_style` 和导入后的风格 `trading_style`。
+
 ## 5. 代码规范与协议说明
 
 - 推荐使用标准代码：`600519`（CN）、`00700`（HK）、`AAPL`（US）；同时兼容 `SH600519`、`600519.SH`、`700.HK` 等常见写法并自动规范化。
