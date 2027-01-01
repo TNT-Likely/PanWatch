@@ -133,7 +133,7 @@ def auth_and_pat(check, scoped, startup):
     check("mcp_revoked_pat", 401, "POST", "/mcp", only_pat, call)
 
 
-def probe_http(port, production, session, expected_index, record, started, protected_checks_before_root):
+def probe_http(port, production, session, expected_index, record, started, protected_checks_before_root, prelude):
     scoped = {SESSION_HEADER: session} if production else {}
 
     def check(name, expected, method, path, headers=None, value=None):
@@ -179,9 +179,17 @@ def probe_http(port, production, session, expected_index, record, started, prote
         check("scoped_auth_status", 200, "GET", "/api/auth/status", scoped)
         auth_and_pat(check, scoped, good_health and good_health[0] == 200)
 
-    if production and protected_checks_before_root:
+    if prelude == "delay":
+        delay_start = time.perf_counter()
+        time.sleep(1.5)
+        record["prelude"] = {"result": "PASS", "duration_ms": elapsed(delay_start)}
+    elif prelude:
+        check("prelude", 200, "GET", prelude, scoped)
+    elif production and protected_checks_before_root:
         protected_checks()
+    root_start = time.perf_counter()
     root = check("installed_index", 200, "GET", "/")
+    record["installed_index"]["request_start_since_process_ms"] = elapsed(started) - elapsed(root_start)
     if root and root[0] == 200:
         observed = hashlib.sha256(root[1]).hexdigest()
         record["installed_index"].update(sha256=observed, matches_installed=(observed == expected_index),
@@ -191,11 +199,11 @@ def probe_http(port, production, session, expected_index, record, started, prote
 
     if production:
         check("no_session_health_after_root", 403, "GET", HEALTH)
-        if not protected_checks_before_root:
+        if not prelude and not protected_checks_before_root:
             protected_checks()
 
 
-def run_case(backend, index_hash, directory, production, native_firewall, protected_first):
+def run_case(backend, index_hash, directory, production, native_firewall, protected_first, prelude=None):
     directory.mkdir()
     data = directory / "本機 Data"
     scratch = directory / "tmp"
@@ -214,7 +222,7 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
     if not native_firewall:
         command.append("--offline-fixture")
     record = {"production_runtime": production, "protected_session_enabled": bool(session),
-              "protected_checks_before_root": protected_first, "http": {}}
+              "protected_checks_before_root": protected_first, "prelude": prelude, "http": {}}
     started = time.perf_counter()
     port = None
     with log_path.open("wb") as output:
@@ -230,7 +238,7 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                     time.sleep(0.08)
                 record["listener"] = {"result": "PASS" if port else "FAIL", "duration_ms": elapsed(started)}
                 if port:
-                    probe_http(port, production, session, index_hash, record["http"], started, protected_first)
+                    probe_http(port, production, session, index_hash, record["http"], started, protected_first, prelude)
             finally:
                 shutdown = time.perf_counter()
                 sent = False
@@ -260,9 +268,12 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
     expected = {"first_http", "installed_index"}
     if production:
         expected |= {"no_session_health_before_root", "scoped_launch_health", "wrong_session_health",
-                     "no_session_health_after_root", "foreign_origin_root", "scoped_auth_status", "auth_setup",
-                     "pat_create", "mcp_missing_pat", "mcp_pat_only_list", "mcp_pat_only_read", "pat_revoke",
-                     "mcp_revoked_pat"}
+                     "no_session_health_after_root"}
+        if prelude:
+            expected.add("prelude")
+        else:
+            expected |= {"foreign_origin_root", "scoped_auth_status", "auth_setup", "pat_create",
+                         "mcp_missing_pat", "mcp_pat_only_list", "mcp_pat_only_read", "pat_revoke", "mcp_revoked_pat"}
     record["result"] = "PASS" if (record["listener"]["result"] == "PASS" and record["stop"]["result"] == "PASS"
                                   and expected <= record["http"].keys()
                                   and all(item["result"] == "PASS" for item in record["http"].values())) else "FAIL"
@@ -274,7 +285,10 @@ def main():
     for key in ("work", "install", "receipt", "provenance", "installed-metadata", "published-metadata"):
         parser.add_argument(f"--{key}", type=Path, required=True)
     parser.add_argument("--native-firewall", action="store_true", help="Run without offline fixture under external executable firewall rules")
+    parser.add_argument("--prelude-matrix", action="store_true", help="Compare individual warmup requests under the executable firewall")
     args = parser.parse_args()
+    if args.prelude_matrix and not args.native_firewall:
+        parser.error("--prelude-matrix requires --native-firewall")
     provenance = read_json(args.provenance)
     metadata = read_json(args.installed_metadata)
     if (provenance["source_commit"] != SOURCE or provenance["build_run_id"] != 53092161961
@@ -291,12 +305,17 @@ def main():
     result = {"role": "rc6-installed-windows-server-worker-http-ab", "source_commit": SOURCE, "version": VERSION,
               "windows_artifact_id": 18382249506, "installed": metadata, "installed_index_sha256": index_hash,
               "offline_fixture": not args.native_firewall, "control_input": "stdin-pipe-explicit-stop", "modes": {}}
-    cases = [("unscoped", False, False), ("desktop", True, False)]
-    if args.native_firewall:
-        cases.append(("desktop-protected-first", True, True))
-    for label, production, protected_first in cases:
+    if args.prelude_matrix:
+        cases = [("desktop-delay", True, False, "delay"),
+                 ("desktop-version-first", True, False, "/api/version"),
+                 ("desktop-auth-status-first", True, False, "/api/auth/status")]
+    else:
+        cases = [("unscoped", False, False, None), ("desktop", True, False, None)]
+        if args.native_firewall:
+            cases.append(("desktop-protected-first", True, True, None))
+    for label, production, protected_first, prelude in cases:
         result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production,
-                                         args.native_firewall, protected_first)
+                                         args.native_firewall, protected_first, prelude)
         print(f"{label} installed worker: {result['modes'][label]['result']}", flush=True)
         args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     passed = all(case["result"] == "PASS" for case in result["modes"].values())
