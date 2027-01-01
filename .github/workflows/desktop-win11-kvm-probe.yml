@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 556e3ba79a24af0a853429d988a055684c27a9a1
-  BUILD_RUN_ID: '53092161961'
-  DESKTOP_VERSION: 0.27.1-rc.6
+  SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
+  BUILD_RUN_ID: '53099616086'
+  DESKTOP_VERSION: 0.27.1-rc.7
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   M2_SCRIPTS: .github/scripts/windows-m2
