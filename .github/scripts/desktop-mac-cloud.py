@@ -33,6 +33,7 @@ SIGNED = os.environ["SIGNED"] == "yes"
 CLOUD = os.environ["CLOUD_SHA"]
 sys.path.insert(0, str(ROOT / "source/desktop/m0"))
 from test_remote_runtime import make_ca
+from stage_launcher import digest_frontend
 from m0_http import offline_socket_guard
 
 
@@ -120,7 +121,12 @@ def install(edition, directory, report):
     identity = json.loads((resources / "identity.json").read_text())
     assert identity["edition"] == edition and identity["source_commit"] == SOURCE
     assert identity["version"] == ("0.2.0" if SIGNED else "0.2.0-rc.4")
+    if SIGNED:
+        assert identity["frontend_sha256"] == os.environ["EXPECTED_FRONTEND"]
+        report["asset_id"] = os.environ[edition.upper() + "_ID"]
+        report["release_id"] = os.environ["DRAFT_RELEASE"]
     assert (resources / "backend").exists() == (edition == "full")
+    assert digest_frontend(resources / "static") == identity["frontend_sha256"]
     report.update(identity)
     executable = contents / "MacOS" / plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleExecutable"]
     report["launcher_sha256"] = digest(executable)
@@ -179,13 +185,19 @@ def run_edition(edition, remote, credentials, report):
         result = {"phase": "launch" if not index else "reopen"}
         report["runs"].append(result)
         offset = len(requests(0))
+        print("launch", edition, index, flush=True)
         with native_app(executable, profile, result) as app:
             def hits(route, auth=False):
                 return sum(path == route and status == 200 and (not auth or authorized)
                            for _, path, status, authorized, _ in requests(offset))
+            def authorized_reads():
+                return sum(method == "GET" and status == 200 and authorized and not path.startswith("/api/auth/")
+                           for method, path, status, authorized, _ in requests(offset))
             def ready():
-                return hits("/api/version") > 0 and (hits("/api/auth/status") or hits("/api/portfolio/summary", True))
-            assert wait(ready), f"Installed UI timed out ({app.poll()}, {len(requests(offset))} HTTPS requests)"
+                return hits("/api/version") > 0 and (hits("/api/auth/status") or authorized_reads())
+            if not wait(ready, 24):
+                result["trace"] = requests(offset)[:35]
+                raise AssertionError(f"Installed UI timed out ({app.poll()}, {len(requests(offset))} HTTPS requests)")
             assert app.poll() is None
             assert (profile / "workspaces" / active).is_dir()
             assert json.loads(prefs.read_text()) == state
@@ -203,6 +215,8 @@ def run_edition(edition, remote, credentials, report):
                     wait(lambda: hits("/api/portfolio/summary", True), 16)
             else:
                 wait(lambda: hits("/api/portfolio/summary", True), 4)
+            result["authorized_reads"] = authorized_reads()
+            result["trace"] = requests(offset)[:35]
             result.update(version_requests=hits("/api/version"), login=hits("/api/auth/login"),
                           portfolio=hits("/api/portfolio/summary", True))
         rows = requests(offset)
@@ -274,11 +288,13 @@ def main():
         assert len({r["frontend_sha256"] for r in result["editions"].values()}) == 1
         result["result"] = "PASS"
     finally:
-        subprocess.run(["sudo", "-n", "security", "remove-trusted-cert", "-d", ca], capture_output=True, timeout=20)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            result["ca_removal_returncode"] = subprocess.run(["sudo", "-n", "security", "remove-trusted-cert", "-d", ca],
+                    capture_output=True, timeout=6).returncode
         result.setdefault("result", "FAIL")
         text = json.dumps(result, indent=2)
         (QA / "receipts/native-cloud.json").write_text(text + "\n")
-        print(text, flush=True)
+        print(json.dumps(result), flush=True)
 
 
 main()
