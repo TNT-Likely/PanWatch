@@ -1,0 +1,77 @@
+name: Windows NTFS and CPython diagnostics
+
+on:
+  push:
+    branches: [test/windows-ntfs-qa]
+
+permissions:
+  contents: read
+
+jobs:
+  ntfs:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PRODUCTION_COMMIT: 48e0ef3bf33b8f1281c3d40a531f8d8c15fe6b82
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.17
+          enable-cache: false
+      - name: Record environment and native NTFS operations
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'panwatch-ntfs-diagnostic'
+          New-Item -ItemType Directory (Join-Path $work 'evidence') | Out-Null
+          "QA_NTFS_ROOT=$work" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $drive = [IO.Path]::GetPathRoot($work)
+          $volume = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$($drive.TrimEnd('\'))'"
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $volume.FileSystem -ne 'NTFS' -or $os.ProductType -eq 1) {
+            throw 'Expected Windows Server x64 and local NTFS'
+          }
+          @{
+            caption=$os.Caption; version=$os.Version; build=$os.BuildNumber
+            product_type=$os.ProductType; filesystem=$volume.FileSystem; architecture=$env:PROCESSOR_ARCHITECTURE
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'evidence/runner.json') -Encoding utf8
+          & .github/scripts/windows-ntfs-qa/windows-ntfs-probe.ps1 -Work (Join-Path $work 'win32')
+          Copy-Item (Join-Path $work 'win32/ntfs-results.json') (Join-Path $work 'evidence/win32-ntfs.json')
+      - name: Run CPython and exact source filesystem diagnostics
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_NTFS_ROOT
+          git diff --exit-code $env:PRODUCTION_COMMIT -- desktop/m0/data_backup.py desktop/m0/test_data_backup.py
+          uv venv --python 3.11.16 "$work/venv"
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          & $python .github/scripts/windows-ntfs-qa/diagnose.py (Join-Path $work 'cpython') (Join-Path $work 'evidence/cpython-ntfs.json')
+      - name: Run unchanged source backup tests with synthetic data
+        continue-on-error: true
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_NTFS_ROOT
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          uv pip install --python $python pytest sqlalchemy pydantic pyyaml
+          $env:PYTHONPATH = ((Get-Location).Path + [IO.Path]::PathSeparator + (Join-Path (Get-Location).Path 'desktop/m0'))
+          & $python -m pytest -q desktop/m0/test_data_backup.py --basetemp (Join-Path $work 'pytest-temp') --junitxml (Join-Path $work 'evidence/source-tests.xml') |
+            Tee-Object -FilePath (Join-Path $work 'evidence/source-tests.log')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-server-ntfs-diagnostics
+          path: |
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/runner.json
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/win32-ntfs.json
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/cpython-ntfs.json
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/source-tests.xml
+            ${{ runner.temp }}/panwatch-ntfs-diagnostic/evidence/source-tests.log
+          if-no-files-found: warn
+          retention-days: 7
