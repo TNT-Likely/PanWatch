@@ -19,6 +19,9 @@ SESSION_HEADER = "x-panwatch-desktop-session"
 HEALTH = "/_desktop/health"
 LISTENER = re.compile(rb"(?m)^M0_LISTENER=(\d{1,5})\r?$")
 RUNTIME = "PANWATCH_DESKTOP_RUNTIME"
+FRAME_COMPONENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]{0,63}$")
+STACK_PACKAGES = {"anyio", "asyncio", "fastapi", "starlette", "uvicorn", "src", "concurrent",
+                  "sqlalchemy", "httpx", "httpcore", "requests", "urllib3", "py_mini_racer", "logging"}
 
 
 class RequestTimeout(TimeoutError):
@@ -64,6 +67,46 @@ def request(port, method, path, headers=None, value=None, timeout=7):
 
 def elapsed(start):
     return round((time.perf_counter() - start) * 1000)
+
+
+def normalized_traces(traces):
+    """Retain only Python function and module identifiers from a local sample."""
+    normalized = []
+    if not isinstance(traces, list):
+        raise ValueError("Expected thread traces")
+    for trace in traces[:24]:
+        frames = []
+        for frame in trace["frames"][:30]:
+            function = frame["name"]
+            path = re.split(r"[/\\]", frame["filename"])
+            if not path[-1].endswith(".py") or not path[-1][:-3]:
+                continue
+            path[-1] = path[-1][:-3]
+            for index, part in enumerate(path[:-1]):
+                if part in STACK_PACKAGES:
+                    path = path[index:]
+                    break
+            else:
+                path = path[-1:]
+            if not FRAME_COMPONENT.fullmatch(function) or not all(FRAME_COMPONENT.fullmatch(part) for part in path):
+                continue
+            frames.append({"module": ".".join(path), "function": function, "line": int(frame["line"])})
+        normalized.append({"active": trace["active"] is True, "owns_gil": trace["owns_gil"] is True,
+                           "frames": frames})
+    return normalized
+
+
+def sample_threads(sampler, process):
+    """Sample the owned worker by PID without publishing raw traces or locals."""
+    try:
+        result = subprocess.run([str(sampler), "dump", "--pid", str(process.pid), "--json"],
+                                capture_output=True, timeout=12, check=False)
+        if result.returncode:
+            return {"result": "ATTACH_FAILED", "exit_code": result.returncode}
+        traces = normalized_traces(json.loads(result.stdout))
+        return {"result": "SAMPLED", "threads": traces}
+    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
+        return {"result": "UNAVAILABLE", "exception": type(error).__name__}
 
 
 def each_http(record, name, expected, operation):
@@ -208,7 +251,8 @@ def probe_http(port, production, session, expected_index, record, started, prote
             protected_checks()
 
 
-def run_case(backend, index_hash, directory, production, native_firewall, protected_first, prelude=None):
+def run_case(backend, index_hash, directory, production, native_firewall, protected_first, prelude=None,
+             sampler=None):
     directory.mkdir()
     data = directory / "本機 Data"
     scratch = directory / "tmp"
@@ -244,6 +288,11 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                 record["listener"] = {"result": "PASS" if port else "FAIL", "duration_ms": elapsed(started)}
                 if port:
                     probe_http(port, production, session, index_hash, record["http"], started, protected_first, prelude)
+                    if sampler is not None:
+                        timed_out = sum(check.get("timeout_phase") == "response_headers"
+                                        for check in record["http"].values())
+                        record["timeout_sample"] = (sample_threads(sampler, process) if timed_out >= 2
+                                                    else {"result": "NO_PERSISTENT_TIMEOUT"})
             finally:
                 shutdown = time.perf_counter()
                 sent = False
@@ -291,6 +340,7 @@ def main():
         parser.add_argument(f"--{key}", type=Path, required=True)
     parser.add_argument("--native-firewall", action="store_true", help="Run without offline fixture under external executable firewall rules")
     parser.add_argument("--prelude-matrix", action="store_true", help="Compare individual warmup requests under the executable firewall")
+    parser.add_argument("--stack-sampler", type=Path, help="Sample the exact worker after repeated header timeouts")
     args = parser.parse_args()
     if args.prelude_matrix and not args.native_firewall:
         parser.error("--prelude-matrix requires --native-firewall")
@@ -310,7 +360,10 @@ def main():
     result = {"role": "rc6-installed-windows-server-worker-http-ab", "source_commit": SOURCE, "version": VERSION,
               "windows_artifact_id": 18382249506, "installed": metadata, "installed_index_sha256": index_hash,
               "offline_fixture": not args.native_firewall, "control_input": "stdin-pipe-explicit-stop", "modes": {}}
-    if args.prelude_matrix:
+    if args.stack_sampler is not None:
+        cases = [("desktop-root-first", True, False, "foreign-origin"),
+                 ("desktop-sync-first", True, False, "/api/auth/status")]
+    elif args.prelude_matrix:
         cases = [("desktop-delay", True, False, "delay"),
                  ("desktop-version-first", True, False, "/api/version"),
                  ("desktop-auth-status-first", True, False, "/api/auth/status"),
@@ -322,7 +375,7 @@ def main():
             cases.append(("desktop-protected-first", True, True, None))
     for label, production, protected_first, prelude in cases:
         result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production,
-                                         args.native_firewall, protected_first, prelude)
+                                         args.native_firewall, protected_first, prelude, args.stack_sampler)
         print(f"{label} installed worker: {result['modes'][label]['result']}", flush=True)
         print(json.dumps({"mode": label, **result["modes"][label]}), flush=True)
         args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
