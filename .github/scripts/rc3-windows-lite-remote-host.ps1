@@ -1,18 +1,19 @@
-param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$Report, [switch]$Chooser, [switch]$AuthSetup)
+param([Parameter(Mandatory)][string]$InputRoot, [Parameter(Mandatory)][string]$Report, [switch]$Chooser, [switch]$AuthSetup, [switch]$RetryChallenge)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$source = 'ba3f8a301011293964bbfe8addde346dca0dd7cd'
-$version = '0.2.0-rc.3'
-$installerSha = 'ca97085a52d10ed74bac7ef1bbcec59b92525e29e2c547f9d21801cc5686d88b'
-$manifestSha = '2620b62d546136e3695624eb4a840395fd16a2fb9c02d72acbc34998ca1c0994'
+$source = '4b2dffee2bd5294635c3a30db0dd83d3438e351e'
+$version = '0.2.0-rc.4'
+$installerSha = 'c3586f1b3a7ceb04d786f6dc5aa0e5a43e0566779190c2c238debd2f33295baa'
+$manifestSha = '73fb6e6043e2863bd4b8cd18fa5d51c2bb45a03b2037a8ac3beb33bd69041b2f'
 $receipt = [ordered]@{
   os = (Get-CimInstance Win32_OperatingSystem).Caption
   image_version = $env:ImageVersion
   source_commit = $source
   version = $version
-  producer_artifact = 18407380068
-  producer_run = 53150318042
-  scope = if ($AuthSetup) { 'server_2025_native_react_auth_with_synthetic_https' } elseif ($Chooser) { 'server_2025_prior_local_chooser_native_qa' } else { 'server_2025_preseeded_remote_native_qa' }
+  producer_artifact = 18412115631
+  producer_run = 53161708855
+  verified_archive_sha256 = '937d3f8d0272c47fbc08fdf9824e191b73e51319bab54ef1f50d116fa7a4694c'
+  scope = if ($RetryChallenge) { 'server_2025_exact_lite_saved_remote_version_retry' } elseif ($AuthSetup) { 'server_2025_native_react_auth_with_synthetic_https' } elseif ($Chooser) { 'server_2025_prior_local_chooser_native_qa' } else { 'server_2025_preseeded_remote_native_qa' }
 }
 $work = Join-Path $env:RUNNER_TEMP ('panwatch-lite-probe-' + [Guid]::NewGuid().ToString('N'))
 $fixture = $null
@@ -66,7 +67,7 @@ function Start-Native([int]$DebugPort, $State) {
   foreach ($name in @('PANWATCH_M0_SMOKE','PANWATCH_M0_REMOTE_ORIGIN','PANWATCH_DESKTOP_RUNTIME','PANWATCH_DESKTOP_TEST_PROFILE')) {
     [void]$app.Environment.Remove($name)
   }
-  $app.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$DebugPort --remote-debugging-address=127.0.0.1"
+  if (-not $RetryChallenge) { $app.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$DebugPort --remote-debugging-address=127.0.0.1" }
   [void]$app.ArgumentList.Add('--desktop-test-profile')
   [void]$app.ArgumentList.Add($profile)
   $process = [Diagnostics.Process]::Start($app)
@@ -181,7 +182,7 @@ function Test-Launch([string]$Stage, [string]$Operation, [switch]$UseChooser) {
                $state.react_auth.invoke_returned -and $state.auth_status_uninitialized -ge 1 -and
                $state.auth_setup_exact_200 -eq 1 -and $state.auth_followup_bearer_200 -ge 1) 'react_setup_post_or_authenticated_followup_missing'
     }
-    if (-not $UseChooser -and (Get-Command node -ErrorAction SilentlyContinue)) {
+    if (-not $UseChooser -and -not $RetryChallenge -and (Get-Command node -ErrorAction SilentlyContinue)) {
       try {
         $result = & node (Join-Path $PSScriptRoot 'rc3-windows-lite-remote-host.mjs') $debugPort $port $Operation 2>$null
         $state.renderer_account_check = if ($result -cmatch '^(pass|probe_returned_false|no_devtools_target|devtools_error)$') { $result } else { 'probe_failed' }
@@ -292,6 +293,27 @@ try {
     Test-Launch 'native_chooser' 'none' -UseChooser
     $receipt.local_db_sha_unchanged_after_quit = (Hash-File $seedDB) -ceq $originalDbSha
     Require ($receipt.local_db_sha_unchanged_after_quit) 'local_db_changed_after_chooser'
+  } elseif ($RetryChallenge) {
+    Test-Launch 'native_launch' 'none'
+    $receipt.delay_first_reopen_response_ms = 12000
+    [IO.File]::WriteAllText((Join-Path $work 'arm-version-retry'), '')
+    Test-Launch 'same_port_reopen' 'none'
+    $events = @(Get-Content -LiteralPath (Join-Path $work 'retry-events.jsonl') -Encoding UTF8 |
+        ForEach-Object { try { $_ | ConvertFrom-Json } catch [System.ArgumentException] {} })
+    $firstRequest = @($events | Where-Object { $_.event -ceq 'request' -and $_.attempt -eq 1 })
+    $secondRequest = @($events | Where-Object { $_.event -ceq 'request' -and $_.attempt -eq 2 })
+    $secondResponse = @($events | Where-Object { $_.event -ceq 'reply' -and $_.attempt -eq 2 })
+    $receipt.retry_challenge = [ordered]@{
+      first_request_observed = $firstRequest.Count -eq 1
+      second_request_observed = $secondRequest.Count -eq 1
+      second_reply_observed = $secondResponse.Count -eq 1
+      second_request_since_first_ms = $secondRequest[0].since_first_ms
+      second_reply_since_first_ms = $secondResponse[0].since_first_ms
+      second_reply_before_first_delay_ended = $secondResponse.Count -eq 1 -and $secondResponse[0].since_first_ms -lt 12000
+    }
+    Require ($receipt.retry_challenge.first_request_observed -and $receipt.retry_challenge.second_request_observed -and
+             $receipt.retry_challenge.second_reply_before_first_delay_ended -and
+             $receipt.retry_challenge.second_request_since_first_ms -ge 7000) 'delayed_version_retry_not_observed'
   } else {
     Test-Launch 'native_launch' 'write'
     $receipt.account_write_after_first_exit = Read-Events 'account_write'

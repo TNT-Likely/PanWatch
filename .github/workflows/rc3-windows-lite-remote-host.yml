@@ -1,4 +1,4 @@
-name: RC3 Windows Lite native React password setup
+name: RC4 Windows Lite native version retry on same-port reopen
 
 on:
   push:
@@ -21,20 +21,31 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Authenticate the selected Windows artifact metadata
+        shell: pwsh
+        env:
+          PANWATCH_ARTIFACT_READ_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:PANWATCH_ARTIFACT_READ_TOKEN"; Accept = 'application/vnd.github+json' }
+          $artifact = Invoke-RestMethod -Headers $headers -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/18412115631"
+          if ($artifact.workflow_run.id -ne 53161708855 -or $artifact.size_in_bytes -ne 530872029 -or
+              $artifact.digest -cne 'sha256:937d3f8d0272c47fbc08fdf9824e191b73e51319bab54ef1f50d116fa7a4694c') {
+            throw 'Selected Windows artifact identity mismatch'
+          }
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: 18407380068
-          run-id: 53150318042
+          artifact-ids: 18412115631
+          run-id: 53161708855
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/panwatch-rc3-lite-input
+          path: ${{ runner.temp }}/panwatch-rc4-lite-input
       - name: Launch exact installed Lite on the disposable hosted runner
         shell: pwsh
         run: |
-          ./.github/scripts/rc3-windows-lite-remote-host.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc3-lite-input" -Report "$env:RUNNER_TEMP/panwatch-rc3-lite-host.json" -Chooser -AuthSetup
+          ./.github/scripts/rc3-windows-lite-remote-host.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc4-lite-input" -Report "$env:RUNNER_TEMP/panwatch-rc4-lite-host.json" -RetryChallenge
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: rc3-windows-lite-native-remote-receipt
-          path: ${{ runner.temp }}/panwatch-rc3-lite-host.json
+          name: rc4-windows-lite-native-version-retry
+          path: ${{ runner.temp }}/panwatch-rc4-lite-host.json
           if-no-files-found: error
           retention-days: 3

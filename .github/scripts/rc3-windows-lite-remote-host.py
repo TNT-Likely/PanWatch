@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import ssl
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "desktop/m0"))
@@ -14,14 +15,42 @@ ACCOUNT = {"name": "Synthetic Windows Lite account", "amount": 42}
 
 
 class Handler(FixtureHandler):
+    def version(self):
+        state = self.server.state
+        attempt = 0
+        with state.lock:
+            if state.arm_retry.exists():
+                state.retry_count += 1
+                attempt = state.retry_count
+                if attempt == 1:
+                    state.retry_start = time.monotonic()
+                self.retry_event("request", attempt)
+        if attempt == 1:
+            time.sleep(12)
+            with state.lock:
+                self.retry_event("delay_elapsed", attempt)
+        self.send_data(200, {"version": "0.27.0-hosted-qa"})
+        with state.lock:
+            with state.events.open("a", encoding="ascii") as events:
+                events.write("version\n")
+            if attempt:
+                self.retry_event("reply", attempt)
+
+    def retry_event(self, event, attempt):
+        state = self.server.state
+        report = {"event": event, "attempt": attempt,
+                  "since_first_ms": round(1000 * (time.monotonic() - state.retry_start))}
+        with state.retry_events.open("a", encoding="ascii") as events:
+            events.write(json.dumps(report) + "\n")
+
     def route(self):
         state = self.server.state
+        if self.path == "/api/version" and self.command == "GET":
+            self.version()
+            return
         with state.lock:
             event = None
-            if self.path == "/api/version" and self.command == "GET":
-                event = "version"
-                self.send_data(200, {"version": "0.27.0-hosted-qa"})
-            elif self.path == "/api/auth/status" and self.command == "GET":
+            if self.path == "/api/auth/status" and self.command == "GET":
                 event = "auth_status_initialized" if state.auth_initialized else "auth_status_uninitialized"
                 self.send_data(200, {"initialized": state.auth_initialized})
             elif self.path == "/api/auth/setup" and self.command == "POST":
@@ -79,6 +108,10 @@ def main():
     (args.work / "auth-ui.json").write_text(json.dumps(state.credentials), encoding="ascii")
     state.events = args.work / "events.txt"
     state.events.touch()
+    state.arm_retry = args.work / "arm-version-retry"
+    state.retry_events = args.work / "retry-events.jsonl"
+    state.retry_events.touch()
+    state.retry_count = 0
 
     class HostFixture(FixtureHTTP):
         def __init__(self):
