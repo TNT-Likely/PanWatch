@@ -7,29 +7,19 @@ import os
 from pathlib import Path
 import socket
 import sys
-from xml.sax.saxutils import escape
 
 
 def configure_resources(bundle: Path, data_dir: Path, resources: ExitStack) -> None:
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundle / "browsers")
+    from chart_runtime import configure_chart_runtime
+    from pdf_resources import configure_pdf_resources
+
+    configure_chart_runtime(data_dir)
     if sys.platform == "darwin":
         os.environ["PANWATCH_CHROMIUM_SOFTWARE_RENDERING"] = "1"
     native_dir = bundle / "native"
     if sys.platform == "win32" and native_dir.is_dir():
         resources.enter_context(os.add_dll_directory(str(native_dir)))
-    fonts = bundle / "fonts"
-    if fonts.is_dir():
-        cache = data_dir / "font-cache"
-        cache.mkdir(exist_ok=True)
-        config = data_dir / "fontconfig.xml"
-        config.write_text(
-            '<?xml version="1.0"?>\n<fontconfig>\n'
-            f"<dir>{escape(fonts.as_posix())}</dir>\n"
-            f"<cachedir>{escape(cache.as_posix())}</cachedir>\n"
-            "</fontconfig>\n",
-            encoding="utf-8",
-        )
-        os.environ["FONTCONFIG_FILE"] = str(config)
+    configure_pdf_resources(bundle, data_dir)
 
 
 def resolve_frontend(directory: Path, executable: Path | None) -> Path:
@@ -85,6 +75,7 @@ def main() -> int:
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--self-test", type=Path)
+    parser.add_argument("--skip-chart", action="store_true", help="Probe only the dependencies bundled for offline use")
     parser.add_argument("--remote-origin")
     parser.add_argument("--static-dir", type=Path)
     parser.add_argument("--controlled-shutdown", action="store_true")
@@ -96,6 +87,8 @@ def main() -> int:
     backup.add_argument("--checkpoint", action="store_true")
     backup.add_argument("--restore-checkpoint", type=Path)
     options = parser.parse_args()
+    if options.skip_chart and not options.self_test:
+        parser.error("--skip-chart requires --self-test")
     if options.export_backup or options.inspect_backup or options.restore_backup or options.checkpoint or options.restore_checkpoint:
         if options.remote_origin or options.self_test:
             parser.error("Backup maintenance requires the local workspace.")
@@ -152,9 +145,14 @@ def main() -> int:
             configure_resources(Path(sys._MEIPASS), data_dir, resources)
 
         if options.self_test:
-            from m0_native import main as test_native
+            from m0_native import CHECKS, main as test_native
 
-            return test_native(["--evidence-dir", str(options.self_test.resolve())])
+            checks = ["--evidence-dir", str(options.self_test.resolve())]
+            if options.skip_chart:
+                for name in CHECKS:
+                    if name != "chart":
+                        checks.extend(["--check", name])
+            return test_native(checks)
 
         if options.offline_fixture:
             from m0_http import offline_socket_guard

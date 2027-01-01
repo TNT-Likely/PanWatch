@@ -165,11 +165,10 @@ def main() -> None:
             duplicate_frontend = stage / "panwatch-m0/_internal/static"
             if duplicate_frontend.is_dir():
                 shutil.rmtree(duplicate_frontend)
-        if platform == "windows" and options.edition == "lite":
+        if platform == "windows":
             windows_config = output / "tauri.windows.conf.json"
             windows = json.loads(windows_config.read_bytes())
-            windows["bundle"]["windows"]["webviewInstallMode"] = {"type": "downloadBootstrapper"}
-            windows["bundle"]["windows"]["nsis"]["installerHooks"] = "lite-install.nsh"
+            windows["bundle"]["windows"]["nsis"]["installerHooks"] = f"{options.edition}-install.nsh"
             windows_config.write_text(json.dumps(windows, indent=2) + "\n", encoding="utf-8")
     (stage / "identity.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
 

@@ -124,6 +124,8 @@ pub(crate) fn packaged_command(resources: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .env("PYTHONUNBUFFERED", "1")
+        .env_remove("PANWATCH_CHART_CACHE")
+        .env_remove("PLAYWRIGHT_NODEJS_PATH")
         .env_remove("PYTHONHOME")
         .env_remove("PYTHONPATH");
     #[cfg(target_os = "macos")]

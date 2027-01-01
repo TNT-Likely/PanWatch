@@ -450,7 +450,7 @@ def restore_backup(data_dir: Path, archive: Path, *, prepare: Callable[[Path], N
 
 
 _REBUILDABLE = {
-    "cache", "font-cache", "playwright", "stock_list_cache.json", "ca-bundle.pem", "fontconfig.xml",
+    "cache", "chart-cache", "font-cache", "playwright", "stock_list_cache.json", "ca-bundle.pem", "fontconfig.xml",
     f"{DATABASE}-wal", f"{DATABASE}-shm", f"{DATABASE}-journal",
 }
 

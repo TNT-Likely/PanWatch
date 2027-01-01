@@ -1,0 +1,166 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import hashlib
+import io
+import os
+from pathlib import Path
+import platform
+import ssl
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from urllib.error import URLError
+from zipfile import ZipFile
+
+import pytest
+
+import chart_runtime as charts
+from src.platform.marketdata.collectors import screenshot_collector as collector
+
+
+def archive(files):
+    data = io.BytesIO()
+    with ZipFile(data, "w") as package:
+        for name, contents in files.items():
+            package.writestr(name, contents)
+    return data.getvalue()
+
+
+def component(url, data):
+    return charts.Archive(url, len(data), hashlib.sha256(data).hexdigest())
+
+
+@pytest.fixture
+def runtime(monkeypatch):
+    wheel = archive({"playwright/driver/node": b"node", "ignore.py": b"irrelevant"})
+    shell = archive({
+        "chrome-headless-shell-test/chrome-headless-shell": b"browser",
+        "chrome-headless-shell-test/lib/dependency": b"library",
+    })
+    tree = hashlib.sha256()
+    for name, contents in (
+        ("browser/chrome-headless-shell", b"browser"), ("browser/lib/dependency", b"library"), ("node", b"node"),
+    ):
+        tree.update(name.encode() + b"\0" + hashlib.sha256(contents).digest())
+    spec = charts.Runtime(
+        "test", "", component("https://example.test/node", wheel),
+        component("https://example.test/browser", shell), tree.hexdigest(),
+    )
+    monkeypatch.setitem(charts.RUNTIMES, (sys.platform, platform.machine().lower()), spec)
+    files = {spec.wheel.url: wheel, spec.shell.url: shell}
+    calls = []
+
+    def fetch(url, *, timeout):
+        calls.append(url)
+        assert timeout > 0
+        return io.BytesIO(files[url])
+
+    monkeypatch.setattr(charts, "build_opener", lambda *args: SimpleNamespace(open=fetch))
+    monkeypatch.setattr(charts.time, "sleep", lambda _: None)
+    monkeypatch.setattr(collector, "_browser_preparer", None)
+    for key in ("PLAYWRIGHT_NODEJS_PATH", "PANWATCH_CHART_CACHE", "PANWATCH_CHART_OFFLINE"):
+        monkeypatch.delenv(key, raising=False)
+    # Restore the original environment after the resolver writes its binary path.
+    monkeypatch.setenv("PLAYWRIGHT_NODEJS_PATH", "unused")
+    return spec, files, calls
+
+
+def test_locked_playwright_matches_cached_components():
+    requirements = Path(__file__).parents[1] / "packaging/macos/requirements-resolved.txt"
+    assert f"playwright=={charts.PLAYWRIGHT_VERSION}" in requirements.read_text().splitlines()
+    for spec in charts.RUNTIMES.values():
+        assert f"playwright-{charts.PLAYWRIGHT_VERSION}-" in spec.wheel.url
+
+
+def test_setup_is_lazy_and_concurrent_captures_share_one_install(runtime, tmp_path, monkeypatch):
+    spec, _, calls = runtime
+    cache = tmp_path / "桌面 QA" / "chart-cache"
+    monkeypatch.setenv("PANWATCH_CHART_CACHE", str(cache))
+    charts.configure_chart_runtime(tmp_path)
+    assert calls == [] and not cache.exists()
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        paths = list(workers.map(lambda _: collector._browser_preparer(), range(4)))
+    assert len(set(paths)) == 1
+    assert paths[0].is_relative_to(cache) and paths[0].read_bytes() == b"browser"
+    assert Path(os.environ["PLAYWRIGHT_NODEJS_PATH"]).read_bytes() == b"node"
+    assert not list(cache.rglob("ignore.py"))
+    assert not list(cache.rglob("*.zip"))
+    assert sorted(calls) == sorted((spec.wheel.url, spec.shell.url))
+
+    monkeypatch.setenv("PANWATCH_CHART_OFFLINE", "1")
+    launch = AsyncMock()
+    session = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+    playwright = Mock(return_value=SimpleNamespace(start=AsyncMock(return_value=session)))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", SimpleNamespace(async_playwright=playwright))
+    asyncio.run(collector.ScreenshotCollector()._ensure_browser())
+    assert launch.await_args.kwargs["executable_path"] == paths[0]
+    assert len(calls) == 2
+
+
+def test_offline_refuses_changed_dependencies_then_recovers(runtime, tmp_path):
+    spec, _, calls = runtime
+    with pytest.raises(RuntimeError, match="offline"):
+        charts.ensure_chart_runtime(tmp_path, offline=True)
+    assert not calls
+    browser = charts.ensure_chart_runtime(tmp_path)
+    sibling = browser.parent / "lib/dependency"
+    sibling.write_bytes(b"changed")
+    with pytest.raises(RuntimeError, match="offline"):
+        charts.ensure_chart_runtime(tmp_path, offline=True)
+    assert len(calls) == 2
+    assert charts.ensure_chart_runtime(tmp_path) == browser
+    assert sibling.read_bytes() == b"library"
+    assert sorted(calls) == sorted([spec.wheel.url, spec.shell.url] * 2)
+
+
+def test_invalid_archives_are_never_promoted_and_retry_works(runtime, tmp_path):
+    spec, files, _ = runtime
+    charts.configure_chart_runtime(tmp_path)
+    original = files[spec.shell.url]
+    files[spec.shell.url] = b"x" * len(original)
+    with pytest.raises(RuntimeError, match="校验失败"):
+        collector._browser_preparer()
+    assert not list((tmp_path / "chart-cache").iterdir())
+    files[spec.shell.url] = original
+    assert collector._browser_preparer().read_bytes() == b"browser"
+
+
+def test_rejects_unexpected_paths_even_in_a_verified_archive(runtime, tmp_path, monkeypatch):
+    spec, files, _ = runtime
+    files[spec.shell.url] = archive({"chrome-headless-shell-test/../../outside": b"invalid"})
+    spec = replace(spec, shell=component(spec.shell.url, files[spec.shell.url]))
+    monkeypatch.setitem(charts.RUNTIMES, (sys.platform, platform.machine().lower()), spec)
+    with pytest.raises(ValueError, match="path"):
+        charts.ensure_chart_runtime(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_rejects_cache_links_before_downloading(runtime, tmp_path):
+    _, _, calls = runtime
+    outside = tmp_path / "other"
+    outside.mkdir()
+    link = tmp_path / "cache"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("This account cannot create directory symlinks")
+    with pytest.raises(ValueError, match="links"):
+        charts.ensure_chart_runtime(link)
+    assert not calls and not list(outside.iterdir())
+
+
+def test_retry_is_bounded_and_rejects_tls_failure(runtime, tmp_path, monkeypatch):
+    spec, files, _ = runtime
+    opener = Mock()
+    monkeypatch.setattr(charts, "build_opener", lambda *args: opener)
+    opener.open.side_effect = [TimeoutError(), io.BytesIO(files[spec.shell.url])]
+    charts._download(spec.shell, tmp_path / "download")
+    assert opener.open.call_count == 2
+    opener.open.reset_mock()
+    opener.open.side_effect = URLError(ssl.SSLCertVerificationError())
+    with pytest.raises(URLError):
+        charts._download(spec.shell, tmp_path / "download")
+    assert opener.open.call_count == 1
+    with pytest.raises(ValueError, match="redirect"):
+        charts._HTTPSOnly().redirect_request(None, None, 302, "", {}, "http://example.test/download")

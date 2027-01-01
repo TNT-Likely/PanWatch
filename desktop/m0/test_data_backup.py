@@ -195,6 +195,8 @@ def test_private_upgrade_checkpoint_keeps_full_auth_and_committed_wal(tmp_path, 
     (source_workspace / "state" / "strategy.json").write_text('{"signal":"synthetic"}')
     (source_workspace / "playwright").mkdir()
     (source_workspace / "playwright" / "ephemeral").write_text("do not include")
+    (source_workspace / "chart-cache").mkdir()
+    (source_workspace / "chart-cache" / "browser").write_bytes(b"rebuildable")
     with closing(sqlite3.connect(source_workspace / "panwatch.db")) as db:
         assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
         db.execute("UPDATE positions SET quantity = 2.5")
@@ -204,6 +206,7 @@ def test_private_upgrade_checkpoint_keeps_full_auth_and_committed_wal(tmp_path, 
     assert checkpoint.parent == source_workspace.parent
     assert result["schema_version"] == 155
     assert not (checkpoint / "data" / "playwright").exists()
+    assert not (checkpoint / "data" / "chart-cache").exists()
     assert not (checkpoint / "data" / "panwatch.db-wal").exists()
     if os.name != "nt":
         assert all(not path.stat().st_mode & 0o077 for path in (checkpoint, *checkpoint.rglob("*")))

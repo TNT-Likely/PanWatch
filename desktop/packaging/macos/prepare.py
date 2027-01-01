@@ -11,7 +11,6 @@ import platform
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import zipfile
@@ -170,7 +169,12 @@ def stage_conda(python: Path, record: dict, destination: Path, cache: Path, offl
                 path = PurePosixPath(member.name)
                 if path.parent != PurePosixPath("lib") or path.name not in packages:
                     continue
-                target = destination / path.name
+                # Tauri dereferences resource aliases. Install each file directly under
+                # the name dyld needs instead of copying every conda version alias.
+                name = record.get("install_as", {}).get(path.name, path.name)
+                if PurePosixPath(name).name != name or not name.endswith(".dylib"):
+                    raise ValueError(f"Invalid library destination: {name}")
+                target = destination / name
                 if member.issym():
                     link = PurePosixPath(member.linkname)
                     if link.parent != PurePosixPath(".") or ".." in link.parts:
@@ -198,24 +202,8 @@ def stage_conda(python: Path, record: dict, destination: Path, cache: Path, offl
 
 def stage_assets(python: Path, frontend: Path, assets: Path, cache: Path, offline: bool) -> dict:
     shutil.copytree(frontend, assets / "static", ignore=shutil.ignore_patterns(".DS_Store", "m0-frontend-sha256.txt"))
-    for directory in ("browsers", "fonts", "native"):
-        (assets / directory).mkdir()
-
-    browsers = {}
-    for record in LOCK["browsers"]:
-        target = assets / "browsers" / record["directory"]
-        archive = download(record, cache, offline)
-        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(target)], check=True)
-        executable = target / record["binary"]
-        browsers[record["directory"]] = verify_mach_o(executable)
-        if not os.access(executable, os.X_OK):
-            raise ValueError(f"Expected an executable: {executable}")
-        (target / "INSTALLATION_COMPLETE").touch()
-
-    for record in LOCK["fonts"]:
-        shutil.copyfile(download(record, cache, offline), assets / "fonts" / record["filename"])
-
     native = assets / "native"
+    native.mkdir()
     for record in LOCK["native_packages"]:
         stage_conda(python, record, native, cache, offline)
     libraries = {}
@@ -225,7 +213,11 @@ def stage_assets(python: Path, frontend: Path, assets: Path, cache: Path, offlin
             raise ValueError(f"Native library link escapes its staging directory: {library}")
         if library == resolved:
             libraries[library.name] = verify_mach_o(library)
-    return {"browser_minimums": browsers, "native_library_minimums": libraries}
+            dependencies = subprocess.check_output(["/usr/bin/otool", "-L", str(library)], text=True)
+            for name in re.findall(r"(?m)^\s+@rpath/(\S+)", dependencies):
+                if not (native / name).is_file():
+                    raise ValueError(f"{library.name} requires missing library {name}")
+    return {"native_library_minimums": libraries}
 
 
 def main() -> None:

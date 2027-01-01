@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+from PyInstaller.archive.writers import ZlibArchiveWriter
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
 
@@ -29,7 +30,13 @@ imports += collect_submodules("apprise.attachment")
 imports += collect_submodules(
     "reportlab.graphics.barcode", filter=lambda module: not module.endswith(".test")
 )
-for package in ("playwright", "py_mini_racer", "tradingagents"):
+# Keep Playwright's Python API and matching JS driver. The pinned Node binary
+# and headless browser are provisioned in the workspace on first capture.
+data += collect_data_files("playwright", includes=["driver/package/**"], excludes=[
+    "driver/package/types/**", "driver/package/*.d.ts", "driver/package/lib/vite/**",
+])
+data += copy_metadata("playwright")
+for package in ("py_mini_racer", "tradingagents"):
     package_data, package_binaries, package_imports = collect_all(package)
     data += package_data
     binaries += package_binaries
@@ -41,8 +48,26 @@ analysis = Analysis(
     binaries=binaries,
     datas=data,
     hiddenimports=imports,
+    excludes=["pytest", "_pytest"],
     module_collection_mode={"apprise.plugins": "pyz+py", "apprise.attachment": "pyz+py"},
 )
+# PyInstaller's built-in Playwright hook also collects driver/node as a binary.
+def included(entry):
+    name = entry[0].replace("\\", "/")
+    return name not in {"playwright/driver/node", "playwright/driver/node.exe"} and not name.startswith((
+        "playwright/driver/package/types/", "playwright/driver/package/lib/vite/",
+    ))
+
+
+analysis.binaries = [item for item in analysis.binaries if included(item)]
+analysis.datas = [item for item in analysis.datas if included(item)]
+
+# Keep the standard PYZ format but store each member at zlib level zero. The
+# outer DMG/NSIS LZMA stream can then compress repeated Python bytecode across
+# module boundaries. This trades more installed bytes for a smaller download.
+if not hasattr(ZlibArchiveWriter, "_COMPRESSION_LEVEL"):
+    raise RuntimeError("Check the pinned PyInstaller PYZ writer before upgrading")
+ZlibArchiveWriter._COMPRESSION_LEVEL = 0
 executable = EXE(PYZ(analysis.pure), analysis.scripts, [], exclude_binaries=True,
                  name="panwatch-m0", console=True, upx=False)
 bundle = COLLECT(executable, analysis.binaries, analysis.datas, name="panwatch-m0", upx=False)

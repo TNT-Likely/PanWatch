@@ -10,51 +10,7 @@
     "sha256": "0e88f4df859e88580cda521e9c84a22260f35cddd94fe9be91b2938e6ba35cdd",
     "bytes": 3422034
   },
-  "browsers": [
-    {
-      "filename": "chromium-headless-shell-mac-arm64.zip",
-      "directory": "chromium_headless_shell-1200",
-      "binary": "chrome-headless-shell-mac-arm64/chrome-headless-shell",
-      "url": "https://cdn.playwright.dev/builds/chromium/1200/chromium-headless-shell-mac-arm64.zip",
-      "sha256": "e1620402b69716fa17e38e394c34121ac64c054251803cb13dde58458136e03c",
-      "bytes": 94059720
-    },
-    {
-      "filename": "ffmpeg-mac-arm64.zip",
-      "directory": "ffmpeg-1011",
-      "binary": "ffmpeg-mac",
-      "url": "https://cdn.playwright.dev/builds/ffmpeg/1011/ffmpeg-mac-arm64.zip",
-      "sha256": "7d77eb0d44b59acc4065faa2476c0df1a242cc904c346f820626818c953c5277",
-      "bytes": 1097141
-    }
-  ],
   "native_packages": [
-    {
-      "name": "bzip2",
-      "filename": "bzip2-1.0.8-h4e30115_10.conda",
-      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda",
-      "sha256": "8ec22f0ba25cbfc2e64d70cf29459eccd7ffdf6436f6a6ff15bbfef799f7d4f6",
-      "bytes": 124965,
-      "libraries": [
-        "libbz2.1.0.8.dylib",
-        "libbz2.dylib"
-      ]
-    },
-    {
-      "name": "cairo",
-      "filename": "cairo-1.18.6-h659d059_3.conda",
-      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/cairo-1.18.6-h659d059_3.conda",
-      "sha256": "bd5d272ea4134e0901a6a372ceb6abfe732961fd38ffc24eddab8a93121e81a5",
-      "bytes": 840619,
-      "libraries": [
-        "libcairo-gobject.2.dylib",
-        "libcairo-gobject.dylib",
-        "libcairo-script-interpreter.2.dylib",
-        "libcairo-script-interpreter.dylib",
-        "libcairo.2.dylib",
-        "libcairo.dylib"
-      ]
-    },
     {
       "name": "fontconfig",
       "filename": "fontconfig-2.19.0-h49a5491_0.conda",
@@ -62,18 +18,7 @@
       "sha256": "2a9412758710e7618fe124d750a3d5d4a8ffb7214e3a5b037d372153e7f7c49e",
       "bytes": 282421,
       "libraries": [
-        "libfontconfig.1.dylib",
-        "libfontconfig.dylib"
-      ]
-    },
-    {
-      "name": "freetype",
-      "filename": "freetype-2.15.0-h4bfaf29_2.conda",
-      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/freetype-2.15.0-h4bfaf29_2.conda",
-      "sha256": "46d6353ebc1e309362021af727029979df1e70eaad61d644fa9a52dd57a7d256",
-      "bytes": 186031,
-      "libraries": [
-        "libfreetype.dylib"
+        "libfontconfig.1.dylib"
       ]
     },
     {
@@ -83,8 +28,7 @@
       "sha256": "0eb7cf0378cfd45c4729e2eedd896bc1fab01872d1ed204d6ea8bbf853a0138d",
       "bytes": 64404,
       "libraries": [
-        "libfribidi.0.dylib",
-        "libfribidi.dylib"
+        "libfribidi.0.dylib"
       ]
     },
     {
@@ -94,37 +38,11 @@
       "sha256": "471f34a187fdb4f2df33e26f2e471b16c239a5b277903f643d9c3a8c9a9f44ec",
       "bytes": 86493,
       "libraries": [
-        "libgraphite2.3.3.1.dylib",
-        "libgraphite2.3.dylib",
-        "libgraphite2.dylib"
-      ]
-    },
-    {
-      "name": "icu",
-      "filename": "icu-79.1-py311h7f96da7_0.conda",
-      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/icu-79.1-py311h7f96da7_0.conda",
-      "sha256": "45c4961b3bdf4e95b9f37f69fe9531449789a3737dc4006b8e582747c6c2dc09",
-      "bytes": 14115951,
-      "libraries": [
-        "libicudata.79.1.dylib",
-        "libicudata.79.dylib",
-        "libicudata.dylib",
-        "libicui18n.79.1.dylib",
-        "libicui18n.79.dylib",
-        "libicui18n.dylib",
-        "libicuio.79.1.dylib",
-        "libicuio.79.dylib",
-        "libicuio.dylib",
-        "libicutest.79.1.dylib",
-        "libicutest.79.dylib",
-        "libicutest.dylib",
-        "libicutu.79.1.dylib",
-        "libicutu.79.dylib",
-        "libicutu.dylib",
-        "libicuuc.79.1.dylib",
-        "libicuuc.79.dylib",
-        "libicuuc.dylib"
-      ]
+        "libgraphite2.3.3.1.dylib"
+      ],
+      "install_as": {
+        "libgraphite2.3.3.1.dylib": "libgraphite2.3.dylib"
+      }
     },
     {
       "name": "libbrotlicommon",
@@ -133,10 +51,11 @@
       "sha256": "21eb0f62d75c11e4d85b2502eae8978f6f5f918121ac114bb62fb23ed627fcfe",
       "bytes": 79726,
       "libraries": [
-        "libbrotlicommon.1.2.1.dylib",
-        "libbrotlicommon.1.dylib",
-        "libbrotlicommon.dylib"
-      ]
+        "libbrotlicommon.1.2.1.dylib"
+      ],
+      "install_as": {
+        "libbrotlicommon.1.2.1.dylib": "libbrotlicommon.1.dylib"
+      }
     },
     {
       "name": "libbrotlidec",
@@ -145,22 +64,11 @@
       "sha256": "52c76b52f9dabe3ef66f146f2abf5c9a42fc119b74885eae7fde269d5194baa6",
       "bytes": 29996,
       "libraries": [
-        "libbrotlidec.1.2.1.dylib",
-        "libbrotlidec.1.dylib",
-        "libbrotlidec.dylib"
-      ]
-    },
-    {
-      "name": "libcxx",
-      "filename": "libcxx-23.1.7-hc645fd0_0.conda",
-      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda",
-      "sha256": "16f8f5fff8f2c67b46309dff79388bcb0967790dca51204cf4e862bad80e0964",
-      "bytes": 567415,
-      "libraries": [
-        "libc++.1.0.dylib",
-        "libc++.1.dylib",
-        "libc++.dylib"
-      ]
+        "libbrotlidec.1.2.1.dylib"
+      ],
+      "install_as": {
+        "libbrotlidec.1.2.1.dylib": "libbrotlidec.1.dylib"
+      }
     },
     {
       "name": "libexpat",
@@ -169,9 +77,11 @@
       "sha256": "d65a925b2a1c9356d37ee9417ff6e03bf31b91dfb0c3dc519ca5948488b17305",
       "bytes": 73087,
       "libraries": [
-        "libexpat.1.14.0.dylib",
-        "libexpat.1.dylib"
-      ]
+        "libexpat.1.14.0.dylib"
+      ],
+      "install_as": {
+        "libexpat.1.14.0.dylib": "libexpat.1.dylib"
+      }
     },
     {
       "name": "libffi",
@@ -180,8 +90,7 @@
       "sha256": "2783389a7b9dda04c62cc54c6bbeb03dd3cef24b3fc642715d02a3fa19464a9a",
       "bytes": 43637,
       "libraries": [
-        "libffi.8.dylib",
-        "libffi.dylib"
+        "libffi.8.dylib"
       ]
     },
     {
@@ -202,11 +111,9 @@
       "bytes": 4509624,
       "libraries": [
         "libgio-2.0.0.dylib",
-        "libgirepository-2.0.0.dylib",
         "libglib-2.0.0.dylib",
         "libgmodule-2.0.0.dylib",
-        "libgobject-2.0.0.dylib",
-        "libgthread-2.0.0.dylib"
+        "libgobject-2.0.0.dylib"
       ]
     },
     {
@@ -216,22 +123,9 @@
       "sha256": "627ab132fdaaf885d89e92b50bc71249ad2c352980e5438a9d4d2760c6d05e5b",
       "bytes": 1194257,
       "libraries": [
-        "libharfbuzz-cairo.0.dylib",
-        "libharfbuzz-cairo.dylib",
-        "libharfbuzz-gobject.0.dylib",
-        "libharfbuzz-gobject.dylib",
-        "libharfbuzz-gpu.0.dylib",
-        "libharfbuzz-gpu.dylib",
-        "libharfbuzz-icu.0.dylib",
-        "libharfbuzz-icu.dylib",
-        "libharfbuzz-raster.0.dylib",
-        "libharfbuzz-raster.dylib",
         "libharfbuzz-subset.0.dylib",
-        "libharfbuzz-subset.dylib",
         "libharfbuzz-vector.0.dylib",
-        "libharfbuzz-vector.dylib",
-        "libharfbuzz.0.dylib",
-        "libharfbuzz.dylib"
+        "libharfbuzz.0.dylib"
       ]
     },
     {
@@ -241,10 +135,7 @@
       "sha256": "689a14968267f2f97c07112fca5636e7d756036b9aee969911267c20bd3eea1f",
       "bytes": 750816,
       "libraries": [
-        "libcharset.1.dylib",
-        "libcharset.dylib",
-        "libiconv.2.dylib",
-        "libiconv.dylib"
+        "libiconv.2.dylib"
       ]
     },
     {
@@ -266,8 +157,6 @@
       "libraries": [
         "libpango-1.0.0.dylib",
         "libpango-1.0.dylib",
-        "libpangocairo-1.0.0.dylib",
-        "libpangocairo-1.0.dylib",
         "libpangoft2-1.0.0.dylib",
         "libpangoft2-1.0.dylib"
       ]
@@ -279,9 +168,7 @@
       "sha256": "4de4dc4cb7432c328c1eaf4f7cc9c6b48c073eab1e9c6723d4533e6d57e7d595",
       "bytes": 290299,
       "libraries": [
-        "libpng.dylib",
-        "libpng16.16.dylib",
-        "libpng16.dylib"
+        "libpng16.16.dylib"
       ]
     },
     {
@@ -291,9 +178,11 @@
       "sha256": "0e4f1c06ab6a229b88e87ae0bb0359303cd6ee0d61e26bdeb93fd63e4c321d6e",
       "bytes": 48796,
       "libraries": [
-        "libz.1.3.2.dylib",
-        "libz.1.dylib"
-      ]
+        "libz.1.3.2.dylib"
+      ],
+      "install_as": {
+        "libz.1.3.2.dylib": "libz.1.dylib"
+      }
     },
     {
       "name": "pcre2",
@@ -302,47 +191,11 @@
       "sha256": "f43b18fac9436fbd6c34e7d37cbf9db5c689beb90488d54326032ceb59e8905a",
       "bytes": 866430,
       "libraries": [
-        "libpcre2-16.0.16.1.dylib",
-        "libpcre2-16.0.dylib",
-        "libpcre2-16.dylib",
-        "libpcre2-32.0.16.1.dylib",
-        "libpcre2-32.0.dylib",
-        "libpcre2-32.dylib",
-        "libpcre2-8.0.16.1.dylib",
-        "libpcre2-8.0.dylib",
-        "libpcre2-8.dylib",
-        "libpcre2-posix.3.0.9.dylib",
-        "libpcre2-posix.3.dylib",
-        "libpcre2-posix.dylib"
-      ]
-    },
-    {
-      "name": "pixman",
-      "filename": "pixman-0.46.4-h784d473_3.conda",
-      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/pixman-0.46.4-h784d473_3.conda",
-      "sha256": "4779cd57231ce2e96fac643fcbdd4a6f51a57986264545445574e9c4acf526d3",
-      "bytes": 198717,
-      "libraries": [
-        "libpixman-1.0.dylib",
-        "libpixman-1.dylib"
-      ]
-    }
-  ],
-  "fonts": [
-    {
-      "filename": "LICENSE",
-      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/LICENSE",
-      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
-    },
-    {
-      "filename": "NotoSansCJKsc-Bold.otf",
-      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
-      "sha256": "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a"
-    },
-    {
-      "filename": "NotoSansCJKsc-Regular.otf",
-      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
-      "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+        "libpcre2-8.0.16.1.dylib"
+      ],
+      "install_as": {
+        "libpcre2-8.0.16.1.dylib": "libpcre2-8.0.dylib"
+      }
     }
   ]
 }

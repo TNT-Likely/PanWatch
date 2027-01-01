@@ -26,7 +26,9 @@ CONTENT_TYPES = {
 }
 CONTRACT = Path(__file__).resolve().parents[1] / "capability-contract.json"
 REQUIRED_CHECKS = ("installed", "local_workspace", "remote_workspace")
-LITE_MAX_BYTES = 15 * 1024 * 1024
+MIB = 1024 * 1024
+LITE_MAX_BYTES = 5 * MIB
+FULL_MAX_BYTES = {"macos": 130 * MIB, "windows": 100 * MIB}
 STABLE_VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 DESKTOP_VERSION = re.compile(rf"{STABLE_VERSION}(?:-rc\.[1-9][0-9]*)?")
 
@@ -52,10 +54,10 @@ class Installer:
         if self.edition is None:
             return REQUIRED_CHECKS
         shared = ("installed", "remote_workspace", "edition_switch")
-        if self.edition == "full":
-            return shared + ("local_workspace", "offline_install")
         if self.os == "windows":
-            return shared + ("no_local_backend", "webview_runtime_present", "webview_runtime_missing")
+            shared += ("webview_runtime_present", "webview_runtime_missing")
+        if self.edition == "full":
+            return shared + ("local_workspace", "offline_install", "chart_first_use", "chart_cached_offline")
         return shared + ("no_local_backend",)
 
     def asset_metadata(self, sha256, size):
@@ -95,8 +97,9 @@ def release_installers(version):
 
 def require_installer_size(target, size):
     require(size > 0, f"{target.filename} is empty")
-    if target.edition == "lite":
-        require(size <= LITE_MAX_BYTES, f"{target.filename} exceeds the 15 MiB Lite installer budget")
+    if target.edition:
+        limit = LITE_MAX_BYTES if target.edition == "lite" else FULL_MAX_BYTES[target.os]
+        require(size <= limit, f"{target.filename} exceeds the {limit // MIB} MiB installer budget")
 
 
 def unique_object(pairs):
@@ -213,14 +216,16 @@ def release_notes(source, version=VERSION):
     if version != VERSION:
         return f"""## PanWatch Desktop {version} Preview
 
-Choose a macOS arm64 or Windows x64 installer for your workspace:
+Choose a macOS arm64 or Windows x64 installer. Both editions use the same installed interface and support PanWatch Cloud 0.27.x over trusted HTTPS.
 
 - **Lite** includes the native app and its installed interface. Connect to an existing PanWatch server over HTTPS.
-- **Full** also includes the local PanWatch service. Create a local workspace without Docker or connect to the same server as Lite.
+- **Full** includes the local service, database, scheduler and PDF export. Create a local workspace without Docker or Python, or connect to Cloud. The first local K-line screenshot downloads verified components (about 129 MiB on Mac or 142 MiB on Windows). They are cached for reuse. Ordinary startup, positions and PDF export do not require this download.
 
 Install the other edition over the current app to switch editions. Lite keeps any existing local workspace data and prompts you to install Full to access it.
 
-macOS 14 or later uses Developer ID signed and Apple-notarized DMGs. Windows 11 uses unsigned preview installers. SmartScreen may display a warning, and Windows security policy may block installation. Lite downloads WebView2 if it is missing. Full includes the offline WebView2 installer.
+On Apple Silicon with macOS 14 or later, use the Developer ID signed and Apple-notarized DMGs. Windows 11 x64 uses unsigned preview installers. SmartScreen may display a warning, and Windows security policy may block installation. Both installers reuse WebView2 and need internet access to install it if missing.
+
+Local schedules run while the desktop app is running. Choose a remote workspace to keep tasks running on an online server after you quit.
 
 Download preview updates manually from this release page. SHA-256 checksums are included.
 

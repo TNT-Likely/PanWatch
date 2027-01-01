@@ -19,18 +19,6 @@
       "sha256sum": "f03a2174034ddd2d96cecd34f617c5f8e2ef86c812b8d2bb3b8875257f2c8bfa",
       "bytes": 94396
     },
-    "mingw-w64-ucrt-x86_64-cairo": {
-      "version": "1.18.6-2",
-      "filename": "mingw-w64-ucrt-x86_64-cairo-1.18.6-2-any.pkg.tar.zst",
-      "sha256sum": "021c0a4d1df463d08d0cac170818a7cbaccaa5b09ac6edc7948e461cb5a46e85",
-      "bytes": 893167
-    },
-    "mingw-w64-ucrt-x86_64-cc-libs": {
-      "version": "16.2.0-9",
-      "filename": "mingw-w64-ucrt-x86_64-cc-libs-16.2.0-9-any.pkg.tar.zst",
-      "sha256sum": "33b6ed4c8a3a43b89c63f41d6f0c03d5443f83d95a9259ea01eaa8478faba2b2",
-      "bytes": 2248
-    },
     "mingw-w64-ucrt-x86_64-expat": {
       "version": "2.11.0-1",
       "filename": "mingw-w64-ucrt-x86_64-expat-2.11.0-1-any.pkg.tar.zst",
@@ -127,12 +115,6 @@
       "sha256sum": "4524960985a67245d4c7d2c6f4014e1bf329261edd8a254b7718360c5c779ded",
       "bytes": 38952
     },
-    "mingw-w64-ucrt-x86_64-lzo2": {
-      "version": "2.10-3",
-      "filename": "mingw-w64-ucrt-x86_64-lzo2-2.10-3-any.pkg.tar.zst",
-      "sha256sum": "717c8065996bea51543518a0d3ab46837bf9a990c41886348bd2fa9484ea23f3",
-      "bytes": 102253
-    },
     "mingw-w64-ucrt-x86_64-pango": {
       "version": "1.59.0-1",
       "filename": "mingw-w64-ucrt-x86_64-pango-1.59.0-1-any.pkg.tar.zst",
@@ -144,24 +126,6 @@
       "filename": "mingw-w64-ucrt-x86_64-pcre2-10.50-2-any.pkg.tar.zst",
       "sha256sum": "27d024ddb232d43f899f7f0e858a27606d4948b97b206d9cd1046b0bffc3e9c2",
       "bytes": 2503111
-    },
-    "mingw-w64-ucrt-x86_64-pixman": {
-      "version": "0.46.4-3",
-      "filename": "mingw-w64-ucrt-x86_64-pixman-0.46.4-3-any.pkg.tar.zst",
-      "sha256sum": "4c01b986563d2b5f7ad6fcec2d0ec9915d2f242ddac5eacddc19971964241cc5",
-      "bytes": 356199
-    },
-    "mingw-w64-ucrt-x86_64-tzdata": {
-      "version": "2026f-1",
-      "filename": "mingw-w64-ucrt-x86_64-tzdata-2026f-1-any.pkg.tar.zst",
-      "sha256sum": "dd8af2f770b3241d8c299343c12cd4d7e3b94c47195608158d28788a01575323",
-      "bytes": 225917
-    },
-    "mingw-w64-ucrt-x86_64-wineditline": {
-      "version": "2.208-1",
-      "filename": "mingw-w64-ucrt-x86_64-wineditline-2.208-1-any.pkg.tar.zst",
-      "sha256sum": "b07b34de1669e16cfd6743691914f5a66ad4013500bbf0e4c7a7644046ae7b1c",
-      "bytes": 61123
     },
     "mingw-w64-ucrt-x86_64-zlib": {
       "version": "1.4-4",
@@ -175,11 +139,6 @@
       "filename": "LICENSE",
       "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/LICENSE",
       "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
-    },
-    {
-      "filename": "NotoSansCJKsc-Bold.otf",
-      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
-      "sha256": "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a"
     },
     {
       "filename": "NotoSansCJKsc-Regular.otf",

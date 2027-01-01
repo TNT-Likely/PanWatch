@@ -1,4 +1,4 @@
-"""Offline native dependency probes for the PanWatch desktop M0 trial."""
+"""Native dependency probes for PanWatch Desktop, including the optional chart runtime."""
 from __future__ import annotations
 
 import argparse
@@ -103,6 +103,8 @@ def check_pdf(evidence: Path) -> dict:
         path.write_bytes(contents)
         text = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(contents)).pages)
         require(expected in text, f"{name}: expected extracted selectable text {expected!r}; found {text!r}")
+        footer = "For reference only" if name == "report-en" else "仅供参考,不构成投资建议"
+        require(footer in text, f"{name}: missing selectable page footer {footer!r}")
     return {"engine": "weasyprint", "selectable_text_languages": ["zh-CN", "en-US"]}
 
 
@@ -154,7 +156,7 @@ async def capture_chart(fixture_url: str, evidence: Path) -> Path:
 def check_chart(evidence: Path) -> dict:
     from PIL import Image
 
-    require(os.environ.get("PLAYWRIGHT_SKIP_BROWSER_INSTALL") == "1", "Refuse runtime browser downloads")
+    require(os.environ.get("PLAYWRIGHT_SKIP_BROWSER_INSTALL") == "1", "Refuse Playwright CLI installs")
     with chart_fixture() as fixture_url:
         output = asyncio.run(capture_chart(fixture_url, evidence))
     with Image.open(output) as source:

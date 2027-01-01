@@ -61,9 +61,10 @@ def test_stage_keeps_one_frontend_and_edition_specific_resources(tmp_path, share
     }
     if platform == "windows":
         config = json.loads((output / "tauri.windows.conf.json").read_bytes())
-        assert config["bundle"]["windows"]["webviewInstallMode"]["type"] == (
-            "downloadBootstrapper" if edition == "lite" else "offlineInstaller"
-        )
+        windows = config["bundle"]["windows"]
+        assert windows["webviewInstallMode"]["type"] == "downloadBootstrapper"
+        assert windows["nsis"]["installerHooks"] == f"{edition}-install.nsh"
+        assert (output / windows["nsis"]["installerHooks"]).is_file()
 
 
 def test_stage_rejects_lite_with_backend(tmp_path, shared_frontend):

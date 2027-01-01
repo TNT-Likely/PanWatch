@@ -200,12 +200,13 @@ def edition_inputs(tmp_path):
                     write_json(directory / f"{part}-notarization.json",
                                {"id": f"test-{platform}-{edition}-{part}", "status": "Accepted"})
             checks = {"installed": "PASS", "remote_workspace": "PASS", "edition_switch": "PASS"}
+            if windows:
+                checks.update(webview_runtime_present="PASS", webview_runtime_missing="PASS")
             if edition == "lite":
                 checks["no_local_backend"] = "PASS"
-                if windows:
-                    checks.update(webview_runtime_present="PASS", webview_runtime_missing="PASS")
             else:
-                checks.update(local_workspace="PASS", offline_install="PASS")
+                checks.update(local_workspace="PASS", offline_install="PASS",
+                              chart_first_use="PASS", chart_cached_offline="PASS")
             write_json(directory / "installed-acceptance.json", {
                 **shared, **signing, "os": platform, "arch": arch, "edition": edition,
                 "installer_sha256": checksum, "checks": checks,
@@ -261,6 +262,9 @@ def test_edition_receipts_bind_identity_bytes_and_native_signing(edition_inputs,
     ("macos-lite", "no_local_backend", "FAIL", "incomplete"),
     ("macos-lite", "local_workspace", "PASS", "unexpected local workspace"),
     ("windows-lite", "webview_runtime_missing", "NOT_RUN", "incomplete"),
+    ("windows-full", "webview_runtime_missing", "NOT_RUN", "incomplete"),
+    ("windows-full", "chart_first_use", "FAIL", "incomplete"),
+    ("macos-full", "chart_cached_offline", "NOT_RUN", "incomplete"),
     ("windows-full", "offline_install", "FAIL", "incomplete"),
     ("windows-full", "local_workspace", "FAIL", "incomplete"),
     ("macos-full", "edition_switch", "NOT_RUN", "incomplete"),
@@ -278,12 +282,20 @@ def test_rejects_oversized_lite_and_partial_candidate_matrix(edition_inputs):
     installer = edition_inputs.candidates / "windows-lite" / "PanWatch-Lite-Windows-x64-setup.exe"
     with installer.open("r+b") as file:
         file.truncate(preview.LITE_MAX_BYTES + 1)
-    with pytest.raises(ValueError, match="15 MiB"):
+    with pytest.raises(ValueError, match="5 MiB"):
         preview.assemble(edition_inputs)
     folder = edition_inputs.candidates / "windows-lite"
     folder.rename(edition_inputs.candidates / "surprise")
     with pytest.raises(ValueError, match="each platform and edition"):
         preview.assemble(edition_inputs)
+
+
+@pytest.mark.parametrize("installer", preview.EDITION_INSTALLERS)
+def test_edition_budget_is_inclusive_and_platform_specific(installer):
+    limit = (5 if installer.edition == "lite" else 130 if installer.os == "macos" else 100) * 1024**2
+    preview.require_installer_size(installer, limit)
+    with pytest.raises(ValueError, match="installer budget"):
+        preview.require_installer_size(installer, limit + 1)
 
 
 def test_rejects_release_readback_with_missing_or_duplicated_edition(edition_inputs):

@@ -10,7 +10,7 @@ on:
       version:
         description: PanWatch desktop app version
         type: string
-        default: 0.2.0-rc.4
+        default: 0.2.0
       sign:
         description: Use the protected macOS signing environment
         type: boolean
@@ -26,7 +26,7 @@ concurrency:
 env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
   RUSTUP_TOOLCHAIN: '1.101.0'
-  DESKTOP_VERSION: ${{ inputs.version || '0.2.0-rc.4' }}
+  DESKTOP_VERSION: ${{ inputs.version || '0.2.0' }}
   SERVER_COMPATIBILITY_VERSION: '0.27.0'
   SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -139,7 +139,9 @@ jobs:
               cp "$app/Contents/Resources/identity.json" "$work/candidate/macos-$edition/identity.json"
               if [[ "$edition" == lite ]]; then
                 [[ ! -e "$app/Contents/Resources/backend" ]]
-                [[ "$(stat -f %z "${files[0]}")" -le 15728640 ]]
+                [[ "$(stat -f %z "${files[0]}")" -le 5242880 ]]
+              else
+                [[ "$(stat -f %z "${files[0]}")" -le 136314880 ]]
               fi
               (
                 executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
@@ -160,6 +162,8 @@ jobs:
           DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$backend")/_internal/native"
           export DYLD_FALLBACK_LIBRARY_PATH
           "$backend" --data-dir "$work/probe-data" --self-test "$work/native"
+          PANWATCH_CHART_OFFLINE=1 "$backend" --data-dir "$work/probe-data" --self-test "$work/cached"
+          cmp "$work/native/chart.png" "$work/cached/chart.png"
           "$python" desktop/m0/m0_http.py --work-dir "$work/http" --require-frontend --version "$DESKTOP_VERSION" \
             --native-report "$work/native/native-probe.json" --command "$backend" \
             --data-dir '{data_dir}' --port '{port}' --controlled-shutdown --static-dir "$resources/static"
@@ -169,6 +173,7 @@ jobs:
           path: |
             ${{ runner.temp }}/panwatch-macos/candidate/
             ${{ runner.temp }}/panwatch-macos/native/*
+            ${{ runner.temp }}/panwatch-macos/cached/*
             ${{ runner.temp }}/panwatch-macos/http/http-probe.json
             ${{ runner.temp }}/panwatch-macos/inputs/asset-inputs.json
             ${{ runner.temp }}/panwatch-macos/*/launcher.log
@@ -231,8 +236,6 @@ jobs:
           Copy-Item -Recurse "$work/pdf/licenses" "$work/assets/native/licenses"
           $env:WEASYPRINT_DLL_DIRECTORIES = "$work/assets/native"
           $env:FONTCONFIG_FILE = "$work/pdf/fonts.conf"
-          $env:PLAYWRIGHT_BROWSERS_PATH = "$work/assets/browsers"
-          & $python -m playwright install chromium --only-shell
           & $python desktop/m0/build_backend.py --assets "$work/assets" --work "$work/pyinstaller" --output "$work/frozen"
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
           $env:CARGO_TARGET_DIR = "$work/cargo"
@@ -274,7 +277,8 @@ jobs:
             if ($registration.InstallLocation.Trim('"') -ne $installDir -or $registration.MainBinaryName -ne 'PanWatch.exe') {
               throw "Unexpected current-user NSIS registration: $($registration.InstallLocation), $($registration.MainBinaryName)"
             }
-            if ($edition -eq 'lite' -and $installer.Length -gt 15MB) { throw 'Lite installer exceeds its size budget' }
+            if ($edition -eq 'lite' -and $installer.Length -gt 5MB) { throw 'Lite installer exceeds its size budget' }
+            if ($edition -eq 'full' -and $installer.Length -gt 100MB) { throw 'Full installer exceeds its size budget' }
             Get-ChildItem -LiteralPath $installDir -Name | Set-Content -Encoding utf8 "$work/evidence/$edition-installed-entries.txt"
             Copy-Item -LiteralPath (Join-Path $installDir 'identity.json') "$candidate/identity.json"
             & $python desktop/packaging/windows/verify_candidate.py --edition $edition --installed $installDir `
@@ -290,6 +294,11 @@ jobs:
 
           $backend = "$installDir/backend/panwatch-m0.exe"
           & $backend --data-dir "$work/probe-data" --self-test "$work/evidence/native"
+          $env:PANWATCH_CHART_OFFLINE = '1'
+          & $backend --data-dir "$work/probe-data" --self-test "$work/evidence/cached"
+          if ((Get-FileHash "$work/evidence/native/chart.png").Hash -ne (Get-FileHash "$work/evidence/cached/chart.png").Hash) {
+            throw 'Offline chart replay differs from the first chart capture'
+          }
           & $python desktop/m0/m0_http.py --work-dir "$work/evidence/http" --require-frontend --version $env:DESKTOP_VERSION `
             --native-report "$work/evidence/native/native-probe.json" --command $backend `
             --data-dir '{data_dir}' --port '{port}' --controlled-shutdown --static-dir "$installDir/static"
@@ -309,6 +318,7 @@ jobs:
             ${{ runner.temp }}/panwatch-windows/evidence/*-installed-entries.txt
             ${{ runner.temp }}/panwatch-windows/evidence/python-packages.txt
             ${{ runner.temp }}/panwatch-windows/evidence/native/*
+            ${{ runner.temp }}/panwatch-windows/evidence/cached/*
             ${{ runner.temp }}/panwatch-windows/evidence/http/http-probe.json
             ${{ runner.temp }}/panwatch-windows/evidence/http/server-*.log
           if-no-files-found: warn

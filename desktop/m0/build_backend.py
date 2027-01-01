@@ -8,7 +8,16 @@ import subprocess
 import sys
 
 
-EXTERNAL_RESOURCES = ("browsers", "fonts", "native")
+EXTERNAL_RESOURCES = ("native", "fonts") if sys.platform == "win32" else ("native",)
+
+
+def verify_chart_payload(resources: Path) -> None:
+    driver = resources / "playwright" / "driver"
+    if not (driver / "package" / "cli.js").is_file():
+        raise ValueError("The Playwright driver is missing")
+    for path in (driver / "node", driver / "node.exe", resources / "browsers", resources / "playwright/driver/package/.local-browsers"):
+        if path.exists():
+            raise ValueError(f"Unexpected bundled chart runtime: {path.name}")
 
 
 def main() -> None:
@@ -38,6 +47,7 @@ def main() -> None:
     # PyInstaller rewrites Mach-O RPATHs even for native libraries listed as data.
     # Keep the renderer's libraries isolated from Pillow's similarly named dylibs.
     resources = output / "panwatch-m0" / "_internal"
+    verify_chart_payload(resources)
     for resource in EXTERNAL_RESOURCES:
         shutil.copytree(assets / resource, resources / resource, symlinks=True)
 

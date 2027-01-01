@@ -6,7 +6,9 @@ PanWatch desktop runs on Apple Silicon Macs with macOS 14 or later. Both desktop
 
 ## Choose an installer
 
-When a desktop release offers both editions, choose **Lite** if you already have a compatible PanWatch server. Choose **Full** to run a local service on your Mac or switch between local and remote workspaces. Full includes the local runtime and its dependencies. The single macOS installer in the 0.1.0 release includes the local service and supports both workspace modes.
+Download [Desktop 0.2.0 Preview](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0). Choose **Lite** for a PanWatch Cloud 0.27.x server over HTTPS. Choose **Full** to run a local service on your Mac without Docker or Python, or switch between local and remote workspaces. The single 0.1.0 installer also supports both workspace modes.
+
+Full starts locally and exports PDFs with system fonts without downloading additional tools. The first local K-line screenshot downloads about 129 MiB from the Python package host and Playwright CDN, verifies the files and caches them in the workspace. If the download fails, check connectivity and retry the screenshot. Portable backups omit this cache. After a restore, the next capture downloads it again.
 
 To switch editions, quit PanWatch and replace the copy in **Applications** with the other edition. PanWatch keeps your workspaces, sign-in sessions, and local data. If your last workspace was local and you install Lite, the app prompts you to install Full or choose a remote workspace. Reinstalling Full lets you open your saved local workspace.
 
