@@ -15,7 +15,7 @@ INSTALLER = "PanWatch-Windows-x64-setup.exe"
 ROLE = "windows-server-x64-rc9-native-backup"
 REPORT = "windows-native-backup.json"
 IMAGES = {
-    "local-account-window.png",
+    "local-initialized-window.png",
     "export-native-save-picker.png",
     "restore-native-open-picker.png",
     "native-backup-terminal-window.png",

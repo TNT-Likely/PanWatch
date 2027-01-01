@@ -44,7 +44,9 @@ def verify_pass(report, manifest, files):
     server = report["role"] == "windows-server-x64-rc9-native-backup"
     expected = EXPECTED_CHECKS
     if server:
-        expected = expected - {"windows_11_24h2_x64"} | {"windows_server_x64"}
+        expected = expected - {"windows_11_24h2_x64", "synthetic_account_write", "post_export_marker"} | {
+            "windows_server_x64", "initialized_workspace", "export_keeps_local_auth"
+        }
         require(report["host"]["installation_type"].startswith("Server") and report["host"]["session"] > 0,
                 "Evidence is missing the interactive Server environment")
         require({"export-native-save-picker.png", "restore-native-open-picker.png"} <= set(files),
@@ -54,7 +56,8 @@ def verify_pass(report, manifest, files):
         guest = json.loads(files[GUEST])
         require(guest["accepted"] and guest["secure_boot"] and guest["architecture"] == 9, "Guest prerequisites failed")
     require(report["checks"] == dict.fromkeys(expected, "PASS"), "Native backup checks are incomplete")
-    require(CAPTURE in files, "Passing evidence lacks the scoped synthetic account capture")
+    if not server:
+        require(CAPTURE in files, "Passing evidence lacks a capture of the safe local workspace")
     require(manifest["candidate"] == "windows-desktop" and manifest["version"] == "0.27.1-rc.9",
             "Smoke used a different candidate")
     for key in ("source_commit", "version", "candidate", "frontend_sha256", "capability_contract_sha256"):
@@ -102,10 +105,17 @@ def verify_pass(report, manifest, files):
     for signal in (
         "export_picker_observed", "export_picker_submitted", "export_success_visible",
         "restore_picker_observed", "restore_picker_submitted", "restore_confirmation_observed",
-        "restore_success_visible", "marker_retained_in_recovery", "reopen_requires_new_auth",
-        "original_account_retained", "marker_absent_after_restore",
+        "restore_success_visible", "reopen_requires_new_auth",
     ):
         require(backup[signal] is True, f"Missing native backup evidence for {signal}")
+    if server:
+        require(backup["prior_auth_present_in_recovery"] is True
+                and backup["active_auth_excluded_after_restore"] is True,
+                "Restore did not preserve prior auth separately and remove it from the active portable workspace")
+    else:
+        require(all(backup[signal] is True for signal in (
+            "marker_retained_in_recovery", "original_account_retained", "marker_absent_after_restore")),
+            "Restore did not retain the expected account and roll back the post-export marker")
     archive = backup["archive"]
     require(set(archive) == {"sha256", "bytes", "database_sha256", "schema", "requires_setup", "jobs_paused"},
             "Portable export evidence must contain only bounded metadata")

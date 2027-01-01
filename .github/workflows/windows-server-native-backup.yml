@@ -55,7 +55,7 @@ jobs:
             ${{ runner.temp }}/panwatch-native-backup/receipt/build-provenance.json
             ${{ runner.temp }}/panwatch-native-backup/receipt/candidate.json
             ${{ runner.temp }}/panwatch-native-backup/receipt/native/windows-native-backup.json
-            ${{ runner.temp }}/panwatch-native-backup/receipt/native/local-account-window.png
+            ${{ runner.temp }}/panwatch-native-backup/receipt/native/local-initialized-window.png
             ${{ runner.temp }}/panwatch-native-backup/receipt/native/export-native-save-picker.png
             ${{ runner.temp }}/panwatch-native-backup/receipt/native/restore-native-open-picker.png
             ${{ runner.temp }}/panwatch-native-backup/receipt/native/native-backup-terminal-window.png

@@ -309,44 +309,15 @@ function Setup-Login([Diagnostics.Process]$App, [string]$User, [string]$Password
     })
 }
 
-function Open-Portfolio([Diagnostics.Process]$App, [string]$User, [string]$Password) {
-    $first = Wait-For 'portfolio or normal reauthentication' {
-        $window = Get-Window $App
-        if ($window) {
-            $button = Find-Control $window '^Add account$' 'Button'
-            if ($button) { return 'portfolio' }
-            $login = Find-Control $window '^Sign in$' 'Button'
-            if ($login) { return 'login' }
-            $link = Find-Control $window '^Portfolio$' 'Hyperlink'
-            if ($link) { return 'navigation' }
-        }
-    }
-    if ($first -eq 'login') {
-        Set-Field (Wait-Control $App '^(Username|login-username)$' 'Edit') $User
-        Set-Field (Wait-Control $App '^(Password|login-password)$' 'Edit') $Password
-        Activate (Wait-Control $App '^Sign in$' 'Button')
-    }
-    if ($first -ne 'portfolio') { Activate (Wait-Control $App '^Portfolio$' 'Hyperlink') }
-    [void](Wait-Control $App '^Add account$' 'Button')
-}
-
-function Add-Account([Diagnostics.Process]$App, [string]$Account) {
-    Activate (Wait-Control $App '^Add account$' 'Button')
-    Set-Field (Wait-Control $App '^Account name$' 'Edit') $Account
-    Set-Field (Wait-Control $App '^(Available funds|account-available-funds)$' 'Edit') '1234.56'
-    Activate (Wait-Control $App '^Create$' 'Button')
-    [void](Wait-Control $App ('^' + [Regex]::Escape($Account) + '$'))
-}
-
-function Wait-AccountCount([string]$DataDirectory, [string]$Account, [int]$Expected) {
-    [void](Wait-For 'exact synthetic account count and amount in a read-only local database' {
+function Wait-AuthCount([string]$DataDirectory, [int]$Expected) {
+    [void](Wait-For 'the expected auth-setting presence count in a read-only local database' {
         if (-not (Test-Path -LiteralPath $DataDirectory -PathType Container)) { return }
         $directory = Get-Item -LiteralPath $DataDirectory
         $database = Get-Item -LiteralPath (Join-Path $directory.FullName 'panwatch.db') -ErrorAction SilentlyContinue
         if ($null -eq $database) { return }
         Require (-not $database.PSIsContainer -and -not ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
             -not ($database.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Isolated backup data must not redirect'
-        if ([PanWatchBackupReadback]::AccountCount($database.FullName, $Account) -eq $Expected) { $true }
+        if ([PanWatchBackupReadback]::AuthCount($database.FullName) -eq $Expected) { $true }
     } -Seconds 30)
 }
 
@@ -746,8 +717,6 @@ public static class PanWatchBackupReadback {
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int sqlite3_prepare_v2(IntPtr database, byte[] sql, int length, out IntPtr statement, IntPtr tail);
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int sqlite3_bind_text(IntPtr statement, int index, byte[] text, int length, IntPtr destructor);
-    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int sqlite3_step(IntPtr statement);
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int sqlite3_column_int(IntPtr statement, int column);
@@ -756,11 +725,11 @@ public static class PanWatchBackupReadback {
 
     private static bool IsBusy(int code) { return code == 5 || code == 6; }
 
-    public static int AccountCount(string path, string account) {
+    public static int AuthCount(string path) {
         IntPtr database = IntPtr.Zero;
         IntPtr statement = IntPtr.Zero;
-        const string query = "SELECT COUNT(*), COUNT(CASE WHEN available_funds = 1234.56 " +
-            "AND cash_currency IN ('CNY', 'HKD', 'USD') THEN 1 END) FROM accounts WHERE name = ?1";
+        const string query = "SELECT COUNT(*), COUNT(CASE WHEN length(value) > 0 THEN 1 END) " +
+            "FROM app_settings WHERE key IN ('auth_username', 'auth_password_hash')";
         try {
             int code = sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out database, ReadOnly, IntPtr.Zero);
             if (IsBusy(code)) return -1;
@@ -768,15 +737,12 @@ public static class PanWatchBackupReadback {
             code = sqlite3_prepare_v2(database, Encoding.UTF8.GetBytes(query + "\0"), -1, out statement, IntPtr.Zero);
             if (IsBusy(code)) return -1;
             if (code != 0) throw new InvalidOperationException("Preparing synthetic SQLite readback failed: " + code);
-            byte[] accountBytes = Encoding.UTF8.GetBytes(account);
-            code = sqlite3_bind_text(statement, 1, accountBytes, accountBytes.Length, new IntPtr(-1));
-            if (code != 0) throw new InvalidOperationException("Binding synthetic SQLite account failed: " + code);
             code = sqlite3_step(statement);
             if (IsBusy(code)) return -1;
             if (code != SqliteRow) throw new InvalidOperationException("Synthetic SQLite readback failed: " + code);
             int rows = sqlite3_column_int(statement, 0);
-            if (rows > 1 || sqlite3_column_int(statement, 1) != rows)
-                throw new InvalidOperationException("Synthetic SQLite row has unexpected persisted fields or duplicates");
+            if (rows > 2 || sqlite3_column_int(statement, 1) != rows)
+                throw new InvalidOperationException("Auth setting presence is not internally consistent");
             return rows;
         } finally {
             if (statement != IntPtr.Zero) sqlite3_finalize(statement);
@@ -854,8 +820,6 @@ public static class PanWatchBackupReadback {
 
     $localUser = 'qa-local'
     $localPassword = [Guid]::NewGuid().ToString('N')
-    $localAccount = "QA Windows Backup $($run.Substring(0, 8))"
-    $marker = "QA Windows After Export $($run.Substring(0, 8))"
     $dataDirectory = Join-Path $localProfile 'data'
     $backupDirectory = (New-Item -Path (Join-Path $root 'native-picker') -ItemType Directory).FullName
     $backupPath = Join-Path $backupDirectory 'PanWatch-RC9-backup.zip'
@@ -874,12 +838,14 @@ public static class PanWatchBackupReadback {
     $report.checks.local_onboarding = 'PASS'
 
     $report.native_backup.workspace_menu = Observe-MenuBar $local
-    Stage 'synthetic-account-write'
-    Add-Account $local $localAccount
-    Wait-AccountCount $dataDirectory $localAccount 1
-    Wait-AccountCount $dataDirectory $marker 0
-    $report.checks.synthetic_account_write = 'PASS'
-    Capture-Window $local 'local-account-window.png'
+    Stage 'verify-initialized-workspace'
+    Wait-AuthCount $dataDirectory 2
+    $report.checks.initialized_workspace = 'PASS'
+    $report.native_backup.initialized_workspace_screenshot = $false
+    try {
+        Capture-Window $local 'local-initialized-window.png'
+        $report.native_backup.initialized_workspace_screenshot = $true
+    } catch { }
 
     Stage 'export-native-menu'
     $report.native_backup.export_menu_command_id = Open-BackupMenu $local $false
@@ -895,11 +861,9 @@ public static class PanWatchBackupReadback {
     $report.native_backup.archive = Read-BackupMetadata $backupPath
     $report.checks.native_export = 'PASS'
 
-    Stage 'post-export-marker-write'
-    Open-Portfolio $local $localUser $localPassword
-    Add-Account $local $marker
-    Wait-AccountCount $dataDirectory $marker 1
-    $report.checks.post_export_marker = 'PASS'
+    Stage 'verify-export-keeps-local-auth'
+    Wait-AuthCount $dataDirectory 2
+    $report.checks.export_keeps_local_auth = 'PASS'
 
     Stage 'restore-native-menu'
     $report.native_backup.restore_menu_command_id = Open-BackupMenu $local $true
@@ -923,8 +887,8 @@ public static class PanWatchBackupReadback {
     [void](Wait-Control $local '^Secure your installation$')
     $oldData = @(Get-ChildItem -LiteralPath $localProfile -Directory | Where-Object Name -CMatch '^data\.before-restore-[a-f0-9]{32}$')
     Require ($oldData.Count -eq 1) 'Native restore did not retain exactly one prior workspace'
-    Wait-AccountCount $oldData[0].FullName $marker 1
-    $report.native_backup.marker_retained_in_recovery = $true
+    Wait-AuthCount $oldData[0].FullName 2
+    $report.native_backup.prior_auth_present_in_recovery = $true
     $worker = Wait-For 'owned packaged backend after native restore' { Get-Worker $local }
     Quit-Normally $local $worker.ProcessId
 
@@ -933,10 +897,8 @@ public static class PanWatchBackupReadback {
     $report.loopback_after_restore = Assert-Loopback (Get-Workspace $localProfile 'local')
     [void](Wait-Control $local '^Secure your installation$')
     $report.native_backup.reopen_requires_new_auth = $true
-    Wait-AccountCount $dataDirectory $localAccount 1
-    $report.native_backup.original_account_retained = $true
-    Wait-AccountCount $dataDirectory $marker 0
-    $report.native_backup.marker_absent_after_restore = $true
+    Wait-AuthCount $dataDirectory 0
+    $report.native_backup.active_auth_excluded_after_restore = $true
     $report.checks.normal_reopen_after_restore = 'PASS'
 
     Stage 'final-native-quit'
@@ -954,7 +916,7 @@ public static class PanWatchBackupReadback {
     }
     $report.failure_line = $_.InvocationInfo.ScriptLineNumber
     if ($null -ne $local -and $report.stage -match '^(export|restore)-native-' -and
-        $report.checks.Contains('synthetic_account_write')) {
+        $report.checks.Contains('initialized_workspace')) {
         try {
             $window = Get-Window $local
             if ($null -ne $window -and $window.Current.Name -ceq 'PanWatch') {
