@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage and run a loopback-only real PanWatch HTTPS QA instance."""
 from argparse import ArgumentParser
+import base64
 from contextlib import asynccontextmanager, closing
 from http.client import HTTPSConnection
 from pathlib import Path
@@ -35,6 +36,12 @@ def file_sha256(path):
 
 def save_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+def public_key_pin(certificate, openssl):
+    pem = subprocess.check_output([openssl, "x509", "-in", str(certificate), "-pubkey", "-noout"])
+    spki = subprocess.check_output([openssl, "pkey", "-pubin", "-outform", "DER"], input=pem)
+    return "sha256//" + base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii")
 
 
 def prepare(work, openssl):

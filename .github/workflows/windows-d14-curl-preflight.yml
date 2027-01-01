@@ -1,0 +1,81 @@
+name: D14 Windows inbox curl TLS preflight
+
+on:
+  push:
+    branches: [test/windows11-desktop-rc9-d14-curl]
+    paths:
+      - .github/workflows/windows-d14-curl-preflight.yml
+      - .github/scripts/windows-m0/d14-curl.ps1
+      - .github/scripts/windows-m0/d14-curl-fixture.py
+
+permissions:
+  contents: read
+
+jobs:
+  validate-windows-transport:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify inbox Schannel with per-request CA, hostname, and leaf key pin
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .github/scripts/windows-m0/d14-curl.ps1
+          $fixture = Join-Path $env:RUNNER_TEMP 'd14-curl-qa'
+          $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
+          if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
+          $arguments = '.github/scripts/windows-m0/d14-curl-fixture.py --work "{0}" --openssl "{1}"' -f $fixture, $openssl
+          $cloud = Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -PassThru -NoNewWindow
+          try {
+            $readyFile = Join-Path $fixture 'ready.json'
+            for ($i = 0; $i -lt 80 -and -not (Test-Path -LiteralPath $readyFile); $i++) {
+              if ($cloud.HasExited) { throw 'Windows HTTPS control listener exited.' }
+              Start-Sleep -Milliseconds 200
+            }
+            if (-not (Test-Path -LiteralPath $readyFile)) { throw 'Windows HTTPS control listener did not become ready.' }
+            $ready = Get-Content -LiteralPath $readyFile -Raw | ConvertFrom-Json
+            $ca = Join-Path $fixture 'qa-ca.pem'
+            if ((Get-FileHash -LiteralPath $ca).Hash.ToLowerInvariant() -cne $ready.qa_ca_sha256) {
+              throw 'The QA CA differs from the control manifest.'
+            }
+            $post = @{ Path = '/transport-probe'; Method = 'POST'; Token = 'qa-transport-only'
+                       Data = @{ plain = 'synthetic'; escaped = 'QA "quote" and \ backslash' } }
+            $valid = "https://127.0.0.1:$($ready.port)"
+            $payload = Invoke-D14CurlJson @post -Origin $valid -CaFile $ca -PublicKeyPin $ready.pin
+            if (-not $payload.verified) { throw 'The authenticated synthetic HTTPS POST did not round-trip.' }
+            function Expect-Rejection($Origin, $Ca, $Pin, $Code) {
+              try { [void](Invoke-D14CurlJson @post -Origin $Origin -CaFile $Ca -PublicKeyPin $Pin) }
+              catch { if ($_.Exception.Message -match "curl exit $Code for POST") { return }; throw }
+              throw 'An invalid HTTPS identity was unexpectedly accepted.'
+            }
+            Expect-Rejection "https://localhost:$($ready.port)" $ca $ready.pin 60
+            Expect-Rejection $valid $ca ('sha256//' + ('A' * 43) + '=') 90
+            Expect-Rejection $valid (Join-Path $fixture 'server.pem') $ready.pin 60
+            $curlVersion = (& (Join-Path $env:SystemRoot 'System32/curl.exe') --version | Select-Object -First 1)
+            [ordered]@{
+              result = 'PASS'
+              platform = (Get-CimInstance Win32_OperatingSystem).Caption
+              powershell = $PSVersionTable.PSVersion.ToString()
+              curl = $curlVersion
+              authenticated_post = $true
+              wrong_hostname_rejected = $true
+              wrong_public_key_rejected = $true
+              wrong_ca_rejected = $true
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'd14-curl-preflight.json')
+          } finally {
+            if (-not $cloud.HasExited) { $cloud.Kill(); $cloud.WaitForExit() }
+            $cloud.Dispose()
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-d14-curl-preflight
+          path: ${{ runner.temp }}/d14-curl-preflight.json
+          if-no-files-found: warn
+          retention-days: 7
