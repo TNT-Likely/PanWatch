@@ -5,6 +5,8 @@ on:
     branches: [test/windows11-desktop-preview-d14-serial]
     paths:
       - .github/workflows/desktop-win11-kvm-probe.yml
+      - '.github/scripts/windows-m0/**'
+      - '.github/scripts/windows-m1/**'
 
 permissions:
   contents: read
