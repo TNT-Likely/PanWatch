@@ -1,57 +1,73 @@
-name: Targeted Windows 11 LTSC installed UI and M0 HTTPS
+name: Windows 11 LTSC desktop M1 candidate acceptance
 
 on:
   push:
-    branches: [test/windows11-ltsc-m0-https-only]
+    branches: [test/windows11-desktop-m1]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-m0-${{ github.ref }}
+  group: windows11-ltsc-desktop-m1-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  BASELINE_SHA: 7c6f9e3e63a53e3970c9d3d9217b7825a2dd62f8
+  SOURCE_COMMIT: 46343c6b9b92c2ebcc4b6a1459dcbab6613c3a8a
+  BUILD_RUN_ID: '53084403653'
+  DESKTOP_VERSION: 0.27.1-rc.5
+  M1_EXTENDED: '0'
+  M0_SCRIPTS: .github/scripts/windows-m0
+  M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
 
 jobs:
   windows-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          path: production
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Allocate the isolated runner workspace
-        run: echo "QA=$RUNNER_TEMP/panwatch-windows11-client" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 53002637292
-          name: m0-windows-x64-installer-${{ env.BASELINE_SHA }}
-          path: ${{ env.QA }}/baseline
+      - name: Bind both build artifacts to the exact production commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          qa_root="$RUNNER_TEMP/panwatch-windows11-m1"
+          test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
+          mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
+          printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
+          python "$M1_SCRIPTS/artifact-inputs.py" --repository "$GITHUB_REPOSITORY" \
+            --run-id "$BUILD_RUN_ID" --source-commit "$SOURCE_COMMIT" \
+            --output "$qa_root/build-inputs" --receipt "$qa_root/receipt/build-provenance.json"
       - name: Prepare the isolated Windows client and test media
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$QA/media" "$QA/receipt" "$QA/tpm"
+          umask 077
           (
             set -e
             sudo apt-get update -qq
             sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso python3-pil acl netcat-openbsd
-          ) > "$QA/receipt/host-packages.log" 2>&1 &
+          ) > "$QA/private/host-packages.log" 2>&1 &
           packages=$!
           (
             set -e
             python -m venv "$QA/remote-venv"
+            cd production
             "$QA/remote-venv/bin/python" -m pip install --disable-pip-version-check -r requirements-runtime.txt
-          ) > "$QA/receipt/host-python.log" 2>&1 &
+          ) > "$QA/private/host-python.log" 2>&1 &
           python_setup=$!
           curl --fail --silent --show-error --location --retry 3 --retry-max-time 570 --max-time 540 \
             --output "$QA/microsoft.iso" "$ISO_URL"
@@ -73,34 +89,27 @@ jobs:
             /usr/bin/python3 .github/scripts/windows-m0/prepare-ltsc-media.py \
               "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json" "$QA/original-media"
           )
-          installer=$(find "$QA/baseline" -type f -name '*-setup.exe' -print -quit)
-          test -n "$installer"
-          cp "$installer" "$QA/media/PanWatch-M0-setup.exe"
-          echo '3794c804fea0047009dc277a6adf387cbb0e5b7a0f6938ad5460e6ed5c7f9fff  PanWatch-M0-setup.exe' \
-            | (cd "$QA/media"; sha256sum -c -)
-          cp .github/scripts/windows-m0/{run-kvm-guest,windows-guest-check,run-panwatch-m0}.ps1 "$QA/media/"
-          remote_scripts=.github/scripts/windows-m0
-          "$QA/remote-venv/bin/python" "$remote_scripts/real-upstream.py" prepare "$QA/upstream"
-          cp "$QA/upstream"/{qa-ca.pem,remote-endpoint.json} "$QA/media/"
-          cp "$remote_scripts/probe-remote-shell.ps1" "$QA/media/"
-          /usr/bin/python3 - <<'PY'
-          import os,secrets
-          from pathlib import Path
-          source=Path(".github/scripts/windows-m0/Autounattend.xml").read_text()
-          password="Qa!" + secrets.token_hex(18) + "a9"
-          destination=Path(os.environ["QA"])/"media/Autounattend.xml"
-          destination.write_text(source.replace("__EPHEMERAL_QA_PASSWORD__",password),encoding="utf-8")
-          destination.chmod(0o600)
-          PY
+          candidate_artifact_id=$(jq -er '.artifacts.windows.id' "$QA/receipt/build-provenance.json")
+          extended=()
+          if [[ "$M1_EXTENDED" == 1 ]]; then extended=(--extended); fi
+          python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" stage \
+            --installer "$QA/build-inputs/windows/PanWatch-Windows-x64-setup.exe" \
+            --candidate-metadata "$QA/build-inputs/windows/windows-candidate.json" \
+            --shared-manifest "$QA/build-inputs/shared/identity.json" \
+            --build-run-id "$BUILD_RUN_ID" --artifact-id "$candidate_artifact_id" \
+            --source-commit "$SOURCE_COMMIT" --version "$DESKTOP_VERSION" \
+            --media "$QA/media" --upstream "$QA/upstream" "${extended[@]}"
+          cp "$QA/media/candidate.json" "$QA/receipt/candidate.json"
           xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
           qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
           cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$QA/ovmf-vars.fd"
-      - name: Install a real Windows 11 client and run M0
+      - name: Install Windows 11 and run the candidate through its normal desktop UI
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           swtpm socket --tpm2 --tpmstate "dir=$QA/tpm" --ctrl "type=unixio,path=$QA/tpm.sock" \
-            --log "file=$QA/receipt/swtpm.log,level=5" >"$QA/receipt/swtpm-start.log" 2>&1 &
+            --log "file=$QA/private/swtpm.log,level=5" >"$QA/private/swtpm-start.log" 2>&1 &
           tpm_pid=$!
           vm_pid=
           upstream_pid=
@@ -110,8 +119,9 @@ jobs:
             kill "$tpm_pid" 2>/dev/null || true
           }
           trap cleanup EXIT
-          remote_scripts=.github/scripts/windows-m0
-          "$QA/remote-venv/bin/python" "$remote_scripts/real-upstream.py" serve "$PWD" "$QA/upstream" > "$QA/upstream.log" 2>&1 &
+          "$QA/remote-venv/bin/python" "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" serve \
+            --source "$PWD/production" --manifest "$QA/media/candidate.json" \
+            --upstream "$QA/upstream" > "$QA/private/upstream.log" 2>&1 &
           upstream_pid=$!
           host_port=
           for _ in {1..80}; do
@@ -164,29 +174,30 @@ jobs:
             -device ide-cd,drive=qa-media,bus=ide.2 \
             -nic "user,model=e1000e,restrict=on,guestfwd=tcp:10.0.2.100:8443-cmd:/usr/bin/nc 127.0.0.1 $host_port" \
             -display none -vga std -usb -device usb-tablet \
-            -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/receipt/client.serial" \
-            > "$QA/receipt/qemu.log" 2>&1 &
+            -qmp "unix:$QA/client.qmp,server=on,wait=off" -serial "file:$QA/private/client.serial" \
+            > "$QA/private/qemu.log" 2>&1 &
           vm_pid=$!
-          for cycle in {1..90}; do
+          reported_stage=
+          for cycle in {1..120}; do
             if ! kill -0 "$vm_pid" 2>/dev/null; then
-              cat "$QA/receipt/qemu.log"
+              cat "$QA/private/qemu.log"
               exit 1
             fi
             if (( cycle % 2 == 0 )); then
               /usr/bin/python3 .github/scripts/windows-m0/capture-guest.py \
-                "$QA/client.qmp" "$QA/receipt/latest-screen.png" || true
+                "$QA/client.qmp" "$QA/private/latest-screen.png" || true
             fi
-            if [[ -f "$QA/receipt/client.serial" ]] &&
-                grep -aqE 'PANWATCH_KVM1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/receipt/client.serial"; then
-              /usr/bin/python3 .github/scripts/windows-m0/capture-guest.py \
-                "$QA/client.qmp" "$QA/receipt/final-screen.png" || true
+            if [[ ! -f "$QA/private/client.serial" ]]; then sleep 20; continue; fi
+            current_stage=$(LC_ALL=C grep -aoE 'PANWATCH_CANDIDATE1 STAGE [0-9a-f]{32} [a-z0-9-]+' "$QA/private/client.serial" | tail -n 1 || true)
+            if [[ -n "$current_stage" && "$current_stage" != "$reported_stage" ]]; then
+              printf '%s\n' "$current_stage"
+              reported_stage=$current_stage
+            fi
+            if grep -aqE 'PANWATCH_CANDIDATE1 FINAL [0-9a-f]{32} (PASS|FAIL)' "$QA/private/client.serial"; then
               result=0
-              /usr/bin/python3 .github/scripts/windows-m0/collect-guest-evidence.py \
-                "$QA/receipt/client.serial" "$QA/receipt/guest" --wait 5 --remote-only || result=$?
-              if (( result == 0 )); then
-                "$QA/remote-venv/bin/python" "$remote_scripts/real-upstream.py" verify "$QA/upstream" \
-                  "$QA/receipt/guest/windows-kvm-remote.json" "$QA/receipt/remote-host-result.json" --remote-only || result=$?
-              fi
+              python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" collect \
+                --serial "$QA/private/client.serial" --manifest "$QA/media/candidate.json" \
+                --upstream "$QA/upstream" --output "$QA/receipt/guest" --timeout 5 || result=$?
               cleanup
               trap - EXIT
               exit "$result"
@@ -198,7 +209,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-m0-https-only-${{ env.BASELINE_SHA }}
-          path: ${{ env.QA }}/receipt
+          name: windows-11-ltsc-client-desktop-m1-${{ env.SOURCE_COMMIT }}
+          path: |
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-m1-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/local-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/m1-host-result.json
           if-no-files-found: warn
           retention-days: 7
