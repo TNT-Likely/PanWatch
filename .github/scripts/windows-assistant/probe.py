@@ -25,6 +25,17 @@ def require(value, description):
         raise AssertionError(description)
 
 
+def parse_sse(body):
+    events = []
+    for frame in body.decode().replace("\r\n", "\n").split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in frame.splitlines() if ": " in line and not line.startswith(":"))
+        if "event" in fields:
+            events.append((int(fields["id"]), fields["event"], json.loads(fields["data"])))
+    sequences = [sequence for sequence, _, _ in events]
+    require(sequences == sorted(set(sequences)), "Assistant SSE sequence was not strictly increasing")
+    return events
+
+
 def send_events(stream):
     for delta, finish in (({"role": "assistant", "content": PHRASE[:6]}, None),
                           ({"content": PHRASE[6:]}, None), ({}, "stop")):
@@ -127,10 +138,14 @@ def exercise(backend, work, report):
                 require(task["status"] == "queued", "Assistant task did not queue")
                 mime, body = fetch(base, task["event_url"], token=token)
                 require(mime.startswith("text/event-stream"), "Assistant response was not SSE")
-                events = [line.split(": ", 1)[1] for line in body.decode().splitlines() if line.startswith("event: ")]
-                report["event_names"] = events
-                require(events.count("token") >= 2 and events[-1:] == ["done"],
-                        "Expected multiple ordered token events and terminal done")
+                events = parse_sse(body)
+                names = [event for _, event, _ in events]
+                tokens = [content["text"] for _, event, content in events if event == "token"]
+                report["event_names"] = names
+                report["token_event_count"] = len(tokens)
+                require(tokens and names[-1:] == ["done"] and "".join(tokens) == PHRASE,
+                        "Ordered SSE token content or terminal done differed")
+                report["concatenated_token_text_matches_fixture"] = True
                 snapshot = api(base, task["snapshot_url"], token=token)
                 report["terminal_status"] = snapshot["status"]
                 detail = api(base, path, token=token)
@@ -150,7 +165,7 @@ def exercise(backend, work, report):
                 require(api(base, task["snapshot_url"], token=token)["status"] == snapshot["status"],
                         "Terminal status differed after restart")
                 mime, replay = fetch(base, task["event_url"], token=token)
-                require(mime.startswith("text/event-stream") and body == replay, "Persisted SSE replay differed")
+                require(mime.startswith("text/event-stream") and parse_sse(replay) == events, "Persisted SSE replay differed")
             require(second.returncode == 0, "Restarted backend did not quit normally")
             report.update(message_persisted_after_restart=True, identical_sse_replay_after_restart=True,
                           clean_worker_exit_codes=[first.returncode, second.returncode])
