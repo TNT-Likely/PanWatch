@@ -28,8 +28,8 @@ function Require([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw [InvalidOperationException]::new("QA assertion: $Message") }
 }
 
-function Write-Frame([string]$Frame) {
-    if ($null -ne $serial) { $serial.WriteLine("PANWATCH_CANDIDATE1 $Frame") }
+function Write-Frame([string]$Frame, [string]$Prefix = 'PANWATCH_CANDIDATE1') {
+    if ($null -ne $serial) { $serial.WriteLine("$Prefix $Frame") }
 }
 
 function Stage([string]$Name) {
@@ -222,7 +222,7 @@ function Assert-Loopback($Workspace) {
     $url = "http://127.0.0.1:$($Workspace.port)"
     $healthStatus = Get-ResponseCode "$url/_desktop/health"
     Require ($healthStatus -eq 403) 'The desktop health route did not reject a request without its launch session'
-    $foreignStatus = Get-ResponseCode "$url/_desktop/health" 'https://example.invalid'
+    $foreignStatus = Get-ResponseCode "$url/" 'https://example.invalid'
     Require ($foreignStatus -eq 403) 'The desktop loopback accepted an unrelated origin'
     $sameOriginStatus = Get-ResponseCode "$url/"
     Require ($sameOriginStatus -eq 200) 'Installed same-origin static UI did not return HTTP 200'
@@ -391,22 +391,37 @@ function Publish-CoreReceipt {
     $core.role = 'windows11-x64-m1-core'
     $core.result = 'PASS'
     Write-Receipt 'windows-m1-core.json' $core
+    if (-not $inputManifest.extended -or $null -eq $serial -or -not $serial.IsOpen) { return }
+
+    $files = @('windows-m1-core.json', 'windows-guest-check.json', 'local-account-window.png', 'remote-account-window.png') |
+        ForEach-Object { Join-Path $publish $_ }
+    $prefix = 'PANWATCH_CANDIDATE1_CORE'
+    try {
+        Write-Frame "START $run" $prefix
+        Send-Receipt $files 'candidate-core-evidence.zip' $prefix 'PASS'
+    } catch {
+        Write-Warning 'Could not transmit the M1 core checkpoint. The full receipt will still be attempted.'
+    }
+}
+
+function Send-Receipt([string[]]$Files, [string]$Archive, [string]$Prefix, [string]$Result) {
+    $bundle = Join-Path $root $Archive
+    Compress-Archive -Path $Files -DestinationPath $bundle
+    $data = [IO.File]::ReadAllBytes($bundle)
+    Require ($data.Length -le 8388608) 'Candidate evidence exceeds the 8 MiB serial transfer limit'
+    Write-Frame "BUNDLE $run $($data.Length) $(Hash-File $bundle)" $Prefix
+    for ($offset = 0; $offset -lt $data.Length; $offset += 3072) {
+        $count = [Math]::Min(3072, $data.Length - $offset)
+        $chunk = [Convert]::ToBase64String($data, $offset, $count)
+        Write-Frame "CHUNK $run $([int]($offset / 3072)) $chunk" $Prefix
+    }
+    Write-Frame "FINAL $run $Result" $Prefix
 }
 
 function Publish-Receipt {
     Write-Receipt 'windows-m1-candidate.json' $report
     if ($null -eq $serial -or -not $serial.IsOpen) { return }
-    $bundle = Join-Path $root 'candidate-evidence.zip'
-    Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $bundle
-    $data = [IO.File]::ReadAllBytes($bundle)
-    Require ($data.Length -le 8388608) 'Candidate evidence exceeds the 8 MiB serial transfer limit'
-    Write-Frame "BUNDLE $run $($data.Length) $(Hash-File $bundle)"
-    for ($offset = 0; $offset -lt $data.Length; $offset += 3072) {
-        $count = [Math]::Min(3072, $data.Length - $offset)
-        $chunk = [Convert]::ToBase64String($data, $offset, $count)
-        Write-Frame "CHUNK $run $([int]($offset / 3072)) $chunk"
-    }
-    Write-Frame "FINAL $run $($report.result)"
+    Send-Receipt (Join-Path $publish '*') 'candidate-evidence.zip' 'PANWATCH_CANDIDATE1' $report.result
 }
 
 try {

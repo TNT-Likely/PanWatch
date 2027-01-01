@@ -128,10 +128,10 @@ def stage(args):
         remote_origin=ORIGIN, extended=args.extended,
     )
     answer = (args.m0_scripts / "Autounattend.xml").read_text(encoding="utf-8")
-    old = "run-kvm-guest.ps1"
+    old = "'run-kvm-guest.ps1') -RemoteOnly;"
     require(answer.count(old) == 1 and answer.count("__EPHEMERAL_QA_PASSWORD__") == 2,
             "Pinned KVM first-logon template changed")
-    answer = answer.replace(old, "run-candidate-guest.ps1")
+    answer = answer.replace(old, "'run-candidate-guest.ps1');")
     answer = answer.replace("powershell.exe -NoProfile -WindowStyle", "powershell.exe -NoProfile -Sta -WindowStyle")
     answer = answer.replace("__EPHEMERAL_QA_PASSWORD__", f"Qa!{secrets.token_hex(18)}a9")
     answer_path = args.media / "Autounattend.xml"
@@ -173,7 +173,7 @@ def verify_receipt_identity(report, manifest_path, run, role):
 
 
 def verify_pass(report, manifest, guest, names, stage, checks):
-    require({REPORT, CORE, GUEST} | IMAGES <= names, "Passing guest receipt lacks required captures")
+    require({CORE, GUEST} | IMAGES <= names, "Passing guest receipt lacks required captures")
     require(guest["accepted"] and guest["secure_boot"] and guest["architecture"] == 9, "Guest preconditions did not pass")
     require(report["result"] == "PASS" and report["stage"] == stage and report["checks"] == dict.fromkeys(checks, "PASS"),
             "The guest did not pass each required M1 scenario")
@@ -197,34 +197,42 @@ def verify_pass(report, manifest, guest, names, stage, checks):
     require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}", "Unexpected remote synthetic account identifier")
 
 
-def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
+def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status, *, core_only=False):
     manifest = read_json(manifest_path)
     require(run == manifest["run"], "Guest serial session belongs to a different QA invocation")
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         members = archive.infolist()
         names = {member.filename for member in members}
         require(len(members) == len(names), "Duplicate candidate evidence ZIP entries")
-        require(REPORT in names and names <= {REPORT, CORE, GUEST} | IMAGES, "Unexpected candidate evidence files")
+        core_names = {CORE, GUEST} | IMAGES
+        if core_only:
+            require(names == core_names, "Unexpected core checkpoint files")
+            require(transfer_status == "PASS", "Core checkpoint serial status must pass")
+        else:
+            require(REPORT in names and names <= {REPORT} | core_names, "Unexpected candidate evidence files")
         require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
-        report = json.loads(archive.read(REPORT))
+        files = {name: archive.read(name) for name in names}
+    report = None
+    if not core_only:
+        report = json.loads(files[REPORT])
         verify_receipt_identity(report, manifest_path, run, "windows11-x64-m1-candidate")
         require(report["result"] == transfer_status, "Serial status disagrees with candidate receipt")
-        output.mkdir(parents=True, exist_ok=True)
-        for name in names:
-            content = archive.read(name)
-            if name in IMAGES:
-                verify_capture(name, content)
-            (output / name).write_bytes(content)
     core = None
     if CORE in names:
-        core = read_json(output / CORE)
-        guest = read_json(output / GUEST)
+        require(GUEST in names, "Core receipt lacks Windows guest preconditions")
+        core = json.loads(files[CORE])
+        guest = json.loads(files[GUEST])
         verify_receipt_identity(core, manifest_path, run, "windows11-x64-m1-core")
         verify_pass(core, manifest, guest, names, "core-complete", CHECKS)
-    if report["result"] == "PASS":
+    if report and report["result"] == "PASS":
         require(core is not None, "Passing full guest receipt lacks the earlier M1 core checkpoint")
         checks = CHECKS | EXTENDED if manifest["extended"] else CHECKS
         verify_pass(report, manifest, guest, names, "complete", checks)
+    for name in names & IMAGES:
+        verify_capture(name, files[name])
+    output.mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        (output / name).write_bytes(content)
     return report, core
 
 
@@ -257,9 +265,9 @@ def verify_upstream(upstream_dir, report):
 
 def collect(args):
     relay = load_asset(args.m0_scripts, "collect-guest-evidence")
-    relay.PREFIX = b"PANWATCH_CANDIDATE1 "
+    relay.PREFIX = b"PANWATCH_CANDIDATE1_CORE " if args.core_only else b"PANWATCH_CANDIDATE1 "
     run, result, evidence = relay.read_transfer(args.serial, args.timeout)
-    report, core = unpack_evidence(evidence, args.manifest, args.output, run, result)
+    report, core = unpack_evidence(evidence, args.manifest, args.output, run, result, core_only=args.core_only)
     if core:
         upstream = verify_upstream(args.upstream, core)
         common = {
@@ -268,6 +276,8 @@ def collect(args):
         }
         save_json(args.output / "m1-core-host-result.json", {"role": core["role"], **common})
         print(f"M1 core guest checkpoint and direct upstream verification passed for {run}", flush=True)
+    if args.core_only:
+        return
     require(report["result"] == "PASS", f"Guest validation stopped at {report['stage']}")
     save_json(args.output / "m1-host-result.json", {"role": report["role"], **common})
     print(f"All enabled M1 candidate checks passed for {run}")
@@ -306,6 +316,7 @@ def main():
     check.add_argument("--upstream", required=True, type=Path)
     check.add_argument("--output", required=True, type=Path)
     check.add_argument("--timeout", default=2300, type=int)
+    check.add_argument("--core-only", action="store_true", help="Collect the early core checkpoint without marking full acceptance")
     args = parser.parse_args()
     try:
         {"stage": stage, "serve": serve, "collect": collect}[args.command](args)

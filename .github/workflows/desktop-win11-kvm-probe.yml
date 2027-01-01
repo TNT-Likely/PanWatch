@@ -178,7 +178,20 @@ jobs:
             > "$QA/private/qemu.log" 2>&1 &
           vm_pid=$!
           reported_stage=
+          core_attempted=0
+          recover_core_checkpoint() {
+            (( core_attempted == 0 )) || return 0
+            [[ -f "$QA/private/client.serial" ]] || return 0
+            grep -aqE 'PANWATCH_CANDIDATE1_CORE FINAL [0-9a-f]{32} PASS' "$QA/private/client.serial" || return 0
+            core_attempted=1
+            if ! python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" collect --core-only \
+              --serial "$QA/private/client.serial" --manifest "$QA/media/candidate.json" \
+              --upstream "$QA/upstream" --output "$QA/receipt/guest" --timeout 5; then
+              printf 'Could not verify the early core checkpoint. Continuing to wait for the full receipt.\n' >&2
+            fi
+          }
           for cycle in {1..120}; do
+            recover_core_checkpoint
             if ! kill -0 "$vm_pid" 2>/dev/null; then
               cat "$QA/private/qemu.log"
               exit 1
@@ -204,6 +217,7 @@ jobs:
             fi
             sleep 20
           done
+          recover_core_checkpoint
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
           exit 1
       - uses: actions/upload-artifact@v4
