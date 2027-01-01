@@ -135,6 +135,9 @@ def test_tools_list_discovery(client_and_session):
     assert {t["name"] for t in tools} == EXPECTED_READ_TOOLS
     assert all("inputSchema" in t for t in tools)
     assert all(t.get("annotations", {}).get("readOnlyHint") is True for t in tools)
+    alerts = next(t for t in tools if t["name"] == "list_price_alerts")
+    offset = alerts["inputSchema"]["properties"]["offset"]
+    assert offset["type"] == "integer" and offset["minimum"] == offset["default"] == 0
 
 
 def test_prompts_streamable_http_and_logs_api(client_and_session):

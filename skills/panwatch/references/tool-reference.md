@@ -29,7 +29,7 @@ Endpoint: `POST <your-panwatch-origin>/mcp` with `Authorization: Bearer pwmcp_<t
 - `get_stock_suggestions`: Latest AI suggestions and recent analysis excerpt for one symbol.
 - `list_analysis_reports`: Discover saved reports (`tradingagents`, `daily_report`, `premarket_outlook`, etc.) with metadata and excerpts. Filter by symbol, market, agent, or one exact `analysis_date`; `symbol="*"` lists whole-instance reports (pre-market outlook, daily review) and flags degraded ones.
 - `get_analysis_report`: Read bounded full text of a saved report (credential patterns automatically redacted) by `report_id` or `symbol`. `agent_name` alone returns that agent's latest whole-instance report; add `analysis_date` or `symbol` to narrow it.
-- `list_price_alerts`: List configured price alert rules with filters.
+- `list_price_alerts`: Use `total` and `enabled_count` for the full filtered set. `count` is the page size returned (default limit 20, maximum 50). To look up a rule, keep the same filters and pass `next_offset` as `offset` while `has_more` is true.
 - `list_alert_hits`: List price alert trigger history (today's hits by default, or per `rule_id`) with delivery counts.
 - `get_monitoring_health`: Price-alert scanner heartbeat, per-rule check status, daily quota usage, and delivery counts.
 - `get_notification_channels`: List configured channel IDs, names, types, enabled and default flags (no secrets).

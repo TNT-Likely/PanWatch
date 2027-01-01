@@ -95,7 +95,7 @@ Clients supporting MCP Prompts (`prompts/list`, `prompts/get`) immediately get f
 | **Research & Monitoring** | `get_stock_suggestions` | Recent AI suggestions and analysis excerpt for one stock. |
 | | `list_analysis_reports` | Discover saved reports (`tradingagents`, `daily_report`, `premarket_outlook`) with excerpts. Filter by symbol, market, agent, or one `analysis_date`; `symbol: "*"` lists whole-instance reports only. |
 | | `get_analysis_report` | Read bounded full text of a saved report (`report_id` or `symbol`), with automatic secret redaction. `agent_name` alone returns that agent's latest whole-instance report; add `analysis_date` or `symbol` to narrow it. |
-| | `list_price_alerts` | List configured price alert rules with filters. |
+| | `list_price_alerts` | Filter by symbol, market or enabled status. `total` and `enabled_count` cover all matching rules. `count` covers this page (default 20, maximum 50). While `has_more` is true, use `next_offset` as `offset` with the same filters. |
 | | `list_alert_hits` | Query price alert trigger history (today's hits or per `rule_id`) with delivery counts. |
 | | `get_monitoring_health` | Alert scanner heartbeat, per-rule status, daily quota usage, and delivery counts. |
 | | `get_notification_channels` | Enabled/default notification channel IDs and types (no credentials or webhooks). |

@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 import math
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func
+from sqlalchemy.orm import Query, Session, contains_eager
 
 from src.platform.markets.scope import active_scope, require_current_scope, require_enabled
 from src.platform.persistence.models import NotifyChannel, PriceAlertHit, PriceAlertRule, Stock
@@ -98,6 +99,19 @@ def nonnegative_integer(value: Any) -> int:
     return value
 
 
+def _alert_rules_query(
+    db: Session, *, symbol: str | None, market: str | None, enabled: bool | None,
+) -> Query[PriceAlertRule]:
+    query = db.query(PriceAlertRule).join(Stock)
+    if symbol:
+        query = query.filter(Stock.symbol == symbol)
+    if market:
+        query = query.filter(Stock.market == market)
+    if enabled is not None:
+        query = query.filter(PriceAlertRule.enabled == enabled)
+    return query.order_by(PriceAlertRule.updated_at.desc(), PriceAlertRule.id.desc())
+
+
 def list_alert_rules(
     db: Session,
     *,
@@ -106,18 +120,27 @@ def list_alert_rules(
     enabled: bool | None = None,
     limit: int | None = 20,
 ) -> list[PriceAlertRule]:
-    """List rules with cheap indexed filters for assistant queries."""
-    query = db.query(PriceAlertRule).join(Stock)
-    if symbol:
-        query = query.filter(Stock.symbol == symbol)
-    if market:
-        query = query.filter(Stock.market == market)
-    if enabled is not None:
-        query = query.filter(PriceAlertRule.enabled == enabled)
-    query = query.order_by(PriceAlertRule.updated_at.desc(), PriceAlertRule.id.desc())
+    """List rules without counting them for callers that only need the rows."""
+    query = _alert_rules_query(db, symbol=symbol, market=market, enabled=enabled)
     if limit is not None:
         query = query.limit(max(1, min(int(limit), 50)))
     return query.all()
+
+
+def list_alert_rules_page(
+    db: Session, *, symbol: str | None, market: str | None, enabled: bool | None,
+    limit: int, offset: int,
+) -> tuple[list[PriceAlertRule], int, int]:
+    """Return one page plus the total and enabled counts across all matching rules."""
+    query = _alert_rules_query(db, symbol=symbol, market=market, enabled=enabled)
+    total, enabled_count = query.order_by(None).with_entities(
+        func.count(PriceAlertRule.id),
+        func.count(case((PriceAlertRule.enabled.is_(True), 1))),
+    ).one()
+    if offset >= total:
+        return [], total, enabled_count
+    rows = query.options(contains_eager(PriceAlertRule.stock)).offset(offset).limit(limit).all()
+    return rows, total, enabled_count
 
 
 def create_alert_rule(

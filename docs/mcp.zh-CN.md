@@ -95,7 +95,7 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 | **研报与监控** | `get_stock_suggestions` | 查询单只标的近期 AI 建议与分析摘录。 |
 | | `list_analysis_reports` | 检索已保存的分析报告（含 `tradingagents`、`daily_report`、`premarket_outlook`）。可按标的、市场、Agent 或单个 `analysis_date` 精确筛选；`symbol` 传 `*` 只看整份市场报告。 |
 | | `get_analysis_report` | 读取单份报告的截断正文（按 `report_id` 或 `symbol`，自动脱敏凭据片段）。只传 `agent_name` 返回该 Agent 最新一份整份市场报告，可再加 `analysis_date` 或 `symbol` 缩小范围。 |
-| | `list_price_alerts` | 列出价格提醒规则，支持按标的/市场/启停过滤。 |
+| | `list_price_alerts` | 按标的、市场或启停状态筛选价格提醒。匹配总数为 `total`，其中已启用的数量为 `enabled_count`。`count` 只表示本页条数（默认 20，最多 50）。当 `has_more` 为真时，保持筛选条件不变，将 `next_offset` 作为下一次查询的 `offset`。 |
 | | `list_alert_hits` | 查询价格提醒命中历史（默认今日命中，或按 `rule_id` 查单条规则历史与投递数）。 |
 | | `get_monitoring_health` | 只读查询提醒扫描心跳、规则健康、日触发额度与分渠道投递统计。 |
 | | `get_notification_channels` | 列出已配置通知渠道的 ID、名称、类型、启用与默认标记（不含密钥）。 |

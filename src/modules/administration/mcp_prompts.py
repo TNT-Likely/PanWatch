@@ -89,6 +89,9 @@ def get_mcp_prompt(name: str, arguments: dict | None = None) -> dict:
         text = (
             f"Audit PanWatch price alerts and monitoring health. {focus}\n"
             "1. Call `get_monitoring_health`, `get_notification_channels`, and `list_price_alerts`.\n"
-            "2. Confirm exact symbol, market, conditions, cooldown, expiry, and channel IDs before any alert mutation."
+            "2. Read `total` and `enabled_count` for the full filtered set. While `has_more` is true, pass `next_offset` "
+            "as `offset` with the same filters. Check all pages before declaring a rule missing.\n"
+            "3. Confirm symbol, market, conditions, cooldown, expiry, and channel IDs before changing alerts. "
+            "Verify the exact rule ID before editing or deleting a rule."
         )
     return {"description": prompt.description, "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}

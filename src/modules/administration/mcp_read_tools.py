@@ -375,8 +375,24 @@ async def list_price_alerts(db: Session, args: dict) -> dict:
     if enabled is not None and not isinstance(enabled, bool):
         raise McpToolError("enabled 必须是布尔值")
     limit = _bounded_int(args.get("limit"), "limit", 20, 1, 50)
-    items = [price_alert_service.compact_alert_rule(r) for r in price_alert_service.list_alert_rules(db, symbol=symbol, market=market, enabled=enabled, limit=limit)]
-    return {"_summary": f"共找到 {len(items)} 条价格提醒规则。", "count": len(items), "items": items}
+    offset = args.get("offset", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise McpToolError("offset 必须是非负整数")
+    rows, total, enabled_count = price_alert_service.list_alert_rules_page(
+        db, symbol=symbol, market=market, enabled=enabled, limit=limit, offset=offset,
+    )
+    items = [price_alert_service.compact_alert_rule(r) for r in rows]
+    count = len(items)
+    has_more = count > 0 and offset + count < total
+    next_offset = offset + count if has_more else None
+    summary = f"共 {total} 条价格提醒规则，已启用 {enabled_count} 条，本页返回 {count} 条。"
+    if has_more:
+        summary += f"下一页请传 offset={next_offset}。"
+    return {
+        "_summary": summary, "total": total, "enabled_count": enabled_count,
+        "count": count, "limit": limit, "offset": offset,
+        "has_more": has_more, "next_offset": next_offset, "items": items,
+    }
 
 
 async def get_market_overview(db: Session, args: dict) -> dict:
@@ -585,6 +601,10 @@ DOMAIN_READ_TOOLS = (
     (get_analysis_report, "读取一份已保存的分析报告正文（自动截断并脱敏凭据）。传 report_id；或传 agent_name 读取该 Agent 最新一份，只给 agent_name 时取整份市场报告，可再加 analysis_date、symbol 缩小范围。", {"report_id": {"type": "integer", "minimum": 1}, "symbol": {**_SYMBOL_PROP, "description": "证券代码；传 * 表示整份市场报告"}, "market": {**_MARKET_PROP, "default": "CN"}, "agent_name": {"type": "string"}, "analysis_date": {"type": "string", "description": "YYYY-MM-DD"}, "max_chars": {"type": "integer", "minimum": 200, "maximum": 100000, "default": 8000}}, [], {"title": "Get Analysis Report", **_READ_HINT}),
     (list_accounts, "列出实盘交易账户列表（ID、名称、可用资金、启用状态、持仓条数）。", {"include_disabled": {"type": "boolean", "default": False}}, [], {"title": "List Accounts", **_READ_HINT}),
     (list_positions, "结构化列出实盘和/或模拟盘持仓，支持按账户、市场、代码过滤。", {"scope": {"type": "string", "enum": ["live", "paper", "all"], "default": "all"}, "account_id": {"type": "integer", "minimum": 1}, "market": _MARKET_PROP, "symbol": _SYMBOL_PROP}, [], {"title": "List Positions", **_READ_HINT}),
-    (list_price_alerts, "列出已配置的价格提醒规则，支持按标的、市场、启停过滤。", {"symbol": _SYMBOL_PROP, "market": _MARKET_PROP, "enabled": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, [], {"title": "List Price Alerts", **_READ_HINT}),
+    (list_price_alerts, "按标的、市场、启停状态筛选价格提醒。total 和 enabled_count 统计全部匹配规则，count 仅为本页条数。has_more 为真时，保持筛选条件并用 next_offset 继续查询。", {
+        "symbol": _SYMBOL_PROP, "market": _MARKET_PROP, "enabled": {"type": "boolean"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+        "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "跳过的匹配规则数，按最近更新时间倒序分页"},
+    }, [], {"title": "List Price Alerts", **_READ_HINT}),
     (list_alert_hits, "查询价格提醒命中历史（默认今日命中；传 rule_id 可查看指定规则历史与推送结果）。", {"rule_id": {"type": "integer", "minimum": 1}, "today_only": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}, [], {"title": "List Alert Hits", **_READ_HINT}),
 )
