@@ -128,10 +128,11 @@ def stage(args):
         remote_origin=ORIGIN, extended=args.extended,
     )
     answer = (args.m0_scripts / "Autounattend.xml").read_text(encoding="utf-8")
-    old = "run-kvm-guest.ps1"
-    require(answer.count(old) == 1 and answer.count("__EPHEMERAL_QA_PASSWORD__") == 2,
+    old = "'run-kvm-guest.ps1') -RemoteOnly; break"
+    require(answer.count(old) == 1 and answer.count("run-kvm-guest.ps1") == 1
+            and answer.count("__EPHEMERAL_QA_PASSWORD__") == 2,
             "Pinned KVM first-logon template changed")
-    answer = answer.replace(old, "run-candidate-guest.ps1")
+    answer = answer.replace(old, "'run-candidate-guest.ps1'); break")
     answer = answer.replace("powershell.exe -NoProfile -WindowStyle", "powershell.exe -NoProfile -Sta -WindowStyle")
     answer = answer.replace("__EPHEMERAL_QA_PASSWORD__", f"Qa!{secrets.token_hex(18)}a9")
     answer_path = args.media / "Autounattend.xml"

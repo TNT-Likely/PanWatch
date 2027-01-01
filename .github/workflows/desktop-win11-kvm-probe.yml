@@ -181,7 +181,8 @@ jobs:
               "$QA/remote-venv/bin/python" "$M2_SCRIPTS/host.py" collect \
                 --m0-scripts "$M0_SCRIPTS" --serial "$QA/private/client.serial" \
                 --source "$PWD/production" --media "$QA/media" \
-                --private "$QA/private/m2-evidence" --output "$QA/receipt/guest" || result=$?
+                --private "$QA/private/m2-evidence" --output "$QA/receipt/guest" \
+                --portable-output "$QA/validated-portable" || result=$?
               cleanup
               trap - EXIT
               exit "$result"
@@ -205,5 +206,13 @@ jobs:
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/windows-evidence.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/m2-host-result.json
             ${{ runner.temp }}/panwatch-windows11-m2/receipt/guest/ntfs-results.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload the host-validated synthetic Windows archive for the return import
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-11-m2-synthetic-portable-${{ env.SOURCE_COMMIT }}
+          path: ${{ runner.temp }}/panwatch-windows11-m2/validated-portable/windows-portable.zip
           if-no-files-found: warn
           retention-days: 7
