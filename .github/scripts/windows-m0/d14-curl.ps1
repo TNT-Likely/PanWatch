@@ -30,32 +30,39 @@ function Invoke-D14CurlJson(
         $arguments += 'header = "Content-Type: application/json"'
         $arguments += 'data-binary = ' + (ConvertTo-D14CurlValue ($Data | ConvertTo-Json -Depth 8 -Compress))
     }
-    $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $executable
-    $start.Arguments = '--disable --config -'
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
-    $process = [Diagnostics.Process]::Start($start)
+    # Use a private per-call file with UTF-8 and no BOM. PowerShell's console encoding does not apply.
+    $directory = Join-Path $env:LOCALAPPDATA 'PanWatch-Windows-Candidate-QA'
+    [void][IO.Directory]::CreateDirectory($directory)
+    $configPath = Join-Path $directory ("curl-" + [Guid]::NewGuid().ToString('N') + '.txt')
+    $process = $null
     try {
+        [IO.File]::WriteAllLines($configPath, [string[]]$arguments, [Text.UTF8Encoding]::new($false))
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $executable
+        $start.Arguments = '--disable --config "' + $configPath + '"'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $process = [Diagnostics.Process]::Start($start)
         $output = $process.StandardOutput.ReadToEndAsync()
-        $ignored = $process.StandardError.ReadToEndAsync()
-        $config = [Text.Encoding]::UTF8.GetBytes(($arguments -join "`n") + "`n")
-        $stream = $process.StandardInput.BaseStream
-        $stream.Write($config, 0, $config.Length)
-        $process.StandardInput.Close()
+        $diagnostics = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit(15000)) {
             $process.Kill()
             throw [TimeoutException]::new('The isolated curl process did not finish within 15 seconds.')
         }
         if ($process.ExitCode -ne 0) {
-            throw [InvalidOperationException]::new("QA HTTPS curl exit $($process.ExitCode) for $Method")
+            $detail = $diagnostics.GetAwaiter().GetResult()
+            $group = 'transport'
+            if ($detail -match '(?i)unknown option|option .* is unknown') { $group = 'unknown option' }
+            elseif ($detail -match '(?i)failed to read config|error in config|config file') { $group = 'config file' }
+            elseif ($detail -match '(?i)certificate|schannel') { $group = 'TLS identity' }
+            throw [InvalidOperationException]::new("QA HTTPS curl exit $($process.ExitCode) for $Method ($group)")
         }
         return ($output.GetAwaiter().GetResult() | ConvertFrom-Json)
     } finally {
-        $process.Dispose()
+        if ($null -ne $process) { $process.Dispose() }
+        [IO.File]::Delete($configPath)
     }
 }

@@ -34,6 +34,7 @@ if __name__ == "__main__":
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.prepare(args.work, args.openssl)
+    module.prepare(args.work / "wrong-ca", args.openssl)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(args.work / "server.pem", args.work / "tls-private/leaf.key")

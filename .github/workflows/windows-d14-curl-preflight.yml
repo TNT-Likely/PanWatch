@@ -27,6 +27,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           . .github/scripts/windows-m0/d14-curl.ps1
+          $curl = Join-Path $env:SystemRoot 'System32/curl.exe'
+          $curlVersion = (& $curl --version | Select-Object -First 1)
+          Write-Host "Inbox curl: $curlVersion"
           $fixture = Join-Path $env:RUNNER_TEMP 'd14-curl-qa'
           $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
           if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
@@ -56,8 +59,7 @@ jobs:
             }
             Expect-Rejection "https://localhost:$($ready.port)" $ca $ready.pin 60
             Expect-Rejection $valid $ca ('sha256//' + ('A' * 43) + '=') 90
-            Expect-Rejection $valid (Join-Path $fixture 'server.pem') $ready.pin 60
-            $curlVersion = (& (Join-Path $env:SystemRoot 'System32/curl.exe') --version | Select-Object -First 1)
+            Expect-Rejection $valid (Join-Path $fixture 'wrong-ca/qa-ca.pem') $ready.pin 60
             [ordered]@{
               result = 'PASS'
               platform = (Get-CimInstance Win32_OperatingSystem).Caption
