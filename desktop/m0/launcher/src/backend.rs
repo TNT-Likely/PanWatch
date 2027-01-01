@@ -32,6 +32,8 @@ impl Failure {
 
 pub struct Backend {
     child: Child,
+    #[cfg(target_os = "windows")]
+    job: crate::windows::BackendJob,
 }
 
 pub struct Ready {
@@ -86,6 +88,8 @@ impl Backend {
         self.wait_for_exit(Duration::from_secs(8));
         #[cfg(unix)]
         self.terminate_group();
+        #[cfg(target_os = "windows")]
+        self.job.terminate_remaining();
         if self.running() {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -123,7 +127,8 @@ pub(crate) fn packaged_command(resources: &Path) -> Command {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
     }
     command
 }
@@ -325,6 +330,8 @@ pub fn start(
         }
     }
     let session = (!smoke).then(|| Uuid::new_v4().simple().to_string());
+    #[cfg(target_os = "windows")]
+    let job = crate::windows::BackendJob::new().map_err(|_| Failure::new("launch_failed"))?;
     let mut child = launch_child(
         resources,
         profile,
@@ -333,8 +340,19 @@ pub fn start(
         session.as_deref(),
     )
     .map_err(|_| Failure::new("launch_failed"))?;
+    #[cfg(target_os = "windows")]
+    if job.assign(&child).is_err() {
+        drop(child.stdin.take());
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Failure::new("launch_failed"));
+    }
     let stdout = child.stdout.take().expect("backend stdout is piped");
-    let mut backend = Backend { child };
+    let mut backend = Backend {
+        child,
+        #[cfg(target_os = "windows")]
+        job,
+    };
 
     let (port_sender, port_receiver) = mpsc::sync_channel(1);
     thread::spawn(move || {

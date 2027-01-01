@@ -6,6 +6,8 @@ mod notifications;
 #[cfg(target_os = "macos")]
 mod single_instance;
 mod update;
+#[cfg(target_os = "windows")]
+mod windows;
 mod workspace;
 
 use backend::{Backend, Failure, Ready};
@@ -154,6 +156,12 @@ fn localized(app: &AppHandle, chinese: &'static str, english: &'static str) -> &
     }
 }
 
+#[cfg(target_os = "windows")]
+fn detect_chinese() -> bool {
+    windows::chinese_ui()
+}
+
+#[cfg(not(target_os = "windows"))]
 fn detect_chinese() -> bool {
     #[cfg(target_os = "macos")]
     if let Ok(output) = std::process::Command::new("/usr/bin/defaults")
@@ -236,14 +244,18 @@ fn show_chooser(app: &AppHandle) -> tauri::Result<()> {
         focus(&window);
         return Ok(());
     }
-    let window = WebviewWindowBuilder::new(app, CHOOSER, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, CHOOSER, WebviewUrl::App("index.html".into()))
         .title(localized(app, "PanWatch 工作区", "PanWatch Workspace"))
         .inner_size(540.0, 540.0)
         .min_inner_size(400.0, 420.0)
         .center()
         .on_navigation(setup_origin)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build()?;
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    #[cfg(target_os = "windows")]
+    let builder = builder
+        .data_directory(app.state::<Arc<Host>>().profile.clone())
+        .prevent_overflow_with_margin(tauri::LogicalSize::new(24.0, 48.0));
+    let window = builder.build()?;
     hide_on_close(&window);
     Ok(())
 }
@@ -252,6 +264,9 @@ fn show_existing(app: &AppHandle) {
     let Some(host) = app.try_state::<Arc<Host>>() else {
         return;
     };
+    if host.quitting.load(Ordering::Acquire) {
+        return;
+    }
     let label = {
         let state = host.state.lock().expect("desktop state");
         if state.editing {
@@ -307,6 +322,11 @@ fn open_externally(url: &Url) {
                 .arg(url)
                 .status();
         });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let url = url.to_string();
+        thread::spawn(move || windows::open_url(&url));
     }
 }
 
@@ -399,6 +419,10 @@ fn open_main(
             }
             NewWindowResponse::Deny
         });
+    // Tauri already defaults to this directory in production. A test or
+    // smoke profile must also isolate its WebView2 files from that default.
+    #[cfg(target_os = "windows")]
+    let builder = builder.data_directory(app.state::<Arc<Host>>().profile.clone());
     let builder = if let Some(session) = ready.session.as_ref() {
         let info = serde_json::json!({
             "mode": workspace.selection.mode(),
@@ -750,10 +774,28 @@ fn menus(app: &AppHandle) -> tauri::Result<()> {
     let tray = tray.icon_templated(tray_image());
     #[cfg(not(target_os = "macos"))]
     let tray = tray.icon(tray_image());
-    tray.tooltip("PanWatch")
-        .menu(&tray_menu)
-        .show_menu_on_left_click(true)
-        .build(app)?;
+    let tray = tray.tooltip("PanWatch").menu(&tray_menu);
+    #[cfg(target_os = "windows")]
+    let tray = tray
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                let app = tray.app_handle();
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || show_existing(&handle));
+            }
+        });
+    #[cfg(not(target_os = "windows"))]
+    let tray = tray.show_menu_on_left_click(true);
+    tray.build(app)?;
     Ok(())
 }
 
