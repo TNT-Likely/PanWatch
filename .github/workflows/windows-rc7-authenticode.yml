@@ -82,6 +82,8 @@ jobs:
           $proof | Add-Member -NotePropertyName signed_positive_sample -NotePropertyValue 'NOT_RUN'
           $proof | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding utf8
           Write-Host 'Exact unsigned RC7 installer was rejected by the Windows signature gate.'
+          # The native verifier's expected nonzero exit must not become the workflow step result.
+          exit 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
