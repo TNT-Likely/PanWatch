@@ -197,6 +197,15 @@ def verify_pass(report, manifest, guest):
             "Desktop same-origin evidence is incomplete")
     require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}", "Unexpected remote synthetic account identifier")
 
+    quit_attempts = report["quit_attempts"]
+    stages = ("remote-native-menu-quit-first", "remote-native-menu-quit-after-restart")
+    require(len(quit_attempts) == len(stages), "Expected two preserved native menu quit results")
+    for stage, attempt in zip(stages, quit_attempts, strict=True):
+        require(attempt["stage"] == stage and attempt["action"] == "native_panwatch_menu"
+                and attempt["command_queued"] is True and 0 < attempt["menu_command_id"] < 0xF000
+                and attempt["app_running"] is False and attempt["worker_running"] is False
+                and attempt["app_exit_code"] == 0, "The normal native menu did not exit both owned processes")
+
 
 def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
     manifest = read_json(manifest_path)
@@ -223,7 +232,7 @@ def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
     return report
 
 
-def verify_upstream(upstream_dir, report):
+def verify_upstream(upstream_dir, report, *, after_restart):
     requests = [json.loads(line) for line in (upstream_dir / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
     require(any(method == "POST" and path == "/api/auth/setup" and 200 <= status < 300
                 for method, path, status in requests), "Windows guest HTTPS auth setup was absent")
@@ -235,8 +244,8 @@ def verify_upstream(upstream_dir, report):
         index for index, (method, path, status) in enumerate(requests)
         if method == "GET" and path == "/api/accounts" and 200 <= status < 300
     ]
-    require(len(account_writes) == 1 and len(account_gets) >= 2 and account_gets[-1] > account_writes[0],
-            "Expected one HTTPS account write and repeated reads including after the write")
+    require(len(account_writes) == 1 and len(account_gets) >= (2 if after_restart else 1)
+            and account_gets[-1] > account_writes[0], "Expected one HTTPS account write and readback")
     require(not any(path == "/" or path.startswith("/assets/") for _, path, _ in requests),
             "Guest tried to use upstream HTML or shared frontend assets")
     db = upstream_dir / "run/upstream-data/panwatch.db"
@@ -255,18 +264,23 @@ def collect(args):
     relay.PREFIX = b"PANWATCH_CANDIDATE1 "
     run, result, evidence = relay.read_transfer(args.serial, args.timeout)
     report = unpack_evidence(evidence, args.manifest, args.output, run, result)
-    require(report["result"] == "PASS", f"Remote-only guest validation stopped at {report['stage']}")
-    upstream = verify_upstream(args.upstream, report)
+    passed = report["result"] == "PASS"
+    upstream = None
+    if report["checks"].get("real_https_setup_and_account_write") == "PASS":
+        require(report["remote_account"] == f"QA Windows Remote {run[:8]}", "Unexpected remote synthetic account identifier")
+        upstream = verify_upstream(args.upstream, report, after_restart=passed)
     summary = {
         "role": ROLE,
         "scope": SCOPE,
-        "status": "PASS",
+        "status": report["result"],
+        "guest_stage": report["stage"],
         "run": run,
         "source_commit": report["identity"]["source_commit"],
         "manifest_sha256": file_sha(args.manifest),
         "upstream": upstream,
     }
     save_json(args.output / "windows11-remote-host-result.json", summary)
+    require(passed and upstream is not None, f"Remote-only guest validation stopped at {report['stage']}")
     print(f"Remote-only native Windows guest and direct upstream verification passed for {run}", flush=True)
 
 
