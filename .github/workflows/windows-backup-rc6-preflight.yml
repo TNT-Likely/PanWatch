@@ -96,14 +96,14 @@ jobs:
             '--output', (Join-Path $work 'evidence/installed-windows-candidate.json')
           )
           & $python desktop/packaging/windows/verify_candidate.py @verify
-      - name: Probe native startup paths under executable-scoped test firewall
+      - name: Compare the first app request before the cold frontend load
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $work = $env:QA_RC6_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
           $probe = @(
-            '--work', (Join-Path $work 'private/worker-http-native'), '--receipt', (Join-Path $work 'evidence/worker-http-native.json'),
+            '--work', (Join-Path $work 'private/worker-http-prelude'), '--receipt', (Join-Path $work 'evidence/worker-http-native.json'),
             '--install', $env:QA_INSTALLED_RC6,
             '--provenance', (Join-Path $work 'evidence/build-provenance.json'),
             '--installed-metadata', (Join-Path $work 'evidence/installed-windows-candidate.json'),
@@ -117,18 +117,18 @@ jobs:
           $outside = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
           New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Enabled True -Program $privateBackend -RemoteAddress $outside | Out-Null
           try {
-            & $python .github/scripts/windows-backup-preflight/worker-http.py @probe --native-firewall
+            & $python .github/scripts/windows-backup-preflight/worker-http.py @probe --native-firewall --prelude-matrix
           } finally {
             Remove-NetFirewallRule -Name $rule
           }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-rc6-worker-http-native-diagnostic
+          name: windows-rc6-worker-http-prelude-diagnostic
           path: |
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/runner.json
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/build-provenance.json
             ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/installed-windows-candidate.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-http-native.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-http-prelude.json
           if-no-files-found: warn
           retention-days: 7
