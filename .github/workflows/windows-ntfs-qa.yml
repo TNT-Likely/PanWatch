@@ -65,8 +65,7 @@ jobs:
           New-Item -ItemType Directory $modules | Out-Null
           & $python -c 'import pathlib,subprocess,sys; m=pathlib.Path(sys.argv[2]); [(m/name).write_bytes(subprocess.check_output(["git","show",f"{sys.argv[1]}:desktop/m0/{name}"])) for name in ("data_backup.py","test_data_backup.py")]' $env:PRODUCTION_COMMIT $modules
           git -C $scratch init --quiet
-          $patch = Join-Path (Get-Location).Path '.github/scripts/windows-ntfs-qa/windows-sync-under-test.patch'
-          git -C $scratch -c core.autocrlf=false apply --unidiff-zero $patch
+          & $python -c 'import subprocess,sys; patch=subprocess.check_output(["git","show","HEAD:.github/scripts/windows-ntfs-qa/windows-sync-under-test.patch"]); subprocess.run(["git","-C",sys.argv[1],"-c","core.autocrlf=false","apply","--unidiff-zero","-"],input=patch,check=True)' $scratch
           $fixed = Join-Path $modules 'data_backup.py'
           if ((Get-FileHash -LiteralPath $fixed).Hash.ToLowerInvariant() -cne $env:BACKUP_FIX_SHA256) {
             throw 'The isolated patched backup module does not match the reviewed product commit bytes'
