@@ -32,6 +32,22 @@ def configure_resources(bundle: Path, data_dir: Path, resources: ExitStack) -> N
         os.environ["FONTCONFIG_FILE"] = str(config)
 
 
+def resolve_frontend(directory: Path, executable: Path | None) -> Path:
+    frontend = directory.resolve(strict=True)
+    if executable is not None:
+        resources = executable.resolve(strict=True).parent.parent
+        installed = resources / "static"
+        # Windows can spell the very same directory differently when launched
+        # by the desktop host. Compare filesystem identity, including its
+        # parent, so an alias cannot redirect the UI outside the installation.
+        if not frontend.parent.samefile(resources) or not frontend.samefile(installed):
+            raise ValueError("The frozen runtime must use its installed frontend")
+        frontend = installed.resolve(strict=True)
+    if not (frontend / "index.html").is_file():
+        raise ValueError("The desktop frontend is unavailable")
+    return frontend
+
+
 def maintenance(options) -> int:
     import sqlite3
     from data_backup import (
@@ -111,6 +127,15 @@ def main() -> int:
             exit_on_pipe_close=production,
         )
 
+    static = None
+    if options.static_dir is not None:
+        try:
+            static = resolve_frontend(options.static_dir, Path(sys.executable) if frozen else None)
+        except OSError:
+            parser.error("The desktop frontend is unavailable")
+        except ValueError as error:
+            parser.error(str(error))
+
     data_dir = options.data_dir.absolute()
     os.environ["PLAYWRIGHT_SKIP_BROWSER_INSTALL"] = "1"
 
@@ -143,14 +168,8 @@ def main() -> int:
 
         from server import app
 
-        if options.static_dir is not None:
+        if static is not None:
             from server import register_spa_routes
-
-            static = options.static_dir.resolve()
-            if frozen and static != Path(sys.executable).resolve().parent.parent / "static":
-                parser.error("The frozen runtime must use its installed frontend")
-            if not (static / "index.html").is_file():
-                parser.error("The desktop frontend is unavailable")
             register_spa_routes(app, static)
 
         def local_workspace(port):
