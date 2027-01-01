@@ -1,0 +1,54 @@
+name: Windows shared native menu lifetime
+
+on:
+  push:
+    branches: [test/windows-shared-menu-lifetime]
+
+permissions:
+  contents: read
+
+jobs:
+  menu-lifetime:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Observe two native menu lifetimes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.ProductType -eq 1 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+            throw 'Expected the Windows Server x64 runner.'
+          }
+          Add-Type -Path .github/scripts/windows-menu-lifetime/Probe.cs
+          $cases = [MenuLifetimeProbe]::Run()
+          $destroyed = @($cases.DestroyAttached | Where-Object {
+            -not $_.After.OriginalMenuIsValid -and -not $_.After.ReturnedHandleIsMenu -and
+            -not $_.After.MenuBarShown -and $_.After.WindowVisible
+          }).Count
+          $preserved = @($cases.DetachBeforeDestroy | Where-Object {
+            $_.After.OriginalMenuIsValid -and $_.After.ReturnedHandleIsMenu -and $_.After.AttachedHandleMatches -and
+            $_.After.MenuBarShown -and $_.After.QuitItemReadable
+          }).Count
+          $receipt = [ordered]@{
+            result = 'OBSERVATIONS_COMPLETE'
+            scope = 'synthetic Win32 windows and one shared HMENU'
+            os = $os.Caption
+            build = $os.BuildNumber
+            session_id = (Get-Process -Id $PID).SessionId
+            destroyed_when_still_attached = $destroyed
+            retained_when_detached_before_destroy = $preserved
+            hypothesis_confirmed = ($destroyed -eq 2 -and $preserved -eq 2)
+            operations = $cases
+          }
+          $receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'win32-menu-lifetime.json')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win32-menu-lifetime
+          path: ${{ runner.temp }}/win32-menu-lifetime.json
+          if-no-files-found: error
+          retention-days: 7
