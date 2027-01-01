@@ -1,0 +1,386 @@
+# This probe only runs in the fresh interactive Windows 11 QA guest.
+[CmdletBinding()]
+param(
+    [string]$Manifest = (Join-Path $PSScriptRoot 'candidate.json'),
+    [int]$TimeoutSeconds = 150
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$inputManifest = Get-Content -LiteralPath $Manifest -Encoding UTF8 -Raw | ConvertFrom-Json
+$run = $inputManifest.run
+if ($run -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid QA run ID' }
+$root = Join-Path $env:LOCALAPPDATA "PanWatch-Dual-QA\$run"
+$publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
+$report = [ordered]@{
+    protocol = 'panwatch-windows-edition1'
+    scenario = $inputManifest.scenario
+    run = $run
+    manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
+    result = 'FAIL'
+    stage = 'starting'
+    installers = [ordered]@{}
+    checks = [ordered]@{}
+}
+$serial = $null
+
+# __PINNED_UI_HELPERS__
+
+function Write-Frame([string]$Frame, [string]$Prefix = 'PANWATCH_EDITION1') {
+    if ($null -ne $serial) { $serial.WriteLine("$Prefix $Frame") }
+}
+
+function Choose-Remote([Diagnostics.Process]$App) {
+    $selection = Wait-For 'the Full mode picker or the Lite remote workspace form' {
+        $window = Get-Window $App
+        if ($window) {
+            $radio = Find-Control $window '^Remote workspace' 'RadioButton'
+            if ($radio) { return @{ radio = $radio } }
+            $heading = Find-Control $window '^Remote workspace$' ''
+            $address = Find-Control $window '^(PanWatch HTTPS address|remote-address)$' 'Edit'
+            if ($heading -and $address) { return @{ radio = $null } }
+        }
+    }
+    if ($selection.radio) { Activate $selection.radio }
+    Set-Field (Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit') $inputManifest.remote_origin
+    Activate (Wait-Control $App '^(Open workspace|continue)$' 'Button')
+}
+
+function Assert-NoWorker([Diagnostics.Process]$App) {
+    Require ($null -eq (Get-Worker $App)) 'Remote mode started a local Python worker'
+}
+
+function Quit-App([Diagnostics.Process]$App, [int]$WorkerId = 0, [int]$Port = 0) {
+    $target = Wait-For 'the normal native PanWatch quit command' {
+        try {
+            $window = Get-Window $App
+            if ($null -eq $window) { return }
+            $handle = [IntPtr]$window.Current.NativeWindowHandle
+            $command = [PanWatchCandidateWindow]::FindQuitMenuCommand($handle, [uint32]$App.Id)
+            if ($command -ne 0) { return @{ handle = $handle; command = $command } }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    } -Seconds 30
+    Require ([PanWatchCandidateWindow]::PostQuitMenuCommand($target.handle, [uint32]$App.Id, $target.command)) 'Could not queue native quit'
+    [void](Wait-For 'native quit and owned worker shutdown' {
+        $App.Refresh()
+        if ($App.HasExited -and ($WorkerId -eq 0 -or -not (Get-Process -Id $WorkerId -ErrorAction SilentlyContinue))) { $true }
+    })
+    Require ($App.ExitCode -eq 0) 'Native quit returned a failure exit code'
+    if ($Port) {
+        $probe = [Net.Sockets.TcpClient]::new()
+        try {
+            try { $probe.Connect([Net.IPAddress]::Loopback, $Port) }
+            catch [Net.Sockets.SocketException] { }
+            Require (-not $probe.Connected) 'The selected loopback workspace remained live after quit'
+        } finally { $probe.Dispose() }
+    }
+}
+
+function Get-WebViewRuntime {
+    foreach ($base in @(${env:ProgramFiles(x86)}, $env:PROGRAMFILES, $env:LOCALAPPDATA)) {
+        if ($base) {
+            $rootPath = Join-Path $base 'Microsoft\EdgeWebView\Application'
+            $runtime = Get-ChildItem -LiteralPath $rootPath -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName 'msedgewebview2.exe' } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if ($runtime) { return $runtime }
+        }
+    }
+}
+
+function Install-Edition([string]$Edition) {
+    $metadata = $inputManifest.installers.$Edition
+    Require ($null -ne $metadata -and $metadata.filename -cmatch '^PanWatch-(Lite-Windows-x64-setup|Full-Windows-x64-setup|legacy-setup)\.exe$') 'Missing declared installer'
+    $installer = Join-Path $PSScriptRoot $metadata.filename
+    Assert-File $installer $metadata.sha256 "$Edition NSIS"
+    Require ((Get-AuthenticodeSignature -LiteralPath $installer).Status -eq 'NotSigned') 'Preview installer signing policy differs'
+    Require (-not (Get-Process -Name PanWatch,panwatch-m0 -ErrorAction SilentlyContinue)) 'PanWatch must quit before edition replacement'
+    $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
+    Require ($setup.ExitCode -eq 0) 'NSIS install or edition replacement failed'
+    $registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
+    $registeredPath = [IO.Path]::GetFullPath(([string]$registration.InstallLocation).Trim().Trim('"')).TrimEnd('\')
+    Require ($registration.DisplayName -ceq 'PanWatch' -and $registeredPath -ieq $install) 'NSIS changed the registered product or default path'
+    $script:application = Join-Path $install $inputManifest.launcher_name
+    Assert-X64Pe $script:application
+    $identity = Get-Content -LiteralPath (Join-Path $install 'identity.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+    $backend = Join-Path $install 'backend'
+    if ($Edition -eq 'legacy') {
+        Require ($identity.version -ceq '0.1.0' -and $identity.source_commit -ceq '5f32d3c6bb47f9713cbd4c89bbb174aca191290b') 'Installed legacy preview identity differs'
+        $static = Join-Path $backend '_internal\static'
+    } else {
+        Require ($identity.edition -ceq $Edition -and $identity.candidate -ceq 'windows-desktop') 'Installed edition differs'
+        foreach ($key in @('source_commit','version','frontend_sha256','capability_contract_sha256','server_compatibility_version')) {
+            Require ([string]$identity.$key -ceq [string]$inputManifest.$key) "Installed desktop has a different $key"
+        }
+        Assert-File $script:application $metadata.launcher_sha256 "$Edition launcher"
+        $static = Join-Path $install 'static'
+    }
+    if ($Edition -eq 'lite') {
+        Require (-not (Test-Path -LiteralPath $backend)) 'Lite retained a stale Full backend'
+    } else {
+        $python = Join-Path $backend $inputManifest.backend_name
+        Assert-X64Pe $python
+        if ($Edition -eq 'full') { Assert-File $python $metadata.backend_sha256 'Full backend' }
+    }
+    Require ((Get-FrontendHash $static).sha256 -ceq $identity.frontend_sha256) 'Installed UI differs from the canonical shared build'
+    $script:indexSha = Hash-File (Join-Path $static 'index.html')
+    $report.installers[$Edition] = Hash-File $installer
+}
+
+function Register-QACertificate {
+    $ca = Join-Path $PSScriptRoot 'qa-ca.pem'
+    Assert-File $ca $inputManifest.remote_ca_sha256 'Ephemeral test CA'
+    $env:SSL_CERT_FILE = $ca
+    # Reqwest uses Windows certificate trust. Add only this VM's exact, one-run CA.
+    $raw = (Get-Content -LiteralPath $ca -Raw) -replace '-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s', ''
+    $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($raw))
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+    try {
+        $store.Open('ReadWrite')
+        $store.Add($certificate)
+    } finally { $store.Close(); $certificate.Dispose() }
+}
+
+function Seed-ExistingWebView {
+    Install-Edition legacy
+    $registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
+    $uninstallString = ([string]$registration.UninstallString).Trim()
+    Require ($uninstallString -match '^"?(?<executable>[A-Za-z]:\\[^"]+?\.exe)"?(?:\s.*)?$') 'Expected a PanWatch NSIS uninstall path'
+    $uninstaller = [IO.Path]::GetFullPath($Matches.executable)
+    Require ([IO.Path]::GetDirectoryName($uninstaller) -ieq $install) 'Uninstaller is outside the PanWatch app directory'
+    $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+    Require ($process.ExitCode -eq 0) 'PanWatch prerequisite staging cleanup failed'
+    [void](Wait-For 'clean app state after preparing WebView2' {
+        if (-not (Test-Path -LiteralPath (Join-Path $install 'backend')) -and
+            -not (Test-Path -LiteralPath $profile) -and
+            -not (Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch')) { $true }
+    })
+}
+
+function Open-Local([Diagnostics.Process]$App) {
+    Activate (Wait-Control $App '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')
+    Activate (Wait-Control $App '^Open workspace$' 'Button')
+}
+
+function Confirm-FullNativeDependencies {
+    $backend = Join-Path $install "backend\$($inputManifest.backend_name)"
+    $nativeRoot = Join-Path $root 'native-checks'
+    $data = Join-Path $root 'native-isolated-data'
+    $process = Start-Process -FilePath $backend -ArgumentList ('--data-dir "{0}" --self-test "{1}"' -f $data, $nativeRoot) -PassThru -Wait
+    Require ($process.ExitCode -eq 0) 'Packaged Full runtime dependency probe failed'
+    $native = Get-Content -LiteralPath (Join-Path $nativeRoot 'native-probe.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Require ($native.frozen -eq $true -and $native.architecture -ceq 'AMD64' -and
+        $native.executable_sha256 -ceq $inputManifest.installers.full.backend_sha256) 'Native report uses another backend'
+    $nativeChecks = [ordered]@{}
+    foreach ($name in @('v8','tradingagents','pdf','chart','tzdata','notifications')) {
+        Require ($native.checks.$name.result -ceq 'PASS') "Packaged native dependency $name failed"
+        $nativeChecks[$name] = 'PASS'
+    }
+    $report.native_checks = $nativeChecks
+    $report.checks.native_dependencies = 'PASS'
+}
+
+function Start-LocalFixture {
+    $app = Launch-App
+    Open-Local $app
+    $workspace = Get-Workspace $profile 'local'
+    [void](Assert-Loopback $workspace)
+    Setup-Login $app $localUser $localPassword
+    Assert-Watchlist $app
+    Add-Account $app $localAccount
+    Import-SyntheticCsv $app $profile $localAccount
+    Capture-Window $app 'local-account-window.png'
+    $worker = Wait-For 'owned local backend' { Get-Worker $app }
+    Quit-App $app $worker.ProcessId $workspace.port
+    return $workspace
+}
+
+function Confirm-ExistingLocal([Diagnostics.Process]$App, $Workspace) {
+    Open-Portfolio $App $localUser $localPassword
+    [void](Wait-Control $App ('^' + [Regex]::Escape($localAccount) + '$'))
+    Wait-LocalCsvCount $profile $localAccount 1
+    $active = Get-Workspace $profile 'local'
+    Require ($active.id -ceq $Workspace.id -and $active.port -eq $Workspace.port) 'Local workspace ID or loopback origin changed'
+    return $active
+}
+
+function Choose-AndSeedRemote([Diagnostics.Process]$App, [string]$Profile) {
+    Choose-Remote $App
+    $remote = Get-Workspace $Profile 'remote'
+    [void](Assert-Loopback $remote)
+    Setup-Login $App $remoteUser $remotePassword
+    Assert-Watchlist $App
+    Add-Account $App $remoteAccount
+    Assert-NoWorker $App
+    $report.remote_account = $remoteAccount
+    Capture-Window $App 'remote-account-window.png'
+    Quit-App $App 0 $remote.port
+    return $remote
+}
+
+function Confirm-ExistingRemote([Diagnostics.Process]$App, [string]$Profile, $Workspace, [switch]$RequireSession) {
+    if ($RequireSession) {
+        [void](Wait-For 'authenticated Portfolio after normal restart' {
+            $window = Get-Window $App
+            if ($window) {
+                if (Find-Control $window '^Sign in$' 'Button') { throw 'Saved remote session was lost on edition replacement' }
+                if (Find-Control $window '^Add account$' 'Button') { return $true }
+                $link = Find-Control $window '^Portfolio$' 'Hyperlink'
+                if ($link) { Activate $link }
+            }
+        })
+    } else { Open-Portfolio $App $remoteUser $remotePassword }
+    [void](Wait-Control $App ('^' + [Regex]::Escape($remoteAccount) + '$'))
+    $active = Get-Workspace $Profile 'remote'
+    Require ($active.id -ceq $Workspace.id -and $active.port -eq $Workspace.port) 'Remote workspace or loopback origin changed'
+    Assert-NoWorker $App
+    return $active
+}
+
+function Publish-DualReceipt {
+    $path = Join-Path $publish 'windows-dual-guest.json'
+    $json = $report | ConvertTo-Json -Depth 12
+    [IO.File]::WriteAllText($path, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    if ($null -eq $serial -or -not $serial.IsOpen) { return }
+    $zip = Join-Path $root 'edition-evidence.zip'
+    Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $zip
+    $data = [IO.File]::ReadAllBytes($zip)
+    Require ($data.Length -le 8388608) 'Candidate evidence exceeds the serial limit'
+    Write-Frame "BUNDLE $run $($data.Length) $(Hash-File $zip)"
+    for ($offset = 0; $offset -lt $data.Length; $offset += 3072) {
+        $chunk = [Convert]::ToBase64String($data, $offset, [Math]::Min(3072, $data.Length - $offset))
+        Write-Frame "CHUNK $run $([int]($offset / 3072)) $chunk"
+    }
+    Write-Frame "FINAL $run $($report.result)"
+}
+
+try {
+    $serial = [IO.Ports.SerialPort]::new('COM1', 115200)
+    $serial.WriteTimeout = 20000
+    $serial.Open()
+    Write-Frame "START $run"
+    Stage 'interactive-windows'
+    $session = (Get-Process -Id $PID).SessionId
+    Require ($session -gt 0 -and [Environment]::UserInteractive) 'Run inside clean interactive QA guest logon'
+    [void](Wait-For 'Windows Explorer' {
+        Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session | Select-Object -First 1
+    })
+    & (Join-Path $PSScriptRoot 'windows-guest-check.ps1') -Output (Join-Path $publish 'windows-guest-check.json')
+    Require ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion -eq '24H2') 'Need Windows 11 24H2'
+    # __PINNED_UI_TYPES__
+    Remove-Item Env:PANWATCH_M0_SMOKE, Env:PANWATCH_M0_REMOTE_ORIGIN, Env:PANWATCH_DESKTOP_TEST_PROFILE -ErrorAction SilentlyContinue
+    $install = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'PanWatch'))
+    $profile = Join-Path $env:LOCALAPPDATA $inputManifest.app_identifier
+    Require (-not (Test-Path -LiteralPath $install) -and -not (Test-Path -LiteralPath $profile) -and
+        -not (Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch')) 'Guest already contains PanWatch'
+    $localUser = 'qa-local'
+    $remoteUser = 'qa-remote'
+    $localPassword = [Guid]::NewGuid().ToString('N')
+    $remotePassword = [Guid]::NewGuid().ToString('N')
+    $localAccount = "QA Windows Local $($run.Substring(0, 8))"
+    $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
+    Register-QACertificate
+
+    if ($inputManifest.scenario -eq 'full-offline') {
+        Stage 'full-offline-install-and-local'
+        Install-Edition full
+        $report.checks.installed = 'PASS'
+        Require ([bool](Get-WebViewRuntime)) 'Full offline installation did not provide WebView2'
+        Confirm-FullNativeDependencies
+        $local = Start-LocalFixture
+        $app = Launch-App
+        [void](Confirm-ExistingLocal $app $local)
+        $worker = Wait-For 'owned restarted local backend' { Get-Worker $app }
+        Quit-App $app $worker.ProcessId $local.port
+        $report.checks.local_workspace = 'PASS'
+        $report.checks.offline_install = 'PASS'
+        Stage 'full-remote-cloud'
+        $remoteProfile = Join-Path $root 'remote-profile'
+        $remote = Choose-AndSeedRemote (Launch-App $remoteProfile) $remoteProfile
+        Assert-RemoteProfile $remoteProfile $remote
+        $app = Launch-App $remoteProfile
+        [void](Confirm-ExistingRemote $app $remoteProfile $remote)
+        Quit-App $app 0 $remote.port
+        $report.checks.remote_workspace = 'PASS'
+    } elseif ($inputManifest.scenario -in @('lite-existing','lite-missing')) {
+        Stage 'lite-webview-precondition'
+        $before = [bool](Get-WebViewRuntime)
+        if ($inputManifest.scenario -eq 'lite-existing' -and -not $before -and $inputManifest.installers.legacy) {
+            Seed-ExistingWebView
+            $before = [bool](Get-WebViewRuntime)
+        }
+        if ($inputManifest.scenario -eq 'lite-existing' -and -not $before -and $inputManifest.webview2_sha256) {
+            $prerequisite = Join-Path $PSScriptRoot 'WebView2-offline.exe'
+            Assert-File $prerequisite $inputManifest.webview2_sha256 'Microsoft WebView2 prerequisite'
+            $signature = Get-AuthenticodeSignature -LiteralPath $prerequisite
+            Require ($signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -match 'Microsoft Corporation') 'WebView2 prerequisite lacks a valid Microsoft signature'
+            $process = Start-Process -FilePath $prerequisite -ArgumentList '/silent','/install' -Wait -PassThru
+            Require ($process.ExitCode -eq 0) 'Preparing the isolated WebView2-existing guest failed'
+            $before = [bool](Get-WebViewRuntime)
+        }
+        Require ($before -eq ($inputManifest.scenario -eq 'lite-existing')) 'Clean guest WebView2 state differs from the selected scenario'
+        Install-Edition lite
+        Require ([bool](Get-WebViewRuntime)) 'Lite installation did not provide the required WebView2 runtime'
+        if ($before) { $report.checks.webview_runtime_present = 'PASS' }
+        else { $report.checks.webview_runtime_missing = 'PASS' }
+        $report.checks.installed = 'PASS'
+        Stage 'lite-native-remote-cloud'
+        $app = Launch-App
+        [void](Wait-Control $app '^Get Full$' 'Button')
+        $chooser = Wait-For 'Lite chooser' { Get-Window $app }
+        Require ($null -eq (Find-Control $chooser '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')) 'Lite exposed an enabled local choice'
+        $remote = Choose-AndSeedRemote $app $profile
+        Assert-RemoteProfile $profile $remote
+        $app = Launch-App
+        [void](Confirm-ExistingRemote $app $profile $remote)
+        Quit-App $app 0 $remote.port
+        Assert-RemoteProfile $profile $remote
+        $report.checks.no_local_backend = 'PASS'
+        $report.checks.remote_workspace = 'PASS'
+    } elseif ($inputManifest.scenario -eq 'migration') {
+        Stage 'legacy-create-local-data'
+        Install-Edition legacy
+        $local = Start-LocalFixture
+        Stage 'upgrade-legacy-to-full'
+        Install-Edition full
+        $app = Launch-App
+        [void](Confirm-ExistingLocal $app $local)
+        $worker = Wait-For 'owned migrated Full backend' { Get-Worker $app }
+        Quit-App $app $worker.ProcessId $local.port
+        $report.checks.legacy_upgrade = 'PASS'
+        $database = Join-Path $profile 'data\panwatch.db'
+        $dbHash = Hash-File $database
+        Stage 'replace-full-with-lite'
+        Install-Edition lite
+        $app = Launch-App
+        [void](Wait-Control $app '^Your saved workspace needs PanWatch Full')
+        Assert-NoWorker $app
+        $retained = Get-Workspace $profile 'local'
+        Require ($local.id -ceq $retained.id -and $local.port -eq $retained.port) 'Lite rewrote the saved local workspace'
+        $remote = Choose-AndSeedRemote $app $profile
+        Assert-File $database $dbHash 'Local SQLite data retained on Lite'
+        Stage 'replace-lite-with-full'
+        Install-Edition full
+        $app = Launch-App
+        [void](Confirm-ExistingRemote $app $profile $remote -RequireSession)
+        Open-Chooser $app
+        Open-Local $app
+        [void](Confirm-ExistingLocal $app $local)
+        $worker = Wait-For 'owned restored Full backend' { Get-Worker $app }
+        Quit-App $app $worker.ProcessId $local.port
+        $report.checks.edition_switch = 'PASS'
+    } else { throw 'Unsupported Windows edition scenario' }
+    $report.result = 'PASS'
+    Stage 'complete'
+} catch {
+    $report.result = 'FAIL'
+    $report.failure = $_.Exception.GetType().Name
+    if ($_.Exception -is [TimeoutException] -or $_.Exception.Message.StartsWith('QA assertion: ')) {
+        $report.failure_detail = $_.Exception.Message
+    }
+    $report.failure_line = $_.InvocationInfo.ScriptLineNumber
+    Write-Warning "Guest QA stopped in $($report.stage) at line $($report.failure_line)"
+} finally {
+    try { Publish-DualReceipt }
+    finally { if ($null -ne $serial) { $serial.Dispose() } }
+}
+if ($report.result -ne 'PASS') { exit 1 }

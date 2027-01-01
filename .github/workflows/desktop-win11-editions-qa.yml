@@ -1,0 +1,166 @@
+name: PanWatch Lite and Full native Windows 11 acceptance
+
+on:
+  push:
+    branches: [test/desktop-lite-full-win11]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-lite-full-win11-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SOURCE_COMMIT: 2900a7dd7d9e48ae7e063ef65452fabdb404cada
+  BUILD_RUN_ID: '53143646423'
+  ALTERNATE_BUILD_RUN_ID: '53143652026'
+  ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
+
+jobs:
+  select-producer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Select one exact producer for all four Windows lanes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python .github/scripts/windows-editions/fetch-inputs.py \
+            --repository "$GITHUB_REPOSITORY" --run-id "$BUILD_RUN_ID" --alternate-run-id "$ALTERNATE_BUILD_RUN_ID" \
+            --source-commit "$SOURCE_COMMIT" --select-only --wait-seconds 2000 \
+            --receipt "$RUNNER_TEMP/selected-producer.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows11-producer-${{ env.SOURCE_COMMIT }}
+          path: ${{ runner.temp }}/selected-producer.json
+          retention-days: 7
+  windows-11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [full-offline, lite-existing, lite-missing, migration]
+    name: Native Windows 11 (${{ matrix.scenario }})
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 8bcf3031ede7311b4938ae4ef2dd71fef1d178fc
+          path: pinned-harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 59f9545bbcb197b38c5395a7df24e28673e3598c
+          path: panwatch-cloud
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Initialize an isolated test workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          qa="$RUNNER_TEMP/panwatch-win11-editions"
+          mkdir -p "$qa/provision" "$qa/receipts"
+          printf 'QA=%s\n' "$qa" >> "$GITHUB_ENV"
+      - name: Prepare official Microsoft media and restricted QA fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          (
+            sudo apt-get update -qq
+            sudo apt-get -qq -y --no-install-recommends install qemu-system-x86 qemu-utils ovmf swtpm xorriso acl netcat-openbsd
+          ) > "$QA/provision/packages.log" 2>&1 &
+          packages=$!
+          (
+            python -m venv "$QA/remote-venv"
+            cd panwatch-cloud
+            "$QA/remote-venv/bin/python" -m pip install --disable-pip-version-check -r requirements-runtime.txt
+          ) > "$QA/provision/runtime.log" 2>&1 &
+          dependencies=$!
+          curl --fail --silent --show-error --location --retry 3 --retry-max-time 570 --max-time 540 \
+            --output "$QA/microsoft.iso" "$ISO_URL"
+          wait "$packages"
+          wait "$dependencies"
+          printf 'KERNEL=="kvm", OWNER="%s", MODE="0600"\n' "$(id -un)" | sudo tee /etc/udev/rules.d/99-panwatch-qa-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --sysname-match=kvm --action=change
+          sudo udevadm settle --timeout=10
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          echo "67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68  $QA/microsoft.iso" | sha256sum -c -
+          mkdir "$QA/mounted"
+          sudo mount -t udf -o loop,ro,nodev,nosuid,noexec "$QA/microsoft.iso" "$QA/mounted"
+          trap 'sudo umount "$QA/mounted"' EXIT
+          /usr/bin/python3 pinned-harness/.github/scripts/windows-m0/prepare-ltsc-media.py \
+            "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipts/microsoft-media.json" "$QA/mounted"
+      - name: Acquire and verify the shared exact Windows build selection
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python .github/scripts/windows-editions/fetch-inputs.py \
+            --repository "$GITHUB_REPOSITORY" --run-id "$BUILD_RUN_ID" --alternate-run-id "$ALTERNATE_BUILD_RUN_ID" \
+            --source-commit "$SOURCE_COMMIT" --qa-run-id "$GITHUB_RUN_ID" --qa-head-sha "$GITHUB_SHA" --wait-seconds 2100 \
+            --output "$QA/build-inputs" --receipt "$QA/receipts/build-provenance.json"
+      - name: Stage verified installer and one-run Windows guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          options=()
+          if [[ "$SCENARIO" == migration || "$SCENARIO" == lite-existing ]]; then
+            curl --fail --silent --show-error --location --retry 3 --retry-max-time 550 --max-time 500 \
+              --output "$QA/legacy-0.1.0.exe" \
+              'https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.1.0/PanWatch-Windows-x64-setup.exe'
+            options+=(--legacy-installer "$QA/legacy-0.1.0.exe")
+          fi
+          python .github/scripts/windows-editions/qa.py stage --harness "$PWD/pinned-harness" \
+            --shared-manifest "$QA/build-inputs/shared/identity.json" --candidates "$QA/build-inputs/windows" \
+            --scenario "$SCENARIO" --media "$QA/media" --upstream "$QA/upstream" "${options[@]}"
+          if command -v pwsh >/dev/null; then
+            # shellcheck disable=SC2016
+            pwsh -NoLogo -NoProfile -Command '
+                $ErrorActionPreference = "Stop"
+                $tokens = $null
+                $errors = $null
+                [void][System.Management.Automation.Language.Parser]::ParseFile(
+                    (Join-Path $env:QA "media/run-candidate-guest.ps1"), [ref]$tokens, [ref]$errors)
+                if ($errors.Count) { throw ("Guest PowerShell parse failed at line " + $errors[0].Extent.StartLineNumber) }
+            '
+          fi
+      - name: Verify exact packages in the clean Windows 11 client
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HARNESS="$PWD/pinned-harness" CLOUD_SOURCE="$PWD/panwatch-cloud"
+          export CLOUD_PYTHON="$QA/remote-venv/bin/python" BOOTABLE_ISO="$QA/bootable.iso"
+          bash .github/scripts/windows-editions/run-host.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows11-edition-${{ matrix.scenario }}-${{ env.SOURCE_COMMIT }}
+          path: |
+            ${{ runner.temp }}/panwatch-win11-editions/receipts/*.json
+            ${{ runner.temp }}/panwatch-win11-editions/evidence/*.json
+            ${{ runner.temp }}/panwatch-win11-editions/evidence/*.png
+          if-no-files-found: warn
+          retention-days: 7
