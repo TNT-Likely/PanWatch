@@ -57,6 +57,10 @@ function Invoke-D14CurlJson(
             $group = 'transport'
             if ($detail -match '(?i)unknown option|option .* is unknown') { $group = 'unknown option' }
             elseif ($detail -match '(?i)failed to read config|error in config|config file') { $group = 'config file' }
+            elseif ($detail -match '(?i)SEC_E_WRONG_PRINCIPAL|CERT_E_CN_NO_MATCH|name mismatch|does not match target hostname') { $group = 'TLS hostname mismatch' }
+            elseif ($detail -match '(?i)UNTRUSTED_ROOT|UNTRUSTEDROOT|unable to get local issuer') { $group = 'TLS untrusted authority' }
+            elseif ($detail -match '(?i)NO_REVOCATION_CHECK|revocation') { $group = 'TLS revocation check' }
+            elseif ($detail -match '(?i)close.notify|not properly terminated') { $group = 'TLS incomplete close' }
             elseif ($detail -match '(?i)certificate|schannel') { $group = 'TLS identity' }
             throw [InvalidOperationException]::new("QA HTTPS curl exit $($process.ExitCode) for $Method ($group)")
         }

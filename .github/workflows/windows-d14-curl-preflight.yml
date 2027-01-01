@@ -52,14 +52,23 @@ jobs:
             $valid = "https://127.0.0.1:$($ready.port)"
             $payload = Invoke-D14CurlJson @post -Origin $valid -CaFile $ca -PublicKeyPin $ready.pin
             if (-not $payload.verified) { throw 'The authenticated synthetic HTTPS POST did not round-trip.' }
-            function Expect-Rejection($Origin, $Ca, $Pin, $Code) {
+            Write-Host 'Correct CA, name and leaf key authenticated POST passed.'
+            function Expect-Rejection($Origin, $Ca, $Pin, $Code, $WindowsReason) {
               try { [void](Invoke-D14CurlJson @post -Origin $Origin -CaFile $Ca -PublicKeyPin $Pin) }
-              catch { if ($_.Exception.Message -match "curl exit $Code for POST") { return }; throw }
+              catch {
+                $message = $_.Exception.Message
+                if ($message -match "curl exit $Code for POST" -or
+                    ($WindowsReason -and $message -like "QA HTTPS curl exit 56 for POST ($WindowsReason)")) { return }
+                throw
+              }
               throw 'An invalid HTTPS identity was unexpectedly accepted.'
             }
-            Expect-Rejection "https://localhost:$($ready.port)" $ca $ready.pin 60
-            Expect-Rejection $valid $ca ('sha256//' + ('A' * 43) + '=') 90
-            Expect-Rejection $valid (Join-Path $fixture 'wrong-ca/qa-ca.pem') $ready.pin 60
+            Expect-Rejection "https://localhost:$($ready.port)" $ca $ready.pin 60 'TLS hostname mismatch'
+            Write-Host 'Wrong host name rejected.'
+            Expect-Rejection $valid $ca ('sha256//' + ('A' * 43) + '=') 90 ''
+            Write-Host 'Wrong leaf key rejected.'
+            Expect-Rejection $valid (Join-Path $fixture 'wrong-ca/qa-ca.pem') $ready.pin 60 'TLS untrusted authority'
+            Write-Host 'Wrong certificate authority rejected.'
             [ordered]@{
               result = 'PASS'
               platform = (Get-CimInstance Win32_OperatingSystem).Caption
