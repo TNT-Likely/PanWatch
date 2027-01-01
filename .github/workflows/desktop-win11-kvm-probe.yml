@@ -1,4 +1,4 @@
-name: Windows 11 LTSC MCP and packaged data
+name: Windows 11 LTSC packaged data
 
 on:
   push:
@@ -105,7 +105,7 @@ jobs:
           xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
           qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
           cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$QA/ovmf-vars.fd"
-      - name: Install Windows 11 and verify installed MCP and packaged business data
+      - name: Install Windows 11 and verify packaged backups and NTFS recovery
         shell: bash
         run: |
           set -euo pipefail

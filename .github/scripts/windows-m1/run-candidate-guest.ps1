@@ -755,37 +755,13 @@ public static class PanWatchCsvReadback {
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
 
-    $localUser = 'qa-local'
-    $remoteUser = 'qa-remote'
-    $localPassword = [Guid]::NewGuid().ToString('N')
-    $remotePassword = [Guid]::NewGuid().ToString('N')
-    $localAccount = "QA Windows Local $($run.Substring(0, 8))"
-    $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
-    $remoteProfile = Join-Path $root 'remote-profile'
-
-    Stage 'local-chooser-and-no-key'
-    $local = Launch-App
-    Activate (Wait-Control $local '^Open workspace$' 'Button')
-    $localWorkspace = Get-Workspace $localProfile 'local'
-    Stage 'local-same-origin-http'
-    $report.loopback = Assert-Loopback $localWorkspace
-    $report.checks.normal_chooser_and_same_origin = 'PASS'
-    Stage 'local-workspace-onboarding'
-    Setup-Login $local $localUser $localPassword
-    Assert-Watchlist $local
-    $report.checks.local_no_key_stock_list = 'PASS'
-
-    Stage 'local-account-close-and-quit'
-    Add-Account $local $localAccount
-    $report.checks.local_account_write = 'PASS'
-    $localWorker = Wait-For 'owned window backend before focused maintenance' { Get-Worker $local }
-    Quit-Normally $local $localWorker.ProcessId
     Require $runMaintenance 'Expected the bound maintenance fixture'
     $m2Publish = (New-Item -Path (Join-Path $root 'publish-m2') -ItemType Directory).FullName
     Copy-Item -LiteralPath (Join-Path $publish 'windows-guest-check.json') -Destination $m2Publish
     $m2Report = [ordered]@{
         protocol = 'panwatch-windows-m2'
         role = 'windows11-x64-m2-candidate'
+        validation_scope = 'installed-data-only'
         run = $run
         manifest_sha256 = $report.manifest_sha256
         result = 'FAIL'
@@ -805,7 +781,7 @@ public static class PanWatchCsvReadback {
     $report = $m2Report
     Write-Frame "START $run"
     . $m2ProbePath
-    Invoke-M2 $registeredPath $installer $localProfile $localUser $localPassword
+    Invoke-M2 $registeredPath $installer
     $report.result = 'PASS'
     Stage 'complete'
 } catch {

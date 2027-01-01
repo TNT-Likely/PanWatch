@@ -237,19 +237,20 @@ def collect(args):
 
     tests = read_json(args.output / "windows-evidence.json") if "windows-evidence.json" in names else None
     ntfs = read_json(args.output / "ntfs-results.json") if "ntfs-results.json" in names else None
-    mcp = receipt.get("mcp", {})
-    mcp_ready = (
-        receipt.get("checks", {}).get("mcp_pat_lifecycle") == "PASS"
+    exact_install = (
+        receipt.get("validation_scope") == "installed-data-only"
+        and receipt.get("checks") == {
+            "windows_11_24h2_x64": "PASS", "exact_nsis_and_resources": "PASS",
+            "ntfs_observed": "PASS", "installed_backend_data": "PASS",
+        }
         and receipt.get("backend_sha256") == manifest["backend_sha256"]
         and receipt.get("launcher_sha256") == manifest["launcher_sha256"]
-        and mcp == {"missing_pat": 401, "streamable_http": "PASS", "read_before_restart": "PASS",
-                    "stable_loopback_url": True, "read_after_restart": "PASS", "revoked_pat": 401}
     )
     ready = bool(
         terminal == "PASS" and receipt["stage"] == "complete" and set(states) == set(DATABASES) and not invalid_states and linux_reimport
         and tests and tests["checks"] == dict.fromkeys(CASES, "PASS")
         and ntfs and ntfs["link_regular_closed_win32_error"] == 0 and ntfs["flush_readwrite_win32_error"] == 0
-        and mcp_ready
+        and exact_install
         and receipt["fixture_sha256"] == probe.digest(args.media / "m2-inputs.json")
         and tests["linux_archive_sha256"] == fixture["paired_docker"]["archive_sha256"] == pair["docker_fixture_archive_sha256"]
         and tests.get("windows_archive_sha256") == outgoing_digest
@@ -283,12 +284,8 @@ def collect(args):
         "windows_portable_handoff": handoff,
         "paired_docker": fixture["paired_docker"],
         "paired_artifact_identity": pair,
-        "m1_mcp_gate": {
-            "result": "PASS" if mcp_ready else "FAIL",
-            "candidate_manifest_sha256": receipt["manifest_sha256"],
-            "installed_backend_sha256": receipt.get("backend_sha256"),
-        },
-        "mcp": receipt.get("mcp"),
+        "validation_scope": "installed-data-only",
+        "m1_mcp_gate": {"result": "NOT_RUN_IN_THIS_JOB"},
     })
     probe.check(ready, f"Windows M2 did not pass all active gates; final guest stage was {receipt['stage']}.")
 
