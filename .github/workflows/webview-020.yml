@@ -1,0 +1,39 @@
+name: Desktop 0.2.0 WebView2 bootstrap check
+on:
+  push:
+    branches: [test/desktop-020-webview]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    name: "Clean prerequisite · ${{ matrix.edition }}"
+    runs-on: windows-2022
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [lite, full]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '53216451587'
+          artifact-ids: '18431589140'
+          path: ${{ runner.temp }}/packages
+          merge-multiple: true
+      - name: Verify 0.2.0 installer and run the prerequisite flow on a disposable host
+        shell: pwsh
+        run: ./.github/scripts/webview-020.ps1 -Edition '${{ matrix.edition }}'
+      - name: Record only the installation checks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 'webview-020-${{ matrix.edition }}'
+          retention-days: 3
+          path: ${{ runner.temp }}/webview-check.json
+          if-no-files-found: error
