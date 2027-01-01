@@ -52,14 +52,22 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def verify_identity(app: Path, version: str, source_commit: str, *, signed: bool) -> dict:
+def verify_identity(app: Path, version: str, source_commit: str, *, signed: bool, edition: str | None = None) -> dict:
     if VERSION.fullmatch(version) is None or re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
         raise ValueError("Pass a full source SHA and a stable or rc PanWatch version")
-    identity = read_json(app / "Contents/Resources/identity.json")
+    resources = app / "Contents/Resources"
+    identity = read_json(resources / "identity.json")
+    frontend = resources / ("static" if edition else "backend/_internal/static")
+    if edition and (
+        identity.get("edition") != edition
+        or (resources / "backend").exists() != (edition == "full")
+        or (edition == "full" and not (resources / "backend/panwatch-m0").is_file())
+    ):
+        raise ValueError("The app resources do not match the requested macOS edition")
     minimum = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     if not (
         identity.get("source_commit") == source_commit and identity.get("version") == version
-        and identity.get("frontend_sha256") == digest_frontend(app / "Contents/Resources/backend/_internal/static")
+        and identity.get("frontend_sha256") == digest_frontend(frontend)
         and identity.get("capability_contract_sha256") == digest(CONTRACT)
         and minimum.get("CFBundleIdentifier") == "com.tntlikely.panwatch.desktop"
         and minimum.get("LSMinimumSystemVersion") == "14.0"
@@ -147,13 +155,16 @@ def verify_update_archive(archive: Path) -> None:
 
 def package(
     app: Path, output: Path, version: str, source: str, profile: str | None, *, manual_preview: bool = False,
+    edition: str | None = None,
 ) -> None:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Package on an Apple Silicon Mac")
     if manual_preview and not profile:
         raise ValueError("A manual macOS preview requires Developer ID notarization")
+    if edition and profile and not manual_preview:
+        raise ValueError("Signed edition previews are distributed by manual download")
     updater_enabled = bool(profile) and not manual_preview
-    identity = verify_identity(app, version, source, signed=updater_enabled)
+    identity = verify_identity(app, version, source, signed=updater_enabled, edition=edition)
     if manual_preview and (
         identity.get("candidate") != "macos-desktop" or "updater_public_key_sha256" in identity
     ):
@@ -185,8 +196,9 @@ def package(
         image.mkdir()
         run("/usr/bin/ditto", signed_app, image / app.name)
         (image / "Applications").symlink_to("/Applications", target_is_directory=True)
-        installer = output / DMG
-        run("/usr/bin/hdiutil", "create", "-volname", "PanWatch", "-srcfolder", image, "-format", "UDZO", installer)
+        installer = output / (f"PanWatch-{edition.title()}-macOS-arm64.dmg" if edition else DMG)
+        run("/usr/bin/hdiutil", "create", "-volname", "PanWatch", "-srcfolder", image,
+            "-format", "ULMO" if edition else "UDZO", installer)
         if profile:
             run("/usr/bin/codesign", "--force", "--timestamp", "--sign", signing_identity, installer)
             notarize(installer, profile, output / "dmg-notarization.json")
@@ -199,7 +211,7 @@ def package(
     run("/usr/bin/hdiutil", "verify", installer)
     if manual_preview:
         run("/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", installer)
-    artifacts = [DMG, UPDATE, SIGNATURE] if updater_enabled else [DMG]
+    artifacts = [installer.name, UPDATE, SIGNATURE] if updater_enabled else [installer.name]
     write_json(output / "macos-candidate.json", {
         **identity, "arch": "arm64", "os": "macos", "minimum_system": "14.0", "signed": bool(profile),
         "declared_minimums": minimums, "assets": {name: digest(output / name) for name in artifacts},
@@ -264,6 +276,7 @@ def main() -> None:
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--notary-profile")
     build.add_argument("--manual-preview", action="store_true", help="Notarize only the manually installed preview")
+    build.add_argument("--edition", choices=("lite", "full"))
     verify = commands.add_parser("verify-release")
     verify.add_argument("--output", type=Path, required=True)
     verify.add_argument("--evidence", type=Path, required=True)
@@ -276,7 +289,7 @@ def main() -> None:
         if args.command == "package":
             package(
                 args.app.resolve(), args.output.resolve(), args.version, args.source_commit, args.notary_profile,
-                manual_preview=args.manual_preview,
+                manual_preview=args.manual_preview, edition=args.edition,
             )
         else:
             verify_release(args.output.resolve(), args.evidence.resolve(), args.public_key.resolve(), args.version, args.source_commit)

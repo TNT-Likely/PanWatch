@@ -2,7 +2,9 @@
 
 mod backend;
 mod backup;
+mod edition;
 mod notifications;
+mod remote_gateway;
 #[cfg(target_os = "macos")]
 mod single_instance;
 mod update;
@@ -11,6 +13,7 @@ mod windows;
 mod workspace;
 
 use backend::{Backend, Failure, Ready};
+use edition::{Edition, Identity};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -37,6 +40,7 @@ const CHOOSER: &str = "workspace-setup";
 struct ViewState {
     revision: u64,
     starting: bool,
+    supports_local: bool,
     selection: Option<Selection>,
     failure: Option<Failure>,
     #[serde(skip)]
@@ -63,6 +67,7 @@ struct Host {
     chinese: bool,
     profile: PathBuf,
     resources: PathBuf,
+    edition: Edition,
     app_version: String,
     server_compatibility_version: String,
     backup_menu: Mutex<Vec<MenuItem<tauri::Wry>>>,
@@ -72,6 +77,9 @@ struct Host {
 
 impl Host {
     fn request_start(&self, selection: Selection, new_port: bool) -> Result<(), &'static str> {
+        if !self.edition.supports_selection(&selection) {
+            return Err("full_required");
+        }
         if self.quitting.load(Ordering::Acquire) {
             return Err("shutting_down");
         }
@@ -118,7 +126,8 @@ impl Host {
 
     fn request_update(&self, release: update::Downloaded) -> bool {
         let mut state = self.state.lock().expect("desktop state");
-        if self.quitting.load(Ordering::Acquire) || state.starting {
+        if !self.edition.legacy_updates() || self.quitting.load(Ordering::Acquire) || state.starting
+        {
             return false;
         }
         if self
@@ -145,7 +154,10 @@ impl Host {
 
 impl ViewState {
     fn local_ready(&self) -> bool {
-        !self.starting && self.selection == Some(Selection::Local) && self.main_window.is_some()
+        self.supports_local
+            && !self.starting
+            && self.selection == Some(Selection::Local)
+            && self.main_window.is_some()
     }
 }
 
@@ -218,6 +230,22 @@ fn choose_workspace(
     require_chooser(&window)?;
     let selection = Selection::from_input(&mode, remote.as_deref().unwrap_or_default())?;
     app.state::<Arc<Host>>().request_start(selection, new_port)
+}
+
+#[tauri::command]
+fn open_full_download(window: WebviewWindow, app: AppHandle) -> Result<(), &'static str> {
+    require_chooser(&window)?;
+    let host = app.state::<Arc<Host>>();
+    if host.edition != Edition::Lite {
+        return Err("invalid_window");
+    }
+    let url = Url::parse(&format!(
+        "https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/{}",
+        host.app_version
+    ))
+    .expect("validated desktop release URL");
+    open_externally(&url);
+    Ok(())
 }
 
 fn focus(window: &WebviewWindow) {
@@ -368,25 +396,6 @@ impl RunningWorkspace {
         self.notices
             .poll(app, self.port, session, visible, &host.quitting);
     }
-}
-
-fn read_workspace_versions(resources: &Path, fallback: &str) -> (String, String) {
-    let identity = std::fs::read(resources.join("identity.json"))
-        .ok()
-        .and_then(|contents| serde_json::from_slice::<serde_json::Value>(&contents).ok());
-    let version = |key| {
-        identity
-            .as_ref()?
-            .get(key)?
-            .as_str()?
-            .parse::<semver::Version>()
-            .ok()
-            .map(|version| version.to_string())
-    };
-    let app_version = version("version").unwrap_or_else(|| fallback.to_owned());
-    let server_version =
-        version("server_compatibility_version").unwrap_or_else(|| app_version.clone());
-    (app_version, server_version)
 }
 
 fn open_main(
@@ -642,6 +651,12 @@ fn run_workspaces(
                 &host.quitting,
             )?;
             workspace.port = port;
+            let workspace_folder = host
+                .profile
+                .join("workspaces")
+                .join(workspace.id.to_string());
+            std::fs::create_dir_all(&workspace_folder)
+                .map_err(|_| Failure::new("settings_write_failed"))?;
             let mut next_preferences = saved.clone();
             next_preferences.select(workspace.clone());
             if !smoke {
@@ -650,11 +665,6 @@ fn run_workspaces(
                     .map_err(|_| Failure::new("settings_write_failed"))?;
             }
             *saved = next_preferences;
-            let notice_file = host
-                .profile
-                .join("workspaces")
-                .join(workspace.id.to_string())
-                .join("notifications.cursor");
             display_ready(
                 &app,
                 workspace,
@@ -669,7 +679,7 @@ fn run_workspaces(
                 backend,
                 port,
                 session,
-                notices: notifications::Cursor::new(notice_file),
+                notices: notifications::Cursor::new(workspace_folder.join("notifications.cursor")),
                 next_check: Instant::now(),
             })
         })();
@@ -713,20 +723,6 @@ fn menus(app: &AppHandle) -> tauri::Result<()> {
     let workspace =
         MenuItem::with_id(app, "workspace", workspace_label, true, Some("CmdOrCtrl+,"))?;
     let quit = MenuItem::with_id(app, "quit", quit_label, true, Some("CmdOrCtrl+Q"))?;
-    let export = MenuItem::with_id(
-        app,
-        "backup-export",
-        localized(app, "导出备份…", "Export Backup…"),
-        false,
-        None::<&str>,
-    )?;
-    let restore = MenuItem::with_id(
-        app,
-        "backup-restore",
-        localized(app, "恢复备份…", "Restore Backup…"),
-        false,
-        None::<&str>,
-    )?;
     let check_updates = MenuItem::with_id(
         app,
         "check-updates",
@@ -734,25 +730,29 @@ fn menus(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
-    let app_menu = Submenu::with_items(
-        app,
-        "PanWatch",
-        true,
-        &[
-            &show,
-            &workspace,
-            &PredefinedMenuItem::separator(app)?,
-            &export,
-            &restore,
-            &PredefinedMenuItem::separator(app)?,
-            &check_updates,
-            &quit,
-        ],
-    )?;
-    *app.state::<Arc<Host>>()
-        .backup_menu
-        .lock()
-        .expect("backup menu") = vec![export, restore];
+    let app_menu = Submenu::with_items(app, "PanWatch", true, &[&show, &workspace])?;
+    if app.state::<Arc<Host>>().edition.supports_local() {
+        let export = MenuItem::with_id(
+            app,
+            "backup-export",
+            localized(app, "导出备份…", "Export Backup…"),
+            false,
+            None::<&str>,
+        )?;
+        let restore = MenuItem::with_id(
+            app,
+            "backup-restore",
+            localized(app, "恢复备份…", "Restore Backup…"),
+            false,
+            None::<&str>,
+        )?;
+        app_menu.append_items(&[&PredefinedMenuItem::separator(app)?, &export, &restore])?;
+        *app.state::<Arc<Host>>()
+            .backup_menu
+            .lock()
+            .expect("backup menu") = vec![export, restore];
+    }
+    app_menu.append_items(&[&PredefinedMenuItem::separator(app)?, &check_updates, &quit])?;
     let edit_menu = Submenu::with_items(
         app,
         localized(app, "编辑", "Edit"),
@@ -825,7 +825,11 @@ fn main() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![workspace_status, choose_workspace])
+        .invoke_handler(tauri::generate_handler![
+            workspace_status,
+            choose_workspace,
+            open_full_download
+        ])
         .on_menu_event(|app, event| {
             let host = app.state::<Arc<Host>>();
             match event.id().as_ref() {
@@ -836,6 +840,10 @@ fn main() {
                 }
                 "quit" => host.request_quit(),
                 "check-updates" => {
+                    if !host.edition.legacy_updates() {
+                        update::manual(app);
+                        return;
+                    }
                     let callback_host = Arc::clone(&host);
                     let callback_app = app.clone();
                     update::check(app, &host.app_version, move |downloaded| {
@@ -867,7 +875,10 @@ fn main() {
             }
         })
         .setup(|app| {
-            if update::configured(app.handle()) {
+            let resources = app.path().resource_dir()?;
+            let Identity { edition, app_version, server_compatibility_version } =
+                Identity::load(&resources, &app.package_info().version.to_string())?;
+            if edition.legacy_updates() && update::configured(app.handle()) {
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             }
             let mut profile = app.path().app_local_data_dir()?;
@@ -897,14 +908,11 @@ fn main() {
                 };
                 instance
             };
-            let resources = app.path().resource_dir()?;
-            let (app_version, server_compatibility_version) =
-                read_workspace_versions(&resources, &app.package_info().version.to_string());
             let preferences = Preferences::load(&profile.join("state/workspaces.json"));
             let selection = if smoke {
                 match std::env::var("PANWATCH_M0_REMOTE_ORIGIN") {
                     Ok(origin) => Selection::from_input("remote", &origin).ok(),
-                    Err(_) => Some(Selection::Local),
+                    Err(_) => edition.supports_local().then_some(Selection::Local),
                 }
             } else {
                 preferences
@@ -915,6 +923,7 @@ fn main() {
             };
             let (sender, receiver) = mpsc::channel();
             let state = ViewState {
+                supports_local: edition.supports_local(),
                 failure: preferences
                     .is_err()
                     .then(|| Failure::new("settings_invalid")),
@@ -928,6 +937,7 @@ fn main() {
                 chinese: detect_chinese(),
                 profile,
                 resources,
+                edition,
                 app_version,
                 server_compatibility_version,
                 backup_menu: Mutex::new(Vec::new()),
@@ -945,7 +955,9 @@ fn main() {
             menus(app.handle())?;
             show_chooser(app.handle())?;
             if let Some(selection) = selection {
-                let _ = host.request_start(selection, false);
+                if let Err(code) = host.request_start(selection, false) {
+                    show_failure(app.handle(), &host, Failure::new(code));
+                }
             }
             let app = app.handle().clone();
             thread::spawn(move || {
@@ -976,6 +988,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lite_cannot_back_up_a_retained_local_workspace() {
+        let mut state = ViewState {
+            supports_local: false,
+            selection: Some(Selection::Local),
+            main_window: Some("saved-workspace".into()),
+            ..Default::default()
+        };
+        assert!(!state.local_ready());
+        state.supports_local = true;
+        assert!(state.local_ready());
+    }
 
     #[test]
     fn downloads_only_use_the_authorized_webview_origin() {

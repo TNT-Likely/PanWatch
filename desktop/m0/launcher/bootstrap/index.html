@@ -13,7 +13,7 @@
       <form id="workspace-form">
         <fieldset id="workspace-modes">
           <legend data-copy="workspace">Choose a workspace</legend>
-          <label class="option">
+          <label class="option" id="local-option">
             <input type="radio" name="mode" value="local" checked>
             <span><strong data-copy="local">Local workspace</strong><span data-copy="localHint">Keep your data and tasks on this computer.</span></span>
           </label>
@@ -26,6 +26,10 @@
           <span data-copy="address">PanWatch HTTPS address</span>
           <input id="remote-address" type="url" placeholder="https://panwatch.example.com" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
         </label>
+        <p id="lite-help" hidden>
+          <span data-copy="liteHint">For a workspace on this computer, install PanWatch Full.</span>
+          <button id="download-full" type="button" data-copy="downloadFull">Get Full</button>
+        </p>
         <p id="workspace-status" role="status" aria-live="polite" hidden></p>
         <div class="actions">
           <button id="new-port" type="button" hidden data-copy="changePort">Choose a new port</button>

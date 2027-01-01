@@ -36,6 +36,7 @@ legend { margin-bottom: 12px; font-weight: 600; }
 #remote-address { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; font: inherit; }
 #workspace-status { color: var(--quiet); margin: 12px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 #workspace-status.error { color: var(--error); }
+#lite-help { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--quiet); font-size: 13px; }
 .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 button { font: inherit; font-weight: 600; border-radius: 7px; padding: 7px 13px; border: 1px solid var(--line); background: var(--panel); color: inherit; cursor: pointer; }
 button[type=submit] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }

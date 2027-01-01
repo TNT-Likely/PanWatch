@@ -27,9 +27,10 @@ def digest_frontend(directory: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--backend", type=Path)
-    inputs.add_argument("--frontend-dist", type=Path, help="Record the shared frontend without staging a launcher")
+    parser.add_argument("--backend", type=Path)
+    parser.add_argument("--frontend-dist", type=Path, help="The shared frontend build")
+    parser.add_argument("--edition", choices=("lite", "full"))
+    parser.add_argument("--platform", choices=("macos", "windows"))
     parser.add_argument("--frontend-manifest", type=Path, help="Require the shared frontend identity")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-commit", help="Source identity for an exported QA checkout")
@@ -58,16 +59,31 @@ def main() -> None:
         re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", options.server_compatibility_version) is None
     ):
         parser.error("--server-compatibility-version requires --version and a stable PanWatch server version")
-    if options.frontend_dist:
-        if not options.version or options.snapshot_sha256 or options.updater_public_key or options.frontend_manifest:
-            parser.error("Record the shared frontend with a committed source and version")
-        frontend = options.frontend_dist
-    else:
-        backend = options.backend.resolve()
+    record_frontend = options.frontend_dist and not options.edition
+    if options.edition:
+        if not (options.frontend_dist and options.frontend_manifest and options.platform and options.version):
+            parser.error("An edition requires a version, platform and the shared frontend and its identity")
+        if bool(options.backend) != (options.edition == "full"):
+            parser.error("Only the Full edition takes a frozen backend")
+        if options.updater_public_key:
+            parser.error("Edition previews use manual downloads")
+    elif options.platform or bool(options.frontend_dist) == bool(options.backend):
+        parser.error("Pass either a backend or a frontend build without an edition")
+
+    backend = options.backend.resolve() if options.backend else None
+    platform = options.platform
+    if backend:
         executables = [name for name in ("panwatch-m0", "panwatch-m0.exe") if (backend / name).is_file()]
         if len(executables) != 1:
             parser.error("--backend must identify one frozen platform onedir output")
-        frontend = backend / "_internal" / "static"
+        backend_platform = "windows" if executables[0].endswith(".exe") else "macos"
+        if platform and platform != backend_platform:
+            parser.error("The frozen backend does not match the target platform")
+        platform = backend_platform
+    if record_frontend:
+        if not options.version or options.snapshot_sha256 or options.updater_public_key or options.frontend_manifest:
+            parser.error("Record the shared frontend with a committed source and version")
+    frontend = options.frontend_dist or backend / "_internal" / "static"
     identity = {"source_commit": commit, "frontend_sha256": digest_frontend(frontend)}
     if options.version:
         contract = repository / "desktop/capability-contract.json"
@@ -76,7 +92,7 @@ def main() -> None:
     if options.server_compatibility_version:
         identity["server_compatibility_version"] = options.server_compatibility_version
 
-    if options.frontend_dist:
+    if record_frontend:
         output.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
         return
     if options.frontend_manifest:
@@ -91,7 +107,6 @@ def main() -> None:
             ]
             parser.error(f"The staged candidate differs from the shared manifest in: {', '.join(changed)}")
 
-    platform = "windows" if executables[0].endswith(".exe") else "macos"
     public_key = None
     if options.updater_public_key:
         if not options.version or options.snapshot_sha256:
@@ -104,6 +119,8 @@ def main() -> None:
         if not key_data.startswith(b"untrusted comment:") or len(key_data) > 1024:
             parser.error("Invalid Tauri updater public key")
     identity["candidate"] = f"{platform}-desktop" if options.version else "m0-internal"
+    if options.edition:
+        identity["edition"] = options.edition
     if options.snapshot_sha256:
         identity.update(candidate=f"{platform}-qa-snapshot", snapshot_sha256=options.snapshot_sha256)
     if public_key:
@@ -113,6 +130,11 @@ def main() -> None:
         config = output / "tauri.conf.json"
         launcher = json.loads(config.read_text(encoding="utf-8"))
         launcher["version"] = options.version.partition("-")[0]
+        if options.edition:
+            resources = {"stage/static/": "static/", "stage/identity.json": "identity.json"}
+            if backend:
+                resources["stage/panwatch-m0/"] = "backend/"
+            launcher["bundle"]["resources"] = resources
         if public_key:
             launcher["plugins"] = {"updater": {
                 "pubkey": public_key,
@@ -120,7 +142,22 @@ def main() -> None:
             }}
         config.write_text(json.dumps(launcher, indent=2) + "\n", encoding="utf-8")
     stage = output / "stage"
-    shutil.copytree(backend, stage / "panwatch-m0", symlinks=True)
+    stage.mkdir()
+    if backend:
+        shutil.copytree(backend, stage / "panwatch-m0", symlinks=True)
+    if options.edition:
+        shutil.copytree(frontend, stage / "static")
+        (stage / "edition").write_text(options.edition, encoding="ascii")
+        if backend:
+            duplicate_frontend = stage / "panwatch-m0/_internal/static"
+            if duplicate_frontend.is_dir():
+                shutil.rmtree(duplicate_frontend)
+        if platform == "windows" and options.edition == "lite":
+            windows_config = output / "tauri.windows.conf.json"
+            windows = json.loads(windows_config.read_bytes())
+            windows["bundle"]["windows"]["webviewInstallMode"] = {"type": "downloadBootstrapper"}
+            windows["bundle"]["windows"]["nsis"]["installerHooks"] = "lite-install.nsh"
+            windows_config.write_text(json.dumps(windows, indent=2) + "\n", encoding="utf-8")
     (stage / "identity.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
 
     from PIL import Image

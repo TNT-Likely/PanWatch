@@ -25,17 +25,24 @@ def main() -> None:
     parser.add_argument("--installer", type=Path, required=True)
     parser.add_argument("--frontend-manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--edition", choices=("lite", "full"))
     options = parser.parse_args()
 
     backend = options.installed / "backend"
     launcher_sha256 = x64_digest(options.installed / "PanWatch.exe")
-    backend_sha256 = x64_digest(backend / "panwatch-m0.exe")
+    if options.edition == "lite" and backend.exists():
+        raise ValueError("The installed Lite edition contains the Full backend")
+    backend_sha256 = None if options.edition == "lite" else x64_digest(backend / "panwatch-m0.exe")
 
     expected = json.loads(options.frontend_manifest.read_bytes())
+    expected["candidate"] = "windows-desktop"
+    if options.edition:
+        expected["edition"] = options.edition
     identity = json.loads((options.installed / "identity.json").read_bytes())
+    frontend = options.installed / "static" if options.edition else backend / "_internal/static"
     if (
-        identity != {**expected, "candidate": "windows-desktop"}
-        or identity["frontend_sha256"] != digest_frontend(backend / "_internal/static")
+        identity != expected
+        or identity["frontend_sha256"] != digest_frontend(frontend)
     ):
         raise ValueError("The installed Windows identity differs from the shared frontend manifest")
 
@@ -48,9 +55,10 @@ def main() -> None:
         "minimum_system": "11",
         "signed": False,
         "launcher_sha256": launcher_sha256,
-        "backend_sha256": backend_sha256,
         "assets": {options.installer.name: digest},
     }
+    if backend_sha256:
+        candidate["backend_sha256"] = backend_sha256
     options.output.write_text(json.dumps(candidate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 

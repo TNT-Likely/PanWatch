@@ -143,10 +143,15 @@ def main() -> int:
 
         from server import app
 
-        if options.static_dir is not None and not frozen:
+        if options.static_dir is not None:
             from server import register_spa_routes
 
-            register_spa_routes(app, options.static_dir.resolve())
+            static = options.static_dir.resolve()
+            if frozen and static != Path(sys.executable).resolve().parent.parent / "static":
+                parser.error("The frozen runtime must use its installed frontend")
+            if not (static / "index.html").is_file():
+                parser.error("The desktop frontend is unavailable")
+            register_spa_routes(app, static)
 
         def local_workspace(port):
             if not production:

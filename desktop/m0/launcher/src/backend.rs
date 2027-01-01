@@ -1,4 +1,4 @@
-use crate::workspace::Workspace;
+use crate::{remote_gateway, workspace::Workspace};
 use serde::Deserialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -30,7 +30,21 @@ impl Failure {
     }
 }
 
-pub struct Backend {
+pub(crate) enum Backend {
+    Local(LocalBackend),
+    Remote(remote_gateway::Gateway),
+}
+
+impl Backend {
+    pub fn running(&mut self) -> bool {
+        match self {
+            Self::Local(backend) => backend.running(),
+            Self::Remote(gateway) => gateway.running(),
+        }
+    }
+}
+
+pub(crate) struct LocalBackend {
     child: Child,
     #[cfg(target_os = "windows")]
     job: crate::windows::BackendJob,
@@ -43,8 +57,8 @@ pub struct Ready {
     pub service_version: String,
 }
 
-impl Backend {
-    pub fn running(&mut self) -> bool {
+impl LocalBackend {
+    fn running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
 
@@ -97,7 +111,7 @@ impl Backend {
     }
 }
 
-impl Drop for Backend {
+impl Drop for LocalBackend {
     fn drop(&mut self) {
         self.stop();
     }
@@ -149,35 +163,27 @@ fn open_log(profile: &Path, workspace: &Workspace) -> io::Result<File> {
 
 fn launch_child(
     resources: &Path,
+    shared_ui: Option<&Path>,
     profile: &Path,
     workspace: &Workspace,
     app_version: &str,
-    server_compatibility_version: &str,
     session: Option<&str>,
 ) -> io::Result<Child> {
     let working_path = profile.join("workspaces").join(workspace.id.to_string());
     fs::create_dir_all(&working_path)?;
     let mut command = packaged_command(resources);
-    let data_dir = if workspace.selection.remote().is_some() {
-        working_path.join("data")
-    } else {
-        local_data_dir(profile)
-    };
     command
         .current_dir(working_path)
         .arg("--data-dir")
-        .arg(data_dir)
+        .arg(local_data_dir(profile))
         .arg("--port")
         .arg(workspace.port.to_string())
         .arg("--controlled-shutdown")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(open_log(profile, workspace)?));
-    if let Some(origin) = workspace.selection.remote() {
-        command
-            .arg("--remote-origin")
-            .arg(origin)
-            .env("PANWATCH_DESKTOP_SERVER_VERSION", server_compatibility_version);
+    if let Some(shared_ui) = shared_ui {
+        command.arg("--static-dir").arg(shared_ui);
     }
     if let Some(session) = session {
         command
@@ -295,11 +301,10 @@ pub(crate) fn request_json(
 
 fn health_response(
     port: u16,
-    remote: bool,
     session: Option<&str>,
     quitting: &AtomicBool,
 ) -> io::Result<(u16, Option<HealthBody>)> {
-    let path = if remote || session.is_some() {
+    let path = if session.is_some() {
         "/_desktop/health"
     } else {
         "/api/health"
@@ -325,6 +330,39 @@ pub fn start(
     smoke: bool,
     quitting: &AtomicBool,
 ) -> Result<Ready, Failure> {
+    let shared_ui = option_env!("PANWATCH_DESKTOP_EDITION").map(|_| resources.join("static"));
+    if shared_ui
+        .as_ref()
+        .is_some_and(|directory| !directory.join("index.html").is_file())
+    {
+        return Err(Failure::new("launch_failed"));
+    }
+    if let Some(origin) = workspace.selection.remote() {
+        let static_dir = shared_ui.unwrap_or_else(|| resources.join("backend/_internal/static"));
+        let session = Uuid::new_v4().simple().to_string();
+        let gateway = remote_gateway::start(
+            &static_dir,
+            workspace.port,
+            origin,
+            &session,
+            app_version,
+            server_compatibility_version,
+        )
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AddrInUse {
+                Failure::new("port_busy")
+            } else {
+                Failure::new("launch_failed")
+            }
+        })?;
+        return wait_until_ready(
+            Backend::Remote(gateway),
+            Some(session),
+            None,
+            workspace.port,
+            quitting,
+        );
+    }
     if workspace.port != 0 {
         // A saved port determines the WebView origin and MCP address. Never
         // silently choose a new one if it is unavailable.
@@ -339,10 +377,10 @@ pub fn start(
     let job = crate::windows::BackendJob::new().map_err(|_| Failure::new("launch_failed"))?;
     let mut child = launch_child(
         resources,
+        shared_ui.as_deref(),
         profile,
         workspace,
         app_version,
-        server_compatibility_version,
         session.as_deref(),
     )
     .map_err(|_| Failure::new("launch_failed"))?;
@@ -354,11 +392,11 @@ pub fn start(
         return Err(Failure::new("launch_failed"));
     }
     let stdout = child.stdout.take().expect("backend stdout is piped");
-    let mut backend = Backend {
+    let backend = Backend::Local(LocalBackend {
         child,
         #[cfg(target_os = "windows")]
         job,
-    };
+    });
 
     let (port_sender, port_receiver) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -381,32 +419,49 @@ pub fn start(
         }
     });
 
+    wait_until_ready(
+        backend,
+        session,
+        Some(port_receiver),
+        workspace.port,
+        quitting,
+    )
+}
+
+fn wait_until_ready(
+    mut backend: Backend,
+    session: Option<String>,
+    port_receiver: Option<mpsc::Receiver<u16>>,
+    saved_port: u16,
+    quitting: &AtomicBool,
+) -> Result<Ready, Failure> {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
-    let mut port = None;
+    let mut port = match &backend {
+        Backend::Local(_) => None,
+        Backend::Remote(gateway) => Some(gateway.port()),
+    };
     while Instant::now() < deadline && !quitting.load(Ordering::Acquire) {
         if !backend.running() {
             return Err(Failure::new("backend_stopped"));
         }
         if port.is_none() {
-            if let Ok(announced) = port_receiver.try_recv() {
-                if workspace.port != 0 && announced != workspace.port {
+            if let Some(announced) = port_receiver
+                .as_ref()
+                .and_then(|receiver| receiver.try_recv().ok())
+            {
+                if saved_port != 0 && announced != saved_port {
                     return Err(Failure::new("wrong_port"));
                 }
                 port = Some(announced);
             }
         }
         if let Some(port) = port {
-            if let Ok((status, body)) = health_response(
-                port,
-                workspace.selection.remote().is_some(),
-                session.as_deref(),
-                quitting,
-            ) {
+            if let Ok((status, body)) = health_response(port, session.as_deref(), quitting) {
                 let service_version = body
                     .as_ref()
                     .filter(|body| body.status == "ok")
                     .and_then(|body| body.service_version.clone());
-                if status == 200 && (smoke || service_version.is_some()) {
+                if status == 200 && (session.is_none() || service_version.is_some()) {
                     return Ok(Ready {
                         backend,
                         port,

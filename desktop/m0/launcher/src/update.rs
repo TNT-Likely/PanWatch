@@ -119,17 +119,21 @@ pub(crate) fn configured(app: &AppHandle) -> bool {
         .is_some_and(|key| !key.is_empty())
 }
 
+pub(crate) fn manual(app: &AppHandle) {
+    show(
+        app,
+        "This candidate uses manual updates.",
+        MessageDialogKind::Info,
+    );
+}
+
 pub(crate) fn check(
     app: &AppHandle,
     installed_version: &str,
     on_ready: impl FnOnce(Downloaded) + Send + 'static,
 ) {
     if !configured(app) {
-        show(
-            app,
-            "This candidate uses manual updates.",
-            MessageDialogKind::Info,
-        );
+        manual(app);
         return;
     }
     let Ok(installed) = Version::parse(installed_version) else {

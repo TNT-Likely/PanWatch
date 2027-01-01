@@ -10,7 +10,7 @@ on:
       version:
         description: PanWatch desktop app version
         type: string
-        default: 0.1.0
+        default: 0.2.0-rc.1
       sign:
         description: Use the protected macOS signing environment
         type: boolean
@@ -26,8 +26,9 @@ concurrency:
 env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
   RUSTUP_TOOLCHAIN: '1.101.0'
-  DESKTOP_VERSION: ${{ inputs.version || '0.1.0' }}
+  DESKTOP_VERSION: ${{ inputs.version || '0.2.0-rc.1' }}
   SERVER_COMPATIBILITY_VERSION: '0.27.0'
+  SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   frontend:
@@ -36,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.SOURCE_COMMIT }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
@@ -51,6 +53,7 @@ jobs:
       - name: Build and identify the shared frontend
         run: |
           [[ "$DESKTOP_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
+          [[ "$DESKTOP_VERSION" != 0.1.0 ]]
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend check:i18n
           pnpm --dir frontend check:market-colors
@@ -59,11 +62,11 @@ jobs:
           mkdir "$shared"
           mv frontend/dist "$shared/dist"
           python desktop/m0/stage_launcher.py --frontend-dist "$shared/dist" --output "$shared/identity.json" \
-            --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION" \
+            --source-commit "$SOURCE_COMMIT" --version "$DESKTOP_VERSION" \
             --server-compatibility-version "$SERVER_COMPATIBILITY_VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-frontend-${{ github.sha }}
+          name: desktop-frontend-${{ env.SOURCE_COMMIT }}
           path: ${{ runner.temp }}/panwatch-frontend/
           include-hidden-files: true
           if-no-files-found: error
@@ -76,10 +79,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.SOURCE_COMMIT }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: desktop-frontend-${{ github.sha }}
+          name: desktop-frontend-${{ env.SOURCE_COMMIT }}
           path: ${{ runner.temp }}/panwatch-frontend
       - uses: actions/setup-node@v4
         with:
@@ -90,9 +94,6 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Freeze and assemble PanWatch
-        env:
-          SIGN_REQUESTED: ${{ inputs.sign }}
-          UPDATER_PUBLIC_KEY: ${{ vars.PANWATCH_MACOS_UPDATER_PUBLIC_KEY }}
         run: |
           work="$RUNNER_TEMP/panwatch-macos"
           mkdir "$work"
@@ -101,74 +102,83 @@ jobs:
             --frontend-dist "$RUNNER_TEMP/panwatch-frontend/dist" --output "$work/inputs" --cache "$work/downloads"
           python="$work/inputs/venv/bin/python"
           "$python" desktop/m0/build_backend.py --assets "$work/inputs/assets" --work "$work/pyinstaller" --output "$work/frozen"
-          options=()
-          if [[ "$SIGN_REQUESTED" == true ]]; then
-            test -n "$UPDATER_PUBLIC_KEY"
-            printf '%s\n' "$UPDATER_PUBLIC_KEY" > "$work/updater.pub"
-            options+=(--updater-public-key "$work/updater.pub")
-          fi
-          "$python" desktop/m0/stage_launcher.py --backend "$work/frozen/panwatch-m0" --output "$work/launcher" \
-            --source-commit "$GITHUB_SHA" --version "$DESKTOP_VERSION" \
-            --server-compatibility-version "$SERVER_COMPATIBILITY_VERSION" \
-            --frontend-manifest "$RUNNER_TEMP/panwatch-frontend/identity.json" "${options[@]}"
+          shared="$RUNNER_TEMP/panwatch-frontend"
           export CARGO_TARGET_DIR="$work/cargo"
-          (cd "$work/launcher" && npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles app -- --locked)
-          app="$CARGO_TARGET_DIR/release/bundle/macos/PanWatch.app"
-          /usr/bin/ditto -c -k --keepParent "$app" "$work/PanWatch.app.zip"
-          shasum -a 256 "$work/PanWatch.app.zip" | awk '{print $1}' > "$work/PanWatch.app.zip.sha256"
-          "$python" desktop/packaging/macos/release.py package --app "$app" --output "$work/candidate" \
-            --version "$DESKTOP_VERSION" --source-commit "$GITHUB_SHA"
+          for edition in lite full; do
+            options=()
+            if [[ "$edition" == full ]]; then options+=(--backend "$work/frozen/panwatch-m0"); fi
+            "$python" desktop/m0/stage_launcher.py --output "$work/$edition/launcher" \
+              --edition "$edition" --platform macos --frontend-dist "$shared/dist" \
+              --source-commit "$SOURCE_COMMIT" --version "$DESKTOP_VERSION" \
+              --server-compatibility-version "$SERVER_COMPATIBILITY_VERSION" \
+              --frontend-manifest "$shared/identity.json" "${options[@]}"
+            (cd "$work/$edition/launcher" && npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles app -- --locked)
+            app="$CARGO_TARGET_DIR/release/bundle/macos/PanWatch.app"
+            mkdir -p "$work/signing-input/$edition"
+            archive="$work/signing-input/$edition/PanWatch.app.zip"
+            /usr/bin/ditto -c -k --keepParent "$app" "$archive"
+            shasum -a 256 "$archive" | awk '{print $1}' > "$archive.sha256"
+            "$python" desktop/packaging/macos/release.py package --app "$app" --output "$work/candidate/macos-$edition" \
+              --edition "$edition" --version "$DESKTOP_VERSION" --source-commit "$SOURCE_COMMIT"
+          done
       - name: Exercise the packaged runtime on the runner
         run: |
           work="$RUNNER_TEMP/panwatch-macos"
           python="$work/inputs/venv/bin/python"
-          installer="$work/candidate/PanWatch-macOS-arm64.dmg"
-          mkdir "$work/mounted" "$work/Applications"
-          hdiutil attach -readonly -nobrowse -mountpoint "$work/mounted" "$installer"
-          trap 'hdiutil detach "$work/mounted" >/dev/null' EXIT
-          /usr/bin/ditto "$work/mounted/PanWatch.app" "$work/Applications/PanWatch.app"
-          app="$work/Applications/PanWatch.app"
-          /usr/bin/codesign --verify --deep --strict "$app"
-          cp "$app/Contents/Resources/identity.json" "$work/identity.json"
-          shasum -a 256 "$installer" > "$work/installer-sha256.txt"
-          (
-            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-            "$app/Contents/MacOS/$executable" --desktop-test-profile "$work/launcher-profile" > "$work/launcher.log" 2>&1 &
-            launcher=$!
-            trap 'kill "$launcher" 2>/dev/null || true; wait "$launcher" 2>/dev/null || true' EXIT
-            sleep 5
-            if ! kill -0 "$launcher" || [[ ! -d "$work/launcher-profile" ]]; then
-              cat "$work/launcher.log"
-              exit 1
-            fi
-          )
-          backend="$app/Contents/Resources/backend/panwatch-m0"
+          for edition in lite full; do
+            (
+              run="$work/$edition"
+              files=("$work/candidate/macos-$edition/"*.dmg)
+              [[ "${#files[@]}" == 1 ]]
+              mkdir "$run/mounted" "$run/Applications"
+              hdiutil attach -readonly -nobrowse -mountpoint "$run/mounted" "${files[0]}"
+              trap 'hdiutil detach "$run/mounted" >/dev/null' EXIT
+              /usr/bin/ditto "$run/mounted/PanWatch.app" "$run/Applications/PanWatch.app"
+              app="$run/Applications/PanWatch.app"
+              /usr/bin/codesign --verify --deep --strict "$app"
+              cp "$app/Contents/Resources/identity.json" "$work/candidate/macos-$edition/identity.json"
+              if [[ "$edition" == lite ]]; then
+                [[ ! -e "$app/Contents/Resources/backend" ]]
+                [[ "$(stat -f %z "${files[0]}")" -le 15728640 ]]
+              fi
+              (
+                executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+                "$app/Contents/MacOS/$executable" --desktop-test-profile "$run/launcher-profile" > "$run/launcher.log" 2>&1 &
+                launcher=$!
+                trap 'kill "$launcher" 2>/dev/null || true; wait "$launcher" 2>/dev/null || true' EXIT
+                sleep 5
+                if ! kill -0 "$launcher" || [[ ! -d "$run/launcher-profile" ]]; then
+                  cat "$run/launcher.log"
+                  exit 1
+                fi
+                [[ ! -e "$run/launcher-profile/data/panwatch.db" ]]
+              )
+            )
+          done
+          resources="$work/full/Applications/PanWatch.app/Contents/Resources"
+          backend="$resources/backend/panwatch-m0"
           DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$backend")/_internal/native"
           export DYLD_FALLBACK_LIBRARY_PATH
           "$backend" --data-dir "$work/probe-data" --self-test "$work/native"
           "$python" desktop/m0/m0_http.py --work-dir "$work/http" --require-frontend --version "$DESKTOP_VERSION" \
             --native-report "$work/native/native-probe.json" --command "$backend" \
-            --data-dir '{data_dir}' --port '{port}' --controlled-shutdown
-          "$python" desktop/m0/test_remote_runtime.py --work-dir "$work/remote" \
-            --expected-frontend "$RUNNER_TEMP/panwatch-frontend/dist/index.html" --openssl /usr/bin/openssl --command "$backend"
+            --data-dir '{data_dir}' --port '{port}' --controlled-shutdown --static-dir "$resources/static"
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-arm64-candidate-${{ github.sha }}
+          name: macos-arm64-candidate-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-macos/candidate/*
+            ${{ runner.temp }}/panwatch-macos/candidate/
             ${{ runner.temp }}/panwatch-macos/native/*
             ${{ runner.temp }}/panwatch-macos/http/http-probe.json
-            ${{ runner.temp }}/panwatch-macos/remote/remote-probe.json
             ${{ runner.temp }}/panwatch-macos/inputs/asset-inputs.json
-            ${{ runner.temp }}/panwatch-macos/installer-sha256.txt
-            ${{ runner.temp }}/panwatch-macos/identity.json
+            ${{ runner.temp }}/panwatch-macos/*/launcher.log
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.sign == true }}
         with:
-          name: macos-arm64-signing-input-${{ github.sha }}
-          path: ${{ runner.temp }}/panwatch-macos/PanWatch.app.zip*
+          name: macos-arm64-signing-input-${{ env.SOURCE_COMMIT }}
+          path: ${{ runner.temp }}/panwatch-macos/signing-input/
           if-no-files-found: error
           retention-days: 3
 
@@ -184,10 +194,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.SOURCE_COMMIT }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: desktop-frontend-${{ github.sha }}
+          name: desktop-frontend-${{ env.SOURCE_COMMIT }}
           path: ${{ runner.temp }}/panwatch-frontend
       - uses: actions/setup-node@v4
         with:
@@ -223,42 +234,52 @@ jobs:
           $env:PLAYWRIGHT_BROWSERS_PATH = "$work/assets/browsers"
           & $python -m playwright install chromium --only-shell
           & $python desktop/m0/build_backend.py --assets "$work/assets" --work "$work/pyinstaller" --output "$work/frozen"
-          & $python desktop/m0/stage_launcher.py --backend "$work/frozen/panwatch-m0" --output "$work/launcher" `
-            --source-commit $env:GITHUB_SHA --version $env:DESKTOP_VERSION `
-            --server-compatibility-version $env:SERVER_COMPATIBILITY_VERSION --frontend-manifest "$shared/identity.json"
-
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
           $env:CARGO_TARGET_DIR = "$work/cargo"
-          Push-Location "$work/launcher"
-          try {
-            npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles nsis --target x86_64-pc-windows-msvc -- --locked
-          } finally {
-            Pop-Location
+          foreach ($edition in @('lite', 'full')) {
+            $options = @()
+            if ($edition -eq 'full') { $options = @('--backend', "$work/frozen/panwatch-m0") }
+            & $python desktop/m0/stage_launcher.py --output "$work/$edition/launcher" `
+              --edition $edition --platform windows --frontend-dist "$shared/dist" `
+              --source-commit $env:SOURCE_COMMIT --version $env:DESKTOP_VERSION `
+              --server-compatibility-version $env:SERVER_COMPATIBILITY_VERSION --frontend-manifest "$shared/identity.json" @options
+            Push-Location "$work/$edition/launcher"
+            try {
+              npx --yes '@tauri-apps/cli@2.13.1' build --ci --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+            } finally {
+              Pop-Location
+            }
+            $installers = @(Get-ChildItem "$work/cargo/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe")
+            if ($installers.Count -ne 1) { throw 'Expected one x64 NSIS installer' }
+            $label = (Get-Culture).TextInfo.ToTitleCase($edition)
+            $candidate = "$work/candidate/windows-$edition"
+            New-Item -ItemType Directory $candidate | Out-Null
+            Copy-Item $installers[0].FullName "$candidate/PanWatch-$label-Windows-x64-setup.exe"
           }
-          $installers = @(Get-ChildItem "$work/cargo/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe")
-          if ($installers.Count -ne 1) { throw 'Expected one x64 NSIS installer' }
-          Copy-Item $installers[0].FullName "$work/candidate/PanWatch-Windows-x64-setup.exe"
       - name: Install and exercise the packaged runtime on Windows Server
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $work = Join-Path $env:RUNNER_TEMP 'panwatch-windows'
           $python = "$work/venv/Scripts/python.exe"
           $shared = Join-Path $env:RUNNER_TEMP 'panwatch-frontend'
-          $installer = "$work/candidate/PanWatch-Windows-x64-setup.exe"
           $installKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
           if (Test-Path -LiteralPath $installKey) { throw 'The Windows runner already has PanWatch installed' }
-          $process = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
-          if ($process.ExitCode) { throw "NSIS install failed with exit $($process.ExitCode)" }
-          $registration = Get-ItemProperty -LiteralPath $installKey
-          $installDir = [string]$registration.InstallLocation.Trim('"')
-          $expectedDir = Join-Path $env:LOCALAPPDATA 'PanWatch'
-          if ($installDir -ne $expectedDir -or $registration.MainBinaryName -ne 'PanWatch.exe') {
-            throw "Unexpected current-user NSIS registration: $installDir, $($registration.MainBinaryName)"
+          $installDir = Join-Path $env:LOCALAPPDATA 'PanWatch'
+          foreach ($edition in @('full', 'lite', 'full')) {
+            $candidate = "$work/candidate/windows-$edition"
+            $installer = Get-ChildItem "$candidate/*.exe"
+            $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -PassThru -Wait
+            if ($process.ExitCode) { throw "NSIS $edition install failed with exit $($process.ExitCode)" }
+            $registration = Get-ItemProperty -LiteralPath $installKey
+            if ($registration.InstallLocation.Trim('"') -ne $installDir -or $registration.MainBinaryName -ne 'PanWatch.exe') {
+              throw "Unexpected current-user NSIS registration: $($registration.InstallLocation), $($registration.MainBinaryName)"
+            }
+            if ($edition -eq 'lite' -and $installer.Length -gt 15MB) { throw 'Lite installer exceeds its size budget' }
+            Get-ChildItem -LiteralPath $installDir -Name | Set-Content -Encoding utf8 "$work/evidence/$edition-installed-entries.txt"
+            Copy-Item -LiteralPath (Join-Path $installDir 'identity.json') "$candidate/identity.json"
+            & $python desktop/packaging/windows/verify_candidate.py --edition $edition --installed $installDir `
+              --installer $installer.FullName --frontend-manifest "$shared/identity.json" --output "$candidate/windows-candidate.json"
           }
-          Get-ChildItem -LiteralPath $installDir -Name | Set-Content -Encoding utf8 "$work/evidence/installed-entries.txt"
-          Copy-Item -LiteralPath (Join-Path $installDir 'identity.json') "$work/candidate/identity.json"
-          & $python desktop/packaging/windows/verify_candidate.py --installed $installDir --installer $installer `
-            --frontend-manifest "$shared/identity.json" --output "$work/candidate/windows-candidate.json"
           $os = Get-CimInstance Win32_OperatingSystem
           [ordered]@{
             os = $os.Caption
@@ -271,30 +292,25 @@ jobs:
           & $backend --data-dir "$work/probe-data" --self-test "$work/evidence/native"
           & $python desktop/m0/m0_http.py --work-dir "$work/evidence/http" --require-frontend --version $env:DESKTOP_VERSION `
             --native-report "$work/evidence/native/native-probe.json" --command $backend `
-            --data-dir '{data_dir}' --port '{port}' --controlled-shutdown
-          $openssl = Get-Command openssl -ErrorAction SilentlyContinue
-          $opensslPath = if ($openssl) { $openssl.Source } else { Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
-          & $python desktop/m0/test_remote_runtime.py --work-dir "$work/evidence/remote" `
-            --expected-frontend "$shared/dist/index.html" --openssl $opensslPath --command $backend
+            --data-dir '{data_dir}' --port '{port}' --controlled-shutdown --static-dir "$installDir/static"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: windows-x64-candidate-${{ github.sha }}
+          name: windows-x64-candidate-${{ env.SOURCE_COMMIT }}
           path: ${{ runner.temp }}/panwatch-windows/candidate/
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-server-x64-evidence-${{ github.sha }}
+          name: windows-server-x64-evidence-${{ env.SOURCE_COMMIT }}
           path: |
             ${{ runner.temp }}/panwatch-windows/evidence/*.json
-            ${{ runner.temp }}/panwatch-windows/evidence/installed-entries.txt
+            ${{ runner.temp }}/panwatch-windows/evidence/*-installed-entries.txt
             ${{ runner.temp }}/panwatch-windows/evidence/python-packages.txt
             ${{ runner.temp }}/panwatch-windows/evidence/native/*
             ${{ runner.temp }}/panwatch-windows/evidence/http/http-probe.json
             ${{ runner.temp }}/panwatch-windows/evidence/http/server-*.log
-            ${{ runner.temp }}/panwatch-windows/evidence/remote/remote-probe.json
           if-no-files-found: warn
           retention-days: 7
 
@@ -307,6 +323,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.SOURCE_COMMIT }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -316,7 +333,7 @@ jobs:
           version: 0.12.17
       - uses: actions/download-artifact@v4
         with:
-          name: macos-arm64-signing-input-${{ github.sha }}
+          name: macos-arm64-signing-input-${{ env.SOURCE_COMMIT }}
           path: ${{ runner.temp }}/signing-input
       - name: Sign and notarize the exact candidate
         env:
@@ -326,8 +343,6 @@ jobs:
           APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           signing_root="$RUNNER_TEMP/macos-signing"
           mkdir -m 700 "$signing_root"
@@ -347,13 +362,18 @@ jobs:
             --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --keychain "$keychain"
           security default-keychain -d user -s "$keychain"
           input="$RUNNER_TEMP/signing-input"
-          test "$(shasum -a 256 "$input/PanWatch.app.zip" | awk '{print $1}')" = "$(cat "$input/PanWatch.app.zip.sha256")"
-          /usr/bin/ditto -x -k "$input/PanWatch.app.zip" "$signing_root"
-          uv run --no-project --python 3.11.16 python desktop/packaging/macos/release.py package --app "$signing_root/PanWatch.app" \
-            --output "$RUNNER_TEMP/macos-signed" --version "$DESKTOP_VERSION" --source-commit "$GITHUB_SHA" --notary-profile panwatch-ci
+          for edition in lite full; do
+            archive="$input/$edition/PanWatch.app.zip"
+            test "$(shasum -a 256 "$archive" | awk '{print $1}')" = "$(cat "$archive.sha256")"
+            /usr/bin/ditto -x -k "$archive" "$signing_root/$edition"
+            uv run --no-project --python 3.11.16 python desktop/packaging/macos/release.py package \
+              --app "$signing_root/$edition/PanWatch.app" --output "$RUNNER_TEMP/macos-signed/macos-$edition" \
+              --edition "$edition" --version "$DESKTOP_VERSION" --source-commit "$SOURCE_COMMIT" \
+              --manual-preview --notary-profile panwatch-ci
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-arm64-signed-${{ github.sha }}
-          path: ${{ runner.temp }}/macos-signed/*
+          name: macos-arm64-signed-${{ env.SOURCE_COMMIT }}
+          path: ${{ runner.temp }}/macos-signed/
           if-no-files-found: error
           retention-days: 7

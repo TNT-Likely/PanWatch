@@ -70,10 +70,10 @@ def inputs(tmp_path):
     )
 
 
-def draft_snapshot(directory, *, published=False):
+def draft_snapshot(directory, *, published=False, version=preview.VERSION):
     return {
         "id": 1,
-        "tag_name": "desktop/0.1.0",
+        "tag_name": f"desktop/{version}",
         "prerelease": True,
         "draft": not published,
         "assets": [
@@ -86,11 +86,11 @@ def draft_snapshot(directory, *, published=False):
     }
 
 
-def verify_inputs(payload, snapshot, *, published=False, tag_commit=SOURCE):
+def verify_inputs(payload, snapshot, *, published=False, tag_commit=SOURCE, version=preview.VERSION):
     release_json = payload.parent / "release.json"
     write_json(release_json, snapshot)
     return argparse.Namespace(
-        source_commit=SOURCE, tag_commit=tag_commit, payload=payload,
+        source_commit=SOURCE, tag_commit=tag_commit, payload=payload, version=version,
         release_json=release_json, release_id=1, published=published,
     )
 
@@ -162,3 +162,138 @@ def test_detects_actual_pe_certificate_entry(tmp_path: Path, pe32_plus):
     installer.write_bytes(pe_header(signed=True, pe32_plus=pe32_plus))
     with pytest.raises(ValueError, match="embedded signature"):
         preview.require_unsigned_pe(installer)
+
+
+@pytest.fixture
+def edition_inputs(tmp_path):
+    shared = {
+        "version": "0.2.0",
+        "source_commit": SOURCE,
+        "frontend_sha256": "b" * 64,
+        "capability_contract_sha256": preview.digest(preview.CONTRACT),
+        "server_compatibility_version": "0.27.0",
+    }
+    manifest = tmp_path / "identity.json"
+    write_json(manifest, shared)
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    for platform, arch, minimum, suffix in (
+        ("macos", "arm64", "14.0", "macOS-arm64.dmg"),
+        ("windows", "x86_64", "11", "Windows-x64-setup.exe"),
+    ):
+        windows = platform == "windows"
+        for edition in ("lite", "full"):
+            directory = candidates / f"{platform}-{edition}"
+            directory.mkdir()
+            installer = directory / f"PanWatch-{edition.title()}-{suffix}"
+            installer.write_bytes((pe_header() if windows else b"synthetic DMG fixture") + edition.encode())
+            checksum = preview.digest(installer)
+            write_json(directory / f"{platform}-candidate.json", {
+                **shared, "candidate": f"{platform}-desktop", "os": platform, "arch": arch,
+                "minimum_system": minimum, "signed": not windows, "edition": edition,
+                "assets": {installer.name: checksum},
+            })
+            signing = {"authenticode": "NotSigned"}
+            if not windows:
+                signing = {"gatekeeper": "Notarized Developer ID", "stapler": "PASS"}
+                for part in ("app", "dmg"):
+                    write_json(directory / f"{part}-notarization.json",
+                               {"id": f"test-{platform}-{edition}-{part}", "status": "Accepted"})
+            checks = {"installed": "PASS", "remote_workspace": "PASS", "edition_switch": "PASS"}
+            if edition == "lite":
+                checks["no_local_backend"] = "PASS"
+                if windows:
+                    checks.update(webview_runtime_present="PASS", webview_runtime_missing="PASS")
+            else:
+                checks.update(local_workspace="PASS", offline_install="PASS")
+            write_json(directory / "installed-acceptance.json", {
+                **shared, **signing, "os": platform, "arch": arch, "edition": edition,
+                "installer_sha256": checksum, "checks": checks,
+            })
+    return argparse.Namespace(
+        source_commit=SOURCE, version="0.2.0", shared_manifest=manifest, candidates=candidates,
+        out=tmp_path / "payload", notes=tmp_path / "notes.md",
+    )
+
+
+def test_assembles_and_verifies_one_release_with_all_four_installers(edition_inputs):
+    manifest = preview.assemble(edition_inputs)
+    assert manifest["schema"] == 2
+    assert manifest["tag"] == "desktop/0.2.0"
+    assert manifest["assets"].keys() == {
+        "PanWatch-Lite-macOS-arm64.dmg", "PanWatch-Full-macOS-arm64.dmg",
+        "PanWatch-Lite-Windows-x64-setup.exe", "PanWatch-Full-Windows-x64-setup.exe",
+    }
+    for name, asset in manifest["assets"].items():
+        assert asset["edition"] == name.split("-")[1].lower()
+        assert asset["size_bytes"] == (edition_inputs.out / name).stat().st_size
+    assert "**Lite**" in edition_inputs.notes.read_text()
+    assert "**Full**" in edition_inputs.notes.read_text()
+    for published in (False, True):
+        verification = verify_inputs(
+            edition_inputs.out,
+            draft_snapshot(edition_inputs.out, version=edition_inputs.version, published=published),
+            published=published,
+            version=edition_inputs.version,
+        )
+        verification.shared_manifest = edition_inputs.shared_manifest
+        assert preview.verify(verification)["assets_verified"] == 6
+
+
+@pytest.mark.parametrize(("receipt", "change", "message"), [
+    ("windows-lite/windows-candidate.json", {"edition": "full"}, "expected edition"),
+    ("windows-lite/windows-candidate.json", {"frontend_sha256": "c" * 64}, "identity does not match"),
+    ("macos-full/installed-acceptance.json", {"edition": "lite"}, "expected edition"),
+    ("macos-full/installed-acceptance.json", {"frontend_sha256": "c" * 64}, "shared desktop identity"),
+    ("macos-full/installed-acceptance.json", {"installer_sha256": "c" * 64}, "different installer"),
+    ("macos-full/installed-acceptance.json", {"stapler": "FAIL"}, "Gatekeeper"),
+    ("macos-lite/dmg-notarization.json", {"status": "Invalid"}, "did not accept"),
+])
+def test_edition_receipts_bind_identity_bytes_and_native_signing(edition_inputs, receipt, change, message):
+    path = edition_inputs.candidates / receipt
+    write_json(path, {**json.loads(path.read_bytes()), **change})
+    with pytest.raises(ValueError, match=message):
+        preview.assemble(edition_inputs)
+    assert not edition_inputs.out.exists()
+
+
+@pytest.mark.parametrize(("edition", "check", "value", "message"), [
+    ("macos-lite", "no_local_backend", "FAIL", "incomplete"),
+    ("macos-lite", "local_workspace", "PASS", "unexpected local workspace"),
+    ("windows-lite", "webview_runtime_missing", "NOT_RUN", "incomplete"),
+    ("windows-full", "offline_install", "FAIL", "incomplete"),
+    ("windows-full", "local_workspace", "FAIL", "incomplete"),
+    ("macos-full", "edition_switch", "NOT_RUN", "incomplete"),
+])
+def test_requires_installed_acceptance_for_each_edition(edition_inputs, edition, check, value, message):
+    path = edition_inputs.candidates / edition / "installed-acceptance.json"
+    receipt = json.loads(path.read_bytes())
+    receipt["checks"][check] = value
+    write_json(path, receipt)
+    with pytest.raises(ValueError, match=message):
+        preview.assemble(edition_inputs)
+
+
+def test_rejects_oversized_lite_and_partial_candidate_matrix(edition_inputs):
+    installer = edition_inputs.candidates / "windows-lite" / "PanWatch-Lite-Windows-x64-setup.exe"
+    with installer.open("r+b") as file:
+        file.truncate(preview.LITE_MAX_BYTES + 1)
+    with pytest.raises(ValueError, match="15 MiB"):
+        preview.assemble(edition_inputs)
+    folder = edition_inputs.candidates / "windows-lite"
+    folder.rename(edition_inputs.candidates / "surprise")
+    with pytest.raises(ValueError, match="each platform and edition"):
+        preview.assemble(edition_inputs)
+
+
+def test_rejects_release_readback_with_missing_or_duplicated_edition(edition_inputs):
+    preview.assemble(edition_inputs)
+    payload, version = edition_inputs.out, edition_inputs.version
+    snapshot = draft_snapshot(payload, version=version)
+    snapshot["assets"].pop()
+    with pytest.raises(ValueError, match="missing a preview asset"):
+        preview.verify(verify_inputs(payload, snapshot, version=version))
+    snapshot = draft_snapshot(payload, version=version)
+    snapshot["assets"].append(snapshot["assets"][0])
+    with pytest.raises(ValueError, match="duplicate"):
+        preview.verify(verify_inputs(payload, snapshot, version=version))
