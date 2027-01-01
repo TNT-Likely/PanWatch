@@ -1,4 +1,4 @@
-"""Download Microsoft LTSC 2021 evaluation media for bootstrap-only experiments."""
+"""Download Microsoft Windows evaluation media from the publisher with exact identity checks."""
 
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import file_digest
@@ -9,15 +9,21 @@ import tempfile
 import time
 from urllib.request import Request, urlopen
 
-MEDIA_BYTES = 4898582528
-EXPECTED_SHA256 = "e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5"
+MEDIA = {
+    "19044.1288.211006-0501.21h2_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso":
+        (4898582528, "e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5"),
+    "26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso":
+        (5112850432, "67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68"),
+}
+
 CHUNK = 32 << 20
 BLOCK = 1 << 20
 
 
 def read_extent(url, destination, first):
-    last = min(MEDIA_BYTES, first + CHUNK) - 1
-    expected = f"bytes {first}-{last}/{MEDIA_BYTES}"
+    size, _ = MEDIA[url.rsplit("/", 1)[1]]
+    last = min(size, first + CHUNK) - 1
+    expected = f"bytes {first}-{last}/{size}"
     request = Request(url, headers={"Range": f"bytes={first}-{last}", "Accept-Encoding": "identity"})
     for attempt in range(3):
         try:
@@ -45,18 +51,19 @@ def read_extent(url, destination, first):
 def download(url, output):
     if not url.startswith("https://software-static.download.prss.microsoft.com/dbazure/") or output.exists():
         raise ValueError("Expected the official Microsoft source and a fresh destination")
+    size, checksum = MEDIA[url.rsplit("/", 1)[1]]
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         archive = Path(temp) / "iso"
         with archive.open("xb") as raw, ThreadPoolExecutor(max_workers=6) as pool:
             descriptor = raw.fileno()
-            pieces = range(0, MEDIA_BYTES, CHUNK)
+            pieces = range(0, size, CHUNK)
             for number, _ in enumerate(pool.map(lambda pos: read_extent(url, descriptor, pos), pieces), 1):
                 if number % 24 == 0:
                     print(f"Fetched {number} of {len(pieces)} Microsoft image chunks", flush=True)
             os.fsync(descriptor)
         with archive.open("rb") as saved:
-            if archive.stat().st_size != MEDIA_BYTES or file_digest(saved, "sha256").hexdigest() != EXPECTED_SHA256:
-                raise ValueError("Downloaded image differs from Microsoft's LTSC 2021 evaluation hash")
+            if archive.stat().st_size != size or file_digest(saved, "sha256").hexdigest() != checksum:
+                raise ValueError("Downloaded image differs from Microsoft's Windows evaluation hash")
         archive.rename(output)
 
 

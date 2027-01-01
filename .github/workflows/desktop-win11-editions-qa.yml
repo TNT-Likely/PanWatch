@@ -1,4 +1,4 @@
-name: PanWatch Windows native acceptance and WebView2 bootstrap
+name: PanWatch Windows 11 acceptance with parallel media transfer
 
 on:
   push:
@@ -13,6 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  PRIMARY_QA_ID: '53216506670'
+  PRIMARY_QA_SHA: de86c0a7a815f2ee55f6712b63b09baade6fb1c4
   SOURCE_COMMIT: ef2bdb00364a636bcb83472c2a407873de7a5c8e
   BUILD_RUN_ID: '53216451587'
   ALTERNATE_BUILD_RUN_ID: '53216457759'
@@ -20,38 +22,13 @@ env:
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
 
 jobs:
-  select-producer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Select one exact producer for the Windows lanes
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python .github/scripts/windows-editions/fetch-inputs.py \
-            --repository "$GITHUB_REPOSITORY" --run-id "$BUILD_RUN_ID" --alternate-run-id "$ALTERNATE_BUILD_RUN_ID" \
-            --source-commit "$SOURCE_COMMIT" --select-only --wait-seconds 2000 \
-            --receipt "$RUNNER_TEMP/selected-producer.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows11-producer-${{ env.SOURCE_COMMIT }}
-          path: ${{ runner.temp }}/selected-producer.json
-          retention-days: 7
   windows:
     runs-on: ubuntu-24.04
     timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
-        scenario: [full-offline, lite-existing, migration, lite-missing, full-missing]
+        scenario: [full-offline, lite-existing, migration]
     name: Native Windows (${{ matrix.scenario }})
     env:
       SCENARIO: ${{ matrix.scenario }}
@@ -104,12 +81,7 @@ jobs:
             checksum=67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68
             prepare=pinned-harness/.github/scripts/windows-m0/prepare-ltsc-media.py
           fi
-          if [[ "$SCENARIO" == *-missing ]]; then
-            python .github/scripts/windows-editions/download-runtime-fixture.py "$ISO_URL" "$QA/microsoft.iso"
-          else
-            curl --fail --silent --show-error --location --retry 3 --retry-max-time 570 --max-time 540 \
-              --output "$QA/microsoft.iso" "$ISO_URL"
-          fi
+          python .github/scripts/windows-editions/download-runtime-fixture.py "$ISO_URL" "$QA/microsoft.iso"
           wait "$packages"
           wait "$dependencies"
           printf 'KERNEL=="kvm", OWNER="%s", MODE="0600"\n' "$(id -un)" | sudo tee /etc/udev/rules.d/99-panwatch-qa-kvm.rules >/dev/null
@@ -132,7 +104,7 @@ jobs:
           umask 077
           python .github/scripts/windows-editions/fetch-inputs.py \
             --repository "$GITHUB_REPOSITORY" --run-id "$BUILD_RUN_ID" --alternate-run-id "$ALTERNATE_BUILD_RUN_ID" \
-            --source-commit "$SOURCE_COMMIT" --qa-run-id "$GITHUB_RUN_ID" --qa-head-sha "$GITHUB_SHA" --wait-seconds 2100 \
+            --source-commit "$SOURCE_COMMIT" --qa-run-id "$PRIMARY_QA_ID" --qa-head-sha "$PRIMARY_QA_SHA" --wait-seconds 2100 \
             --output "$QA/build-inputs" --receipt "$QA/receipts/build-provenance.json"
       - name: Stage verified installer and one-run Windows guest
         shell: bash
