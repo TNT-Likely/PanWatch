@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from src.platform.persistence.models import (
     Account,
     AnalysisHistory,
@@ -69,6 +71,58 @@ def test_read_domain_tools_and_secret_redaction(client_and_session, monkeypatch)
     assert reports["count"] == 1 and "sk-secret99999" not in json.dumps(reports)
     full = _ok(_call(client, token, "get_analysis_report", {"report_id": reports["items"][0]["id"]}))
     assert "[redacted]" in full["report"]["content"] and "sk-secret99999" not in full["report"]["content"]
+
+
+def test_price_alerts_report_filtered_totals_and_reach_the_oldest_rule(client_and_session):
+    client, TestSession = client_and_session
+    token = _create_pat(client)
+    with TestSession() as db:
+        cn = Stock(symbol="600519", name="贵州茅台", market="CN")
+        hk = Stock(symbol="00700", name="腾讯控股", market="HK")
+        db.add_all([cn, hk])
+        db.flush()
+        for number in range(1, 53):
+            db.add(PriceAlertRule(
+                stock_id=cn.id if number <= 40 else hk.id, name=f"Rule {number}",
+                enabled=number % 4 != 0, updated_at=datetime(2026, 12, 1),
+            ))
+        db.commit()
+
+    def page(**args):
+        return _ok(_call(client, token, "list_price_alerts", args))
+
+    response = _call(client, token, "list_price_alerts")
+    first = _ok(response)
+    summary = response.json()["result"]["content"][0]["text"].splitlines()[0]
+    assert "52" in summary and "39" in summary and "offset=20" in summary
+    assert first["count"] == len(first["items"]) == first["limit"] == 20
+    assert first["total"] == 52 and first["enabled_count"] == 39
+    assert first["offset"] == 0 and first["has_more"] and first["next_offset"] == 20
+
+    full = page(limit=50)
+    last = page(limit=50, offset=full["next_offset"])
+    assert full["count"] == 50 and full["total"] == last["total"] == 52
+    assert last["offset"] == 50 and last["count"] == 2
+    assert not last["has_more"] and last["next_offset"] is None
+    assert [r["name"] for r in full["items"] + last["items"]] == [f"Rule {n}" for n in range(52, 0, -1)]
+
+    enabled = page(enabled=True)
+    assert enabled["total"] == enabled["enabled_count"] == 39 and enabled["has_more"]
+    disabled = page(symbol="700.HK", enabled=False, limit=2, offset=1)
+    assert (disabled["total"], disabled["enabled_count"], disabled["count"]) == (3, 0, 2)
+    assert [r["name"] for r in disabled["items"]] == ["Rule 48", "Rule 44"]
+    assert not disabled["has_more"] and disabled["next_offset"] is None
+    for market, total in (("CN", 40), ("US", 0)):
+        empty = page(market=market, offset=50)
+        assert empty["total"] == total and empty["count"] == 0 and empty["items"] == []
+        assert not empty["has_more"] and empty["next_offset"] is None
+
+
+@pytest.mark.parametrize("offset", [-1, True, 2.5, "bad"])
+def test_price_alerts_reject_invalid_offsets(client_and_session, offset):
+    client, _ = client_and_session
+    result = _call(client, _create_pat(client), "list_price_alerts", {"offset": offset}).json()["result"]
+    assert result["isError"] and "offset" in result["content"][0]["text"]
 
 
 def test_market_overview_opportunities_diagnostics_and_alert_hits(client_and_session, monkeypatch, portfolio_fx):
