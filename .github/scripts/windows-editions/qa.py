@@ -159,7 +159,8 @@ def stage(args):
     manifest = {**shared, "scenario": args.scenario, "run": uuid.uuid4().hex, "installers": metadata,
                 "remote_origin": "https://10.0.2.100:8443", "remote_ca_sha256": file_sha(args.upstream / "qa-ca.pem"),
                 "launcher_name": "PanWatch.exe", "backend_name": "panwatch-m0.exe",
-                "app_identifier": "com.tntlikely.panwatch.desktop", "webview2_sha256": webview2_sha256}
+                "app_identifier": "com.tntlikely.panwatch.desktop", "webview2_sha256": webview2_sha256,
+                "verify_version_retry_on_reopen": args.scenario == "migration"}
     prepare_guest(args.harness, args.media, args.upstream, manifest)
     print(f"Staged {args.scenario} from exact installer metadata")
 
@@ -168,6 +169,22 @@ def serve(args):
     m0, m1 = paths(args.harness)
     module = load_module(m1 / "candidate.py")
     args.m0_scripts = m0
+    manifest = read_json(args.manifest)
+    if manifest.get("verify_version_retry_on_reopen"):
+        require(manifest["scenario"] == "migration", "Use the version challenge only during migration")
+        fixture = load_module(ROOT / "version-timeout-fixture.py")
+        load_asset = module.load_asset
+
+        def load_with_challenge(path, name):
+            upstream = load_asset(path, name)
+            if name == "real-upstream":
+                request_receipt = upstream.RequestReceipt
+                upstream.RequestReceipt = lambda app, output: fixture.VersionTimeout(
+                    request_receipt(app, output), output.parent, manifest["run"]
+                )
+            return upstream
+
+        module.load_asset = load_with_challenge
     module.serve(args)
 
 
@@ -199,6 +216,10 @@ def collect(args):
     for name, data in selected.items():
         # Only console-independent synthetic UI captures and bounded structured JSON are staged.
         (args.output / name).write_bytes(data)
+    retry_path = args.upstream / "version-retry.json"
+    retry = read_json(retry_path) if retry_path.is_file() else None
+    if retry is not None:
+        write_json(args.output / "version-retry.json", retry)
     if result != "PASS" and (args.upstream / "requests.jsonl").is_file():
         requests = [json.loads(line) for line in (args.upstream / "requests.jsonl").read_text().splitlines()]
         routes = {
@@ -212,6 +233,15 @@ def collect(args):
             for key, route in routes.items()
         })
     require(result == "PASS", f"Windows {scenario} stopped at {report.get('stage')}")
+    if manifest.get("verify_version_retry_on_reopen"):
+        require(retry is not None and len(retry["requests"]) == 2 and report.get("version_retry_armed") is True,
+                "The exact migration did not reach both requests in the one-shot timeout challenge")
+        delayed, recovered = retry["requests"]
+        require(delayed["delayed"] is True and recovered["delayed"] is False
+                and 7000 <= recovered["started_ms"] < retry["delay_ms"]
+                and recovered.get("status") == 200
+                and recovered.get("response_sent_ms", retry["delay_ms"]) < retry["delay_ms"],
+                "The reopened workspace did not retry before the delayed version response")
     guest = json.loads(selected[GUEST].decode("utf-8-sig"))
     require(guest["accepted"] is True and guest["architecture"] == 9 and guest["product_type"] == 1
             and guest["pointer_size"] == 8 and guest["tpm_ready"] is True and guest["secure_boot"] is True

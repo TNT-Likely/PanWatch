@@ -172,6 +172,27 @@ function Assert-NoWorker([Diagnostics.Process]$App) {
     Require ($null -eq (Get-Worker $App)) 'Remote mode started a local Python worker'
 }
 
+function Arm-VersionTimeout {
+    Stage 'migration-arm-version-timeout'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $url = "$($inputManifest.remote_origin)/_qa/version-reopen/$run"
+    [void](Wait-For 'one-shot version delay ready for the Full reopen' {
+        $request = [Net.HttpWebRequest][Net.WebRequest]::Create($url)
+        $request.Proxy = $null
+        $request.Method = 'POST'
+        $request.ContentLength = 0
+        $request.Timeout = 3000
+        $request.ReadWriteTimeout = 3000
+        $response = $null
+        try {
+            $response = $request.GetResponse()
+            [int]$response.StatusCode -eq 204
+        } catch [Net.WebException] { }
+        finally { if ($response) { $response.Dispose() } }
+    } -Seconds 20)
+    $report.version_retry_armed = $true
+}
+
 function Quit-App([Diagnostics.Process]$App, [int]$WorkerId = 0, [int]$Port = 0) {
     $target = Wait-For 'the normal native PanWatch quit command' {
         try {
@@ -703,13 +724,17 @@ try {
         Assert-File $database $dbHash 'Local SQLite data retained on Lite'
         Stage 'replace-lite-with-full'
         Install-Edition full
+        if ($inputManifest.verify_version_retry_on_reopen) { Arm-VersionTimeout }
+        Stage 'migration-full-remote-reopen'
         $app = Launch-App
         [void](Confirm-ExistingRemote $app $profile $remote -RequireSession)
+        Stage 'migration-full-restore-local'
         Open-Chooser $app
         Open-Local $app
         [void](Confirm-ExistingLocal $app $local)
         $worker = Wait-For 'owned restored Full backend' { Get-Worker $app }
         Quit-App $app $worker.ProcessId $local.port
+        $report.local_restoration = [ordered]@{ original_workspace = $true; original_port = $true; original_csv_holding = $true }
         $report.checks.edition_switch = 'PASS'
     } else { throw 'Unsupported Windows edition scenario' }
     $report.result = 'PASS'

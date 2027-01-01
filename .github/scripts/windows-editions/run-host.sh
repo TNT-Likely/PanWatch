@@ -53,6 +53,10 @@ cleanup() {
     stop_process "$vm"
     stop_process "$cloud"
     stop_process "$tpm"
+    if [[ -s "$QA/upstream/version-retry.json" && ! -f "$QA/evidence/version-retry.json" ]]; then
+        mkdir -p "$QA/receipts"
+        cp "$QA/upstream/version-retry.json" "$QA/receipts/version-retry.json"
+    fi
     if [[ -f "$QA/private/watchdog.serial" ]]; then
         mkdir -p "$QA/receipts"
         "$qa_python" "$scripts/watchdog-report.py" --serial "$QA/private/watchdog.serial" \
