@@ -11,14 +11,11 @@ $ProgressPreference = 'SilentlyContinue'
 $inputManifest = Get-Content -LiteralPath $Manifest -Encoding UTF8 -Raw | ConvertFrom-Json
 if ($inputManifest.run -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid QA run ID' }
 $run = $inputManifest.run
-$m2ProbePath = Join-Path $PSScriptRoot 'run-data-m2.ps1'
-$runMaintenance = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'm2-inputs.json') -PathType Leaf
-$phase = 'm1'
 $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
     protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-m1-candidate'
+    role = 'windows11-x64-rc9-native-backup'
     run = $run
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
     result = 'FAIL'
@@ -32,7 +29,7 @@ function Require([bool]$Condition, [string]$Message) {
 }
 
 function Write-Frame([string]$Frame, [string]$Prefix = '') {
-    if (-not $Prefix) { $Prefix = if ($phase -eq 'm2') { 'PANWATCH_M2' } else { 'PANWATCH_CANDIDATE1' } }
+    if (-not $Prefix) { $Prefix = 'PANWATCH_CANDIDATE1' }
     if ($null -ne $serial) { $serial.WriteLine("$Prefix $Frame") }
 }
 
@@ -240,16 +237,6 @@ function Assert-Loopback($Workspace) {
     return [ordered]@{ static = 200; no_session = 403; unrelated_origin = 403; installed_index_match = $true }
 }
 
-function Assert-RemoteProfile([string]$Profile, $Workspace) {
-    Require ($Workspace.selection.origin -ceq $inputManifest.remote_origin) 'Remembered remote origin differs'
-    $data = Join-Path $Profile "workspaces\$($Workspace.id)\data"
-    $localData = Join-Path $Profile 'data'
-    Require (-not (Test-Path -LiteralPath $localData)) 'Remote profile unexpectedly created a local business folder'
-    Require (-not (Test-Path -LiteralPath $data)) 'Remote workspace unexpectedly created a workspace business folder'
-    $files = @(Get-ChildItem -LiteralPath $Profile -Filter 'panwatch.db*' -Recurse -File)
-    Require ($files.Count -eq 0) 'Remote profile unexpectedly created a local database'
-}
-
 function Setup-Login([Diagnostics.Process]$App, [string]$User, [string]$Password) {
     [void](Wait-Control $App '^Secure your installation$')
     Set-Field (Wait-Control $App '^(Username|login-username)$' 'Edit') $User
@@ -281,13 +268,6 @@ function Open-Portfolio([Diagnostics.Process]$App, [string]$User, [string]$Passw
     [void](Wait-Control $App '^Add account$' 'Button')
 }
 
-function Assert-Watchlist([Diagnostics.Process]$App) {
-    Activate (Wait-Control $App '^Watchlist\s*\d*$' 'Button')
-    [void](Wait-Control $App '^Alerts only$' 'Button')
-    Activate (Wait-Control $App '^Positions\s*\d*$' 'Button')
-    [void](Wait-Control $App '^Add account$' 'Button')
-}
-
 function Add-Account([Diagnostics.Process]$App, [string]$Account) {
     Activate (Wait-Control $App '^Add account$' 'Button')
     Set-Field (Wait-Control $App '^Account name$' 'Edit') $Account
@@ -296,150 +276,99 @@ function Add-Account([Diagnostics.Process]$App, [string]$Account) {
     [void](Wait-Control $App ('^' + [Regex]::Escape($Account) + '$'))
 }
 
-function Wait-LocalCsvCount([string]$Profile, [string]$Account, [int]$Expected) {
-    $dataDir = Get-Item -LiteralPath (Join-Path $Profile 'data')
-    $database = Get-Item -LiteralPath (Join-Path $dataDir.FullName 'panwatch.db')
-    Require ($dataDir.PSIsContainer -and -not $database.PSIsContainer -and
-        -not ($dataDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-        -not ($database.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'The isolated local CSV database must not redirect'
-    [void](Wait-For "the exact synthetic CSV holding count ($Expected) in the installed local database" {
-        $count = [PanWatchCsvReadback]::MatchingCount($database.FullName, $Account)
-        if ($count -ge 0 -and $count -eq $Expected) { $true }
-    })
+function Wait-AccountCount([string]$DataDirectory, [string]$Account, [int]$Expected) {
+    [void](Wait-For 'exact synthetic account count and amount in a read-only local database' {
+        if (-not (Test-Path -LiteralPath $DataDirectory -PathType Container)) { return }
+        $directory = Get-Item -LiteralPath $DataDirectory
+        $database = Get-Item -LiteralPath (Join-Path $directory.FullName 'panwatch.db') -ErrorAction SilentlyContinue
+        if ($null -eq $database) { return }
+        Require (-not $database.PSIsContainer -and -not ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            -not ($database.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Isolated backup data must not redirect'
+        if ([PanWatchBackupReadback]::AccountCount($database.FullName, $Account) -eq $Expected) { $true }
+    } -Seconds 30)
 }
 
-function Observe-CsvVisualState([Diagnostics.Process]$App) {
-    $visual = [ordered]@{ window_observed = $false; apply_toast_observed = $false
-        import_dialog_observed = $false; position_button_observed = $false }
+function Observe-MenuBar([Diagnostics.Process]$App) {
+    $window = Wait-For 'app-owned foreground window for native menu inspection' { Get-Window $App } -Seconds 20
+    $counts = [PanWatchCandidateWindow]::InspectMenuBar([IntPtr]$window.Current.NativeWindowHandle, [uint32]$App.Id)
+    return [ordered]@{ root_items = $counts[0]; panwatch_items = $counts[1] }
+}
+
+function Open-BackupMenu([Diagnostics.Process]$App, [bool]$Restore) {
+    $operation = if ($Restore) { 'Restore' } else { 'Export' }
+    $target = Wait-For "enabled native PanWatch > $operation Backup menu" {
+        try {
+            $window = Get-Window $App
+            if ($null -eq $window) { return }
+            $handle = [IntPtr]$window.Current.NativeWindowHandle
+            $command = [PanWatchCandidateWindow]::FindBackupMenuCommand($handle, [uint32]$App.Id, $Restore)
+            if ($command -ne 0) { @{ command = $command; handle = $handle } }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    } -Seconds 35
+    Require ([PanWatchCandidateWindow]::PostBackupMenuCommand($target.handle, [uint32]$App.Id, $target.command, $Restore)) 'Verified native backup action could not be queued'
+    return $target.command
+}
+
+function Wait-NativeDialog([Diagnostics.Process]$App, [string]$Title, [string]$ButtonName, [string]$Body, [switch]$Picker) {
+    return Wait-For "app-owned native $Title dialog with $ButtonName" {
+        try {
+            $window = Get-Window $App
+            if ($null -eq $window -or $window.Current.Name -ne $Title) { return }
+            if ($Body -and -not (Find-Control $window $Body 'Text')) { return }
+            $button = Find-Control $window $ButtonName 'Button'
+            if ($null -eq $button) { return }
+            if (-not $Picker) { return @{ button = $button } }
+            $name = Find-Control $window '^(File name:?|1148)$' 'Edit'
+            if ($null -eq $name) {
+                $hostControl = Find-Control $window '^FileNameControlHost$' ''
+                if ($null -eq $hostControl) {
+                    $hostControl = Find-Control $window '^(File name:?|1148)$' 'ComboBox'
+                }
+                if ($null -ne $hostControl) { $name = Find-Control $hostControl '.*' 'Edit' }
+            }
+            if ($null -ne $name) { return @{ button = $button; file_name = $name } }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    } -Seconds 95
+}
+
+function Select-BackupFile($Dialog, [string]$Path) {
+    $value = $null
+    Require ($Dialog.file_name.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) 'Native picker file name has no ValuePattern'
+    Set-Field $Dialog.file_name $Path
+    Require ($value.Current.Value -ieq $Path) 'Native picker did not contain the exact isolated path'
+    Activate $Dialog.button
+}
+
+function Read-BackupMetadata([string]$Path) {
+    $file = Get-Item -LiteralPath $Path
+    Require (-not $file.PSIsContainer -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        $file.Length -gt 0 -and $file.Length -le 1048576) 'Native export did not create a bounded ordinary ZIP'
+    $archive = [IO.Compression.ZipFile]::OpenRead($file.FullName)
     try {
-        $window = Get-Window $App
-        if ($null -ne $window) {
-            $visual.window_observed = $true
-            $visual.apply_toast_observed = [bool](Find-Control $window '^Imported 1 new.*0 positions' '' -IncludeDisabled)
-            $visual.import_dialog_observed = [bool](Find-Control $window '^Import positions$' '')
-            $visual.position_button_observed = [bool](Find-Control $window '^Windows QA Position$' 'Button')
+        $manifestRecord = $archive.GetEntry('manifest.json')
+        $databaseRecord = $archive.GetEntry('panwatch.db')
+        Require ($archive.Entries.Count -eq 2 -and $null -ne $manifestRecord -and $null -ne $databaseRecord -and
+            $manifestRecord.Length -le 4096 -and $databaseRecord.Length -gt 0 -and
+            $databaseRecord.Length -le 8388608) 'Portable backup inventory or expanded size differs'
+        $reader = [IO.StreamReader]::new($manifestRecord.Open())
+        try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json }
+        finally { $reader.Dispose() }
+        $database = $databaseRecord.Open()
+        try { $hash = (Get-FileHash -InputStream $database).Hash.ToLowerInvariant() }
+        finally { $database.Dispose() }
+        Require ($manifest.format -ceq 'panwatch-portable-backup' -and $manifest.version -eq 1 -and
+            $manifest.schema_version -eq 155 -and $manifest.requires_setup -eq $true -and $manifest.jobs_paused -eq $true -and
+            $manifest.files.'panwatch.db'.bytes -eq $databaseRecord.Length -and
+            $manifest.files.'panwatch.db'.sha256 -ceq $hash) 'Native backup portable manifest does not match its database and redaction flags'
+        return [ordered]@{
+            sha256 = Hash-File $Path
+            bytes = $file.Length
+            database_sha256 = $hash
+            schema = $manifest.schema_version
+            requires_setup = $true
+            jobs_paused = $true
         }
-    } catch [Windows.Automation.ElementNotAvailableException] { }
-    return $visual
-}
-
-function Observe-CsvFailure([Diagnostics.Process]$App) {
-    $visual = Observe-CsvVisualState $App
-    try {
-        $window = Get-Window $App
-        if ($null -ne $window) {
-            $confirm = Find-Control $window '^Confirm import \(1\)$' 'Button' -IncludeDisabled
-            $visual.confirm_still_visible = $null -ne $confirm
-            $visual.confirm_still_enabled = ($null -ne $confirm) -and $confirm.Current.IsEnabled
-        }
-    } catch [Windows.Automation.ElementNotAvailableException] { }
-    return $visual
-}
-
-function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Profile, [string]$Account) {
-    Activate (Wait-Control $App '^Import$' 'Button')
-    Activate (Wait-Control $App '^CSV / Paste$')
-    $upload = Wait-Control $App '^Upload CSV file$' 'Button'
-    # The CSV textarea immediately follows Upload CSV file in the product's tab order.
-    $upload.SetFocus()
-    [Windows.Forms.SendKeys]::SendWait('{TAB}')
-    $clipboard = "symbol,market,name,quantity,cost_price,account" + [char]10 +
-        "600987,CN,Windows QA Position,100,12.25,$Account" + [char]10
-    try {
-        [Windows.Forms.Clipboard]::SetText($clipboard)
-        [Windows.Forms.SendKeys]::SendWait('^v')
-        Activate (Wait-Control $App '^Preview import$' 'Button')
-    } finally { [Windows.Forms.Clipboard]::Clear() }
-    Wait-LocalCsvCount $Profile $Account 0
-    $confirm = Wait-Control $App '^Confirm import \(1\)$' 'Button'
-    $confirm.SetFocus()
-    [void](Wait-For 'focused CSV confirm button before keyboard submission' {
-        $confirm.Current.HasKeyboardFocus
-    })
-    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    try { Wait-LocalCsvCount $Profile $Account 1 }
-    catch {
-        $report.local_csv_failure_ui = Observe-CsvFailure $App
-        throw
-    }
-    try {
-        $visual = Wait-For 'the closed import dialog and visible persisted holding' {
-            $observed = Observe-CsvVisualState $App
-            if ($observed.position_button_observed -and -not $observed.import_dialog_observed) { $observed }
-        } -Seconds 25
-    } catch [TimeoutException] {
-        $visual = Observe-CsvVisualState $App
-    }
-    $report.local_csv = [ordered]@{
-        method = 'windows-system-sqlite-readonly'
-        symbol = '600987'; market = 'CN'; name = 'Windows QA Position'; account = $Account
-        quantity = 100; cost_price = 12.25
-        absent_before_confirm = $true; committed_after_confirm = $true
-        retained_after_normal_restart = $false
-        post_confirm_ui = $visual
-    }
-    if ($report.local_csv.post_confirm_ui.import_dialog_observed) {
-        # Commit is already proven. Dismiss a still-visible dialog to isolate the following lifecycle gates.
-        [Windows.Forms.SendKeys]::SendWait('{ESC}')
-    }
-}
-
-function Choose-Remote([Diagnostics.Process]$App) {
-    Activate (Wait-Control $App '^Remote workspace' 'RadioButton')
-    Set-Field (Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit') $inputManifest.remote_origin
-    Activate (Wait-Control $App '^Open workspace$' 'Button')
-}
-
-function Open-Chooser([Diagnostics.Process]$App) {
-    [void](Wait-For 'focused PanWatch window before workspace switch' { Get-Window $App })
-    [Windows.Forms.SendKeys]::SendWait('^,')
-    [void](Wait-Control $App '^Open workspace$' 'Button')
-}
-
-function Check-PortConflict([string]$Profile, $Workspace, [string]$User, [string]$Password, [string]$Account) {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$Workspace.port)
-    $listener.ExclusiveAddressUse = $true
-    try {
-        $listener.Start()
-        $app = Launch-App
-        [void](Wait-Control $app '^The workspace port is already in use\.')
-        Activate (Wait-Control $app '^Choose a new port$' 'Button')
-        Open-Portfolio $app $User $Password
-        $replacement = Get-Workspace $Profile 'local'
-        Require ($replacement.id -eq $Workspace.id -and $replacement.port -ne $Workspace.port) 'Port recovery did not retain the workspace with a new port'
-        Wait-LocalCsvCount $Profile $Account 1
-    } finally { $listener.Stop() }
-    return $app
-}
-
-function Assert-SameProfileSwitch([string]$Profile, [string]$LocalUser, [string]$LocalPassword,
-    [string]$RemoteUser, [string]$RemotePassword, [string]$LocalAccount, [string]$RemoteAccount) {
-    $app = Launch-App
-    Open-Portfolio $app $LocalUser $LocalPassword
-    $local = Get-Workspace $Profile 'local'
-    $remoteState = Join-Path $Profile 'workspaces'
-    $localBackend = Wait-For 'local worker before switching' { Get-Worker $app }
-    Open-Chooser $app
-    Choose-Remote $app
-    $remote = Get-Workspace $Profile 'remote'
-    [void](Wait-Control $app '^Sign in$' 'Button')
-    Open-Portfolio $app $RemoteUser $RemotePassword
-    [void](Wait-Control $app ('^' + [Regex]::Escape($RemoteAccount) + '$'))
-    Require ($remote.id -ne $local.id -and $remote.port -ne $local.port) 'Local and remote workspace identity or origin overlapped'
-    Require (-not (Get-Process -Id $localBackend.ProcessId -ErrorAction SilentlyContinue)) 'Local worker survived switching to remote'
-    Require (-not (Test-Path -LiteralPath (Join-Path $remoteState "$($remote.id)\data"))) 'Remote workspace acquired a local business data folder'
-    $remoteBackend = Wait-For 'remote gateway before switching back' { Get-Worker $app }
-    Open-Chooser $app
-    Activate (Wait-Control $app '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')
-    Activate (Wait-Control $app '^Open workspace$' 'Button')
-    Open-Portfolio $app $LocalUser $LocalPassword
-    $returned = Get-Workspace $Profile 'local'
-    Require ($returned.id -eq $local.id -and $returned.port -eq $local.port) 'Switching back changed the local workspace ID or port'
-    Require (-not (Get-Process -Id $remoteBackend.ProcessId -ErrorAction SilentlyContinue)) 'Remote gateway survived switching back to local'
-    [void](Wait-Control $app ('^' + [Regex]::Escape($LocalAccount) + '$'))
-    Wait-LocalCsvCount $Profile $LocalAccount 1
-    $worker = Wait-For 'local worker after switching back' { Get-Worker $app }
-    Quit-Normally $app $worker.ProcessId
+    } finally { $archive.Dispose() }
 }
 
 function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
@@ -475,7 +404,7 @@ function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
             $App.Refresh()
             $worker.Refresh()
             if ($App.HasExited -and $worker.HasExited) { $true }
-        })
+        } -Seconds 45)
         Require ($App.ExitCode -eq 0) 'PanWatch normal quit returned a failure exit code'
     } finally {
         $App.Refresh()
@@ -490,49 +419,6 @@ function Write-Receipt([string]$Name, $Data) {
     $path = Join-Path $publish $Name
     $json = $Data | ConvertTo-Json -Depth 12
     [IO.File]::WriteAllText($path, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
-}
-
-function Publish-LocalCsvCheckpoint {
-    $name = 'windows-m1-local-csv.json'
-    Write-Receipt $name ([ordered]@{
-        protocol = $report.protocol
-        role = 'windows11-x64-m1-local-csv'
-        run = $run
-        manifest_sha256 = $report.manifest_sha256
-        identity = $report.identity
-        launcher_sha256 = $report.launcher_sha256
-        backend_sha256 = $report.backend_sha256
-        result = 'PASS'
-        local_csv = $report.local_csv
-    })
-    if ($null -eq $serial -or -not $serial.IsOpen) { return }
-    $prefix = 'PANWATCH_CANDIDATE1_LOCAL_CSV'
-    try {
-        Write-Frame "START $run" $prefix
-        Send-Receipt @(Join-Path $publish $name) 'candidate-local-csv.zip' $prefix 'PASS'
-    } catch {
-        Write-Warning 'Could not send the early CSV checkpoint. It remains in the full M1 evidence bundle.'
-    }
-}
-
-function Publish-CoreReceipt {
-    Stage 'core-complete'
-    $core = [ordered]@{}
-    foreach ($key in $report.Keys) { $core[$key] = $report[$key] }
-    $core.role = 'windows11-x64-m1-core'
-    $core.result = 'PASS'
-    Write-Receipt 'windows-m1-core.json' $core
-    if (-not $inputManifest.extended -or $null -eq $serial -or -not $serial.IsOpen) { return }
-
-    $files = @('windows-m1-core.json', 'windows-guest-check.json', 'local-account-window.png', 'remote-account-window.png') |
-        ForEach-Object { Join-Path $publish $_ }
-    $prefix = 'PANWATCH_CANDIDATE1_CORE'
-    try {
-        Write-Frame "START $run" $prefix
-        Send-Receipt $files 'candidate-core-evidence.zip' $prefix 'PASS'
-    } catch {
-        Write-Warning 'Could not transmit the M1 core checkpoint. The full receipt will still be attempted.'
-    }
 }
 
 function Send-Receipt([string[]]$Files, [string]$Archive, [string]$Prefix, [string]$Result) {
@@ -550,14 +436,7 @@ function Send-Receipt([string[]]$Files, [string]$Archive, [string]$Prefix, [stri
 }
 
 function Publish-Receipt {
-    if ($phase -eq 'm2') {
-        Write-Receipt 'windows-m2-candidate.json' $report
-        if ($null -ne $serial -and $serial.IsOpen) {
-            Send-Receipt (Join-Path $publish '*') 'candidate-m2-evidence.zip' 'PANWATCH_M2' $report.result
-        }
-        return
-    }
-    Write-Receipt 'windows-m1-candidate.json' $report
+    Write-Receipt 'windows-native-backup.json' $report
     if ($null -eq $serial -or -not $serial.IsOpen) { return }
     Send-Receipt (Join-Path $publish '*') 'candidate-evidence.zip' 'PANWATCH_CANDIDATE1' $report.result
 }
@@ -580,7 +459,7 @@ try {
     $display = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion
     Require ($display -eq '24H2') 'The guest is not Windows 11 24H2'
     $report.checks.windows_11_24h2_x64 = 'PASS'
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing, System.IO.Compression.FileSystem
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -599,6 +478,7 @@ public static class PanWatchCandidateWindow {
 
     [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr window);
     [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] private static extern bool IsMenu(IntPtr menu);
     [DllImport("user32.dll")] private static extern IntPtr GetSubMenu(IntPtr menu, int position);
     [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu, int position);
     [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
@@ -609,7 +489,7 @@ public static class PanWatchCandidateWindow {
         var label = new StringBuilder(256);
         if (GetMenuString(menu, (uint)position, label, label.Capacity, ByPosition) == 0) return "";
         // Win32 menu text may contain both a mnemonic and a tab-separated accelerator.
-        return label.ToString().Split('\t')[0].Replace("&", "").Trim();
+        return label.ToString().Split('\t')[0].Replace("&", "").Trim().TrimEnd('.', '\u2026').TrimEnd();
     }
 
     private static bool IsOwnedForegroundWindow(IntPtr window, uint owner) {
@@ -621,7 +501,21 @@ public static class PanWatchCandidateWindow {
                actualOwner == owner;
     }
 
-    public static uint FindQuitMenuCommand(IntPtr window, uint owner) {
+    public static int[] InspectMenuBar(IntPtr window, uint owner) {
+        if (!IsOwnedForegroundWindow(window, owner)) return new[] { -3, -3 };
+        IntPtr bar = GetMenu(window);
+        if (bar == IntPtr.Zero) return new[] { -1, -1 };
+        if (!IsMenu(bar)) return new[] { -2, -2 };
+        int count = GetMenuItemCount(bar);
+        for (int row = 0; row < count; row++) {
+            if (MenuLabel(bar, row) != "PanWatch") continue;
+            IntPtr submenu = GetSubMenu(bar, row);
+            return new[] { count, IsMenu(submenu) ? GetMenuItemCount(submenu) : -2 };
+        }
+        return new[] { count, -1 };
+    }
+
+    private static uint FindMenuCommand(IntPtr window, uint owner, string english, string chinese) {
         if (!IsOwnedForegroundWindow(window, owner)) return 0;
         IntPtr bar = GetMenu(window);
         if (bar == IntPtr.Zero) return 0;
@@ -631,7 +525,7 @@ public static class PanWatchCandidateWindow {
             if (menu == IntPtr.Zero) return 0;
             for (int row = 0; row < GetMenuItemCount(menu); row++) {
                 string label = MenuLabel(menu, row);
-                if (label != "Quit PanWatch" && label != "\u9000\u51fa PanWatch") continue;
+                if (label != english && label != chinese) continue;
                 uint flags = GetMenuState(menu, (uint)row, ByPosition);
                 uint id = GetMenuItemID(menu, row);
                 if ((flags & DisabledOrGrayed) == 0 && id > 0 && id < 0xF000) return id;
@@ -642,6 +536,21 @@ public static class PanWatchCandidateWindow {
         return 0;
     }
 
+    public static uint FindBackupMenuCommand(IntPtr window, uint owner, bool restore) {
+        return restore
+            ? FindMenuCommand(window, owner, "Restore Backup", "\u6062\u590d\u5907\u4efd")
+            : FindMenuCommand(window, owner, "Export Backup", "\u5bfc\u51fa\u5907\u4efd");
+    }
+
+    public static bool PostBackupMenuCommand(IntPtr window, uint owner, uint commandId, bool restore) {
+        if (commandId == 0 || FindBackupMenuCommand(window, owner, restore) != commandId) return false;
+        return PostMessage(window, MenuCommand, new IntPtr((int)commandId), IntPtr.Zero);
+    }
+
+    public static uint FindQuitMenuCommand(IntPtr window, uint owner) {
+        return FindMenuCommand(window, owner, "Quit PanWatch", "\u9000\u51fa PanWatch");
+    }
+
     public static bool PostQuitMenuCommand(IntPtr window, uint owner, uint commandId) {
         if (commandId == 0 || FindQuitMenuCommand(window, owner) != commandId) return false;
         // Menu invocation uses a zero high word and zero lParam. Muda resolves the low-word ID.
@@ -649,7 +558,7 @@ public static class PanWatchCandidateWindow {
     }
 }
 
-public static class PanWatchCsvReadback {
+public static class PanWatchBackupReadback {
     private const int ReadOnly = 1;
     private const int SqliteRow = 100;
 
@@ -670,13 +579,11 @@ public static class PanWatchCsvReadback {
 
     private static bool IsBusy(int code) { return code == 5 || code == 6; }
 
-    public static int MatchingCount(string path, string account) {
+    public static int AccountCount(string path, string account) {
         IntPtr database = IntPtr.Zero;
         IntPtr statement = IntPtr.Zero;
-        const string query = "SELECT COUNT(*), COUNT(CASE WHEN s.name = 'Windows QA Position' " +
-            "AND p.quantity = 100 AND p.cost_price = 12.25 THEN 1 END) " +
-            "FROM positions p JOIN stocks s ON p.stock_id = s.id JOIN accounts a ON p.account_id = a.id " +
-            "WHERE a.name = ?1 AND s.symbol = '600987' AND s.market = 'CN'";
+        const string query = "SELECT COUNT(*), COUNT(CASE WHEN available_funds = 1234.56 " +
+            "AND cash_currency IN ('CNY', 'HKD', 'USD') THEN 1 END) FROM accounts WHERE name = ?1";
         try {
             int code = sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out database, ReadOnly, IntPtr.Zero);
             if (IsBusy(code)) return -1;
@@ -769,142 +676,98 @@ public static class PanWatchCsvReadback {
     $report.checks.exact_nsis_and_resources = 'PASS'
 
     $localUser = 'qa-local'
-    $remoteUser = 'qa-remote'
     $localPassword = [Guid]::NewGuid().ToString('N')
-    $remotePassword = [Guid]::NewGuid().ToString('N')
-    $localAccount = "QA Windows Local $($run.Substring(0, 8))"
-    $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
-    $remoteProfile = Join-Path $root 'remote-profile'
+    $localAccount = "QA Windows Backup $($run.Substring(0, 8))"
+    $marker = "QA Windows After Export $($run.Substring(0, 8))"
+    $dataDirectory = Join-Path $localProfile 'data'
+    $backupDirectory = (New-Item -Path (Join-Path $root 'native-picker') -ItemType Directory).FullName
+    $backupPath = Join-Path $backupDirectory 'PanWatch-RC9-backup.zip'
+    $report.native_backup = [ordered]@{}
 
-    Stage 'local-chooser-and-no-key'
+    Stage 'local-chooser-and-onboarding'
     $local = Launch-App
-    Activate (Wait-Control $local '^Open workspace$' 'Button')
+    $openWorkspace = Wait-Control $local '^Open workspace$' 'Button'
+    $report.native_backup.chooser_menu = Observe-MenuBar $local
+    Activate $openWorkspace
     $localWorkspace = Get-Workspace $localProfile 'local'
     Stage 'local-same-origin-http'
     $report.loopback = Assert-Loopback $localWorkspace
-    $report.checks.normal_chooser_and_same_origin = 'PASS'
-    Stage 'local-workspace-onboarding'
+    Stage 'local-authentication'
     Setup-Login $local $localUser $localPassword
-    Assert-Watchlist $local
-    $report.checks.local_no_key_stock_list = 'PASS'
+    $report.checks.local_onboarding = 'PASS'
 
-    Stage 'local-account-close-and-quit'
+    $report.native_backup.workspace_menu = Observe-MenuBar $local
+    Stage 'synthetic-account-write'
     Add-Account $local $localAccount
-    $report.checks.local_account_write = 'PASS'
-    Stage 'local-csv-import'
-    Import-SyntheticCsv $local $localProfile $localAccount
-    $report.checks.local_csv_preview_apply = 'PASS'
-    Stage 'local-hide-reopen-quit'
-    $localWorker = Wait-For 'owned packaged backend' { Get-Worker $local }
-    $window = Wait-For 'visible local workbench before close' { Get-Window $local }
-    $handle = [IntPtr]$window.Current.NativeWindowHandle
-    Require ([PanWatchCandidateWindow]::PostMessage($handle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) 'Could not send normal window close'
-    [void](Wait-For 'window hidden with a running sidecar' {
-        $local.Refresh()
-        if ($local.HasExited) { throw 'Closing the window exited the launcher' }
-        if (-not [PanWatchCandidateWindow]::IsWindowVisible($handle)) {
-            if (Get-Process -Id $localWorker.ProcessId -ErrorAction SilentlyContinue) { $true }
-        }
-    })
-    $duplicate = Launch-App
-    [void](Wait-For 'second launch reactivated the original window' {
-        $duplicate.Refresh()
-        if ($duplicate.HasExited -and [PanWatchCandidateWindow]::IsWindowVisible($handle)) { Get-Window $local }
-    })
-    Require ($localWorkspace.port -eq (Get-Workspace $localProfile 'local').port) 'Second launch changed the active local workspace port'
-    $report.checks.close_hides_and_second_launch_reopens = 'PASS'
-    Quit-Normally $local $localWorker.ProcessId
-    $report.checks.local_explicit_quit_and_sidecar_exit = 'PASS'
-
-    Stage 'local-restart-readback'
-    $local = Launch-App
-    Open-Portfolio $local $localUser $localPassword
-    [void](Wait-Control $local ('^' + [Regex]::Escape($localAccount) + '$'))
-    Wait-LocalCsvCount $localProfile $localAccount 1
-    $report.local_csv.retained_after_normal_restart = $true
-    $report.local_csv.post_restart_ui = Observe-CsvVisualState $local
-    $report.checks.local_csv_restart_readback = 'PASS'
-    Publish-LocalCsvCheckpoint
-    Require (Test-Path -LiteralPath (Join-Path $localProfile 'data\panwatch.db') -PathType Leaf) 'Local restart did not retain the business database'
+    Wait-AccountCount $dataDirectory $localAccount 1
+    Wait-AccountCount $dataDirectory $marker 0
+    $report.checks.synthetic_account_write = 'PASS'
     Capture-Window $local 'local-account-window.png'
-    $worker = Wait-For 'owned packaged backend after local restart' { Get-Worker $local }
+
+    Stage 'export-native-menu'
+    $report.native_backup.export_menu_command_id = Open-BackupMenu $local $false
+    Stage 'export-native-save-picker'
+    $save = Wait-NativeDialog $local 'Export PanWatch backup' '^Save$' '' -Picker
+    $report.native_backup.export_picker_observed = $true
+    Select-BackupFile $save $backupPath
+    $report.native_backup.export_picker_submitted = $true
+    Stage 'export-portable-result'
+    $exportResult = Wait-NativeDialog $local 'PanWatch backup' '^OK$' '^Backup operation completed\.$'
+    $report.native_backup.export_success_visible = $true
+    Activate $exportResult.button
+    $report.native_backup.archive = Read-BackupMetadata $backupPath
+    $report.checks.native_export = 'PASS'
+
+    Stage 'post-export-marker-write'
+    Open-Portfolio $local $localUser $localPassword
+    Add-Account $local $marker
+    Wait-AccountCount $dataDirectory $marker 1
+    $report.checks.post_export_marker = 'PASS'
+
+    Stage 'restore-native-menu'
+    $report.native_backup.restore_menu_command_id = Open-BackupMenu $local $true
+    Stage 'restore-native-open-picker'
+    $open = Wait-NativeDialog $local 'Restore PanWatch backup' '^Open$' '' -Picker
+    $report.native_backup.restore_picker_observed = $true
+    Select-BackupFile $open $backupPath
+    $report.native_backup.restore_picker_submitted = $true
+    Stage 'restore-native-confirm'
+    $confirm = Wait-NativeDialog $local 'Restore PanWatch backup' '^Restore backup$' '^Restore this backup into the local workspace\?'
+    $report.native_backup.restore_confirmation_observed = $true
+    Activate $confirm.button
+    Stage 'restore-native-result'
+    $restoreResult = Wait-NativeDialog $local 'PanWatch backup' '^OK$' '^Backup restored\. Previous data is retained at:'
+    $report.native_backup.restore_success_visible = $true
+    Activate $restoreResult.button
+    Require ((Hash-File $backupPath) -ceq $report.native_backup.archive.sha256) 'The selected portable backup changed during restore'
+    $report.checks.native_restore = 'PASS'
+
+    Stage 'verify-recovery-and-quit'
+    [void](Wait-Control $local '^Secure your installation$')
+    $oldData = @(Get-ChildItem -LiteralPath $localProfile -Directory | Where-Object Name -CMatch '^data\.before-restore-[a-f0-9]{32}$')
+    Require ($oldData.Count -eq 1) 'Native restore did not retain exactly one prior workspace'
+    Wait-AccountCount $oldData[0].FullName $marker 1
+    $report.native_backup.marker_retained_in_recovery = $true
+    $worker = Wait-For 'owned packaged backend after native restore' { Get-Worker $local }
     Quit-Normally $local $worker.ProcessId
-    $report.checks.local_restart_account_readback = 'PASS'
 
-    Stage 'remote-https-chooser-and-no-key'
-    Assert-File (Join-Path $PSScriptRoot 'qa-ca.pem') $inputManifest.remote_ca_sha256 'One-run test CA'
-    $uri = [Uri]$inputManifest.remote_origin
-    Require ($uri.Scheme -ceq 'https' -and $uri.Host -ceq '10.0.2.100' -and $uri.Port -eq 8443 -and
-        -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment) 'Remote fixture must be the restricted QEMU forwarding address'
-    $env:SSL_CERT_FILE = Join-Path $PSScriptRoot 'qa-ca.pem'
-    $remote = Launch-App $remoteProfile
-    Choose-Remote $remote
-    $remoteWorkspace = Get-Workspace $remoteProfile 'remote'
-    Setup-Login $remote $remoteUser $remotePassword
-    [void](Assert-Loopback $remoteWorkspace)
-    Assert-Watchlist $remote
-    Add-Account $remote $remoteAccount
-    Assert-RemoteProfile $remoteProfile $remoteWorkspace
-    $worker = Wait-For 'owned packaged HTTPS gateway' { Get-Worker $remote }
-    Quit-Normally $remote $worker.ProcessId
-    $report.checks.real_https_setup_and_account_write = 'PASS'
+    Stage 'restore-reopen-readback'
+    $local = Launch-App
+    $report.loopback_after_restore = Assert-Loopback (Get-Workspace $localProfile 'local')
+    [void](Wait-Control $local '^Secure your installation$')
+    $report.native_backup.reopen_requires_new_auth = $true
+    Wait-AccountCount $dataDirectory $localAccount 1
+    $report.native_backup.original_account_retained = $true
+    Wait-AccountCount $dataDirectory $marker 0
+    $report.native_backup.marker_absent_after_restore = $true
+    $report.checks.normal_reopen_after_restore = 'PASS'
 
-    Stage 'remote-restart-readback'
-    $remote = Launch-App $remoteProfile
-    Open-Portfolio $remote $remoteUser $remotePassword
-    [void](Wait-Control $remote ('^' + [Regex]::Escape($remoteAccount) + '$'))
-    Capture-Window $remote 'remote-account-window.png'
-    $worker = Wait-For 'owned packaged HTTPS gateway after remote restart' { Get-Worker $remote }
-    Quit-Normally $remote $worker.ProcessId
-    Assert-RemoteProfile $remoteProfile $remoteWorkspace
-    $report.remote_account = $remoteAccount
-    $report.checks.remote_restart_account_readback = 'PASS'
-    $report.checks.remote_no_local_business_data = 'PASS'
-    Publish-CoreReceipt
-    if ($inputManifest.extended) {
-        Stage 'remembered-local-port-conflict'
-        $local = Check-PortConflict $localProfile $localWorkspace $localUser $localPassword $localAccount
-        $worker = Wait-For 'local backend after port recovery' { Get-Worker $local }
-        Quit-Normally $local $worker.ProcessId
-        $report.checks.remembered_local_port_conflict_recovery = 'PASS'
-
-        Stage 'same-profile-workspace-session-isolation'
-        Assert-SameProfileSwitch $localProfile $localUser $localPassword $remoteUser $remotePassword $localAccount $remoteAccount
-        $report.checks.same_profile_workspace_session_isolation = 'PASS'
-    }
+    Stage 'final-native-quit'
+    $worker = Wait-For 'owned packaged backend after restore reopen' { Get-Worker $local }
+    Quit-Normally $local $worker.ProcessId
+    $report.checks.native_quit_and_sidecar_exit = 'PASS'
     $report.result = 'PASS'
     Stage 'complete'
-    if ($runMaintenance) {
-        Require ($inputManifest.extended -eq $true) 'Combined validation requires all M1 desktop checks before maintenance'
-        $m2Publish = (New-Item -Path (Join-Path $root 'publish-m2') -ItemType Directory).FullName
-        Copy-Item -LiteralPath (Join-Path $publish 'windows-guest-check.json') -Destination $m2Publish
-        $m2Report = [ordered]@{
-            protocol = 'panwatch-windows-m2'
-            role = 'windows11-x64-m2-candidate'
-            run = $run
-            manifest_sha256 = $report.manifest_sha256
-            result = 'FAIL'
-            stage = 'starting'
-            launcher_sha256 = $report.launcher_sha256
-            backend_sha256 = $report.backend_sha256
-            installation = $report.installation
-            identity = $report.identity
-            frontend_files = $report.frontend_files
-            checks = [ordered]@{
-                windows_11_24h2_x64 = 'PASS'
-                exact_nsis_and_resources = 'PASS'
-            }
-        }
-        Publish-Receipt
-        $phase = 'm2'
-        $publish = $m2Publish
-        $report = $m2Report
-        Write-Frame "START $run"
-        . $m2ProbePath
-        Invoke-M2 $registeredPath $installer $localProfile $localUser $localPassword
-        $report.result = 'PASS'
-        Stage 'complete'
-    }
 } catch {
     # Only authored validation messages and exception type. Never serialize credentials, request headers, or raw logs.
     $report.result = 'FAIL'
