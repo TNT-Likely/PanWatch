@@ -38,7 +38,7 @@ jobs:
           $env:HTTP_PROXY = "http://127.0.0.1:9"
           $env:HTTPS_PROXY = "http://127.0.0.1:9"
           $env:NO_PROXY = "localhost,127.0.0.1"
-          powershell.exe -NoProfile -Sta -File "$qa/media/run-candidate-guest.ps1" -OutputRoot "$qa/results" -NoSerial
+          powershell.exe -NoProfile -Sta -File "$qa/media/run-candidate-guest.ps1" -Manifest "$qa/media/candidate.json" -OutputRoot "$qa/results" -NoSerial
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify and preserve bounded evidence
         if: always()
