@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and validate one Windows M1 candidate in the established LTSC KVM harness."""
+"""Stage and validate the RC7 remote desktop path in the established LTSC KVM harness."""
 
 import argparse
 import hashlib
@@ -20,28 +20,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://10.0.2.100:8443"
-REPORT = "windows-m1-candidate.json"
-CORE = "windows-m1-core.json"
+REPORT = "windows11-remote-candidate.json"
 GUEST = "windows-guest-check.json"
-IMAGES = {"local-account-window.png", "remote-account-window.png"}
+IMAGES = {"remote-account-window.png"}
+ROLE = "windows11-x64-rc7-remote-only"
+SCOPE = "remote-only-native-desktop"
 CHECKS = {
     "windows_11_24h2_x64",
     "exact_nsis_and_resources",
-    "normal_chooser_and_same_origin",
-    "local_no_key_stock_list",
-    "local_account_write",
-    "local_csv_preview_apply",
-    "local_csv_restart_readback",
-    "close_hides_and_second_launch_reopens",
-    "local_explicit_quit_and_sidecar_exit",
-    "local_restart_account_readback",
+    "normal_remote_chooser",
+    "local_assets_and_loopback_origin_guards",
     "real_https_setup_and_account_write",
     "remote_restart_account_readback",
     "remote_no_local_business_data",
+    "native_app_and_gateway_quit_after_both_starts",
 }
-
-
-EXTENDED = {"remembered_local_port_conflict_recovery", "same_profile_workspace_session_isolation"}
 
 
 def require(condition, message):
@@ -125,7 +118,7 @@ def stage(args):
         backend_sha256=backend_sha, launcher_sha256=launcher_sha,
         backend_name=args.backend_name, launcher_name=args.launcher_name,
         app_identifier=args.app_identifier, remote_ca_sha256=file_sha(args.upstream / "qa-ca.pem"),
-        remote_origin=ORIGIN, extended=args.extended,
+        remote_origin=ORIGIN, scope=SCOPE,
     )
     answer = (args.m0_scripts / "Autounattend.xml").read_text(encoding="utf-8")
     old = "'run-kvm-guest.ps1') -RemoteOnly;"
@@ -154,7 +147,7 @@ def stage(args):
     ):
         shutil.copyfile(source, args.media / destination)
     save_json(args.media / "candidate.json", receipt)
-    print(f"M1 QA payload staged for {run}")
+    print(f"Remote-only native desktop QA media staged for {run}")
 
 
 def serve(args):
@@ -174,18 +167,17 @@ def verify_capture(name, data):
     require(600 <= width <= 7680 and 400 <= height <= 4320, f"Screenshot dimensions outside expected range for {name}")
 
 
-def verify_receipt_identity(report, manifest_path, run, role):
-    require(report["protocol"] == "panwatch-windows-candidate1" and report["role"] == role,
+def verify_receipt_identity(report, manifest_path, run):
+    require(report["protocol"] == "panwatch-windows-candidate1" and report["role"] == ROLE and report["scope"] == SCOPE,
             "Evidence is for a different acceptance stage or platform")
     require(report["run"] == run and report["manifest_sha256"] == file_sha(manifest_path),
             "Guest receipt is for a different candidate manifest")
 
 
-def verify_pass(report, manifest, guest, names, stage, checks):
-    require({CORE, GUEST} | IMAGES <= names, "Passing guest receipt lacks required captures")
+def verify_pass(report, manifest, guest):
     require(guest["accepted"] and guest["secure_boot"] and guest["architecture"] == 9, "Guest preconditions did not pass")
-    require(report["result"] == "PASS" and report["stage"] == stage and report["checks"] == dict.fromkeys(checks, "PASS"),
-            "The guest did not pass each required M1 scenario")
+    require(report["result"] == "PASS" and report["stage"] == "complete" and report["checks"] == dict.fromkeys(CHECKS, "PASS"),
+            "The guest did not pass each required remote-only scenario")
     expected_installation = {
         "mode": "current-user-nsis-default",
         "registry": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch",
@@ -206,43 +198,29 @@ def verify_pass(report, manifest, guest, names, stage, checks):
     require(report["remote_account"] == f"QA Windows Remote {manifest['run'][:8]}", "Unexpected remote synthetic account identifier")
 
 
-def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status, *, core_only=False):
+def unpack_evidence(zip_bytes, manifest_path, output, run, transfer_status):
     manifest = read_json(manifest_path)
-    require(run == manifest["run"], "Guest serial session belongs to a different QA invocation")
+    require(run == manifest["run"] and manifest["scope"] == SCOPE, "Unexpected remote-only test manifest or run")
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         members = archive.infolist()
         names = {member.filename for member in members}
-        require(len(members) == len(names), "Duplicate candidate evidence ZIP entries")
-        core_names = {CORE, GUEST} | IMAGES
-        if core_only:
-            require(names == core_names, "Unexpected core checkpoint files")
-            require(transfer_status == "PASS", "Core checkpoint serial status must pass")
-        else:
-            require(REPORT in names and names <= {REPORT} | core_names, "Unexpected candidate evidence files")
+        required = {REPORT, GUEST} | IMAGES
+        require(len(members) == len(names) and REPORT in names and names <= required,
+                "Unexpected remote-only evidence ZIP entries")
         require(sum(member.file_size for member in members) <= 12 * 1024 * 1024, "Expanded evidence exceeds size limit")
         files = {name: archive.read(name) for name in names}
-    report = None
-    if not core_only:
-        report = json.loads(files[REPORT])
-        verify_receipt_identity(report, manifest_path, run, "windows11-x64-m1-candidate")
-        require(report["result"] == transfer_status, "Serial status disagrees with candidate receipt")
-    core = None
-    if CORE in names:
-        require(GUEST in names, "Core receipt lacks Windows guest preconditions")
-        core = json.loads(files[CORE])
-        guest = json.loads(files[GUEST])
-        verify_receipt_identity(core, manifest_path, run, "windows11-x64-m1-core")
-        verify_pass(core, manifest, guest, names, "core-complete", CHECKS)
-    if report and report["result"] == "PASS":
-        require(core is not None, "Passing full guest receipt lacks the earlier M1 core checkpoint")
-        checks = CHECKS | EXTENDED if manifest["extended"] else CHECKS
-        verify_pass(report, manifest, guest, names, "complete", checks)
+    report = json.loads(files[REPORT])
+    verify_receipt_identity(report, manifest_path, run)
+    require(report["result"] == transfer_status, "Serial status disagrees with candidate receipt")
+    if report["result"] == "PASS":
+        require(names == required, "Passing remote-only report lacks Windows identity or captured window")
+        verify_pass(report, manifest, json.loads(files[GUEST]))
     for name in names & IMAGES:
         verify_capture(name, files[name])
     output.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         (output / name).write_bytes(content)
-    return report, core
+    return report
 
 
 def verify_upstream(upstream_dir, report):
@@ -274,22 +252,22 @@ def verify_upstream(upstream_dir, report):
 
 def collect(args):
     relay = load_asset(args.m0_scripts, "collect-guest-evidence")
-    relay.PREFIX = b"PANWATCH_CANDIDATE1_CORE " if args.core_only else b"PANWATCH_CANDIDATE1 "
+    relay.PREFIX = b"PANWATCH_CANDIDATE1 "
     run, result, evidence = relay.read_transfer(args.serial, args.timeout)
-    report, core = unpack_evidence(evidence, args.manifest, args.output, run, result, core_only=args.core_only)
-    if core:
-        upstream = verify_upstream(args.upstream, core)
-        common = {
-            "run": run, "source_commit": core["identity"]["source_commit"],
-            "manifest_sha256": file_sha(args.manifest), "status": "PASS", "upstream": upstream,
-        }
-        save_json(args.output / "m1-core-host-result.json", {"role": core["role"], **common})
-        print(f"M1 core guest checkpoint and direct upstream verification passed for {run}", flush=True)
-    if args.core_only:
-        return
-    require(report["result"] == "PASS", f"Guest validation stopped at {report['stage']}")
-    save_json(args.output / "m1-host-result.json", {"role": report["role"], **common})
-    print(f"All enabled M1 candidate checks passed for {run}")
+    report = unpack_evidence(evidence, args.manifest, args.output, run, result)
+    require(report["result"] == "PASS", f"Remote-only guest validation stopped at {report['stage']}")
+    upstream = verify_upstream(args.upstream, report)
+    summary = {
+        "role": ROLE,
+        "scope": SCOPE,
+        "status": "PASS",
+        "run": run,
+        "source_commit": report["identity"]["source_commit"],
+        "manifest_sha256": file_sha(args.manifest),
+        "upstream": upstream,
+    }
+    save_json(args.output / "windows11-remote-host-result.json", summary)
+    print(f"Remote-only native Windows guest and direct upstream verification passed for {run}", flush=True)
 
 
 def main():
@@ -314,7 +292,6 @@ def main():
     plan.add_argument("--media", required=True, type=Path)
     plan.add_argument("--upstream", required=True, type=Path)
     plan.add_argument("--openssl", default="openssl")
-    plan.add_argument("--extended", action="store_true", help="Also require port conflict and native workspace-switch session isolation")
     run = commands.add_parser("serve")
     run.add_argument("--source", required=True, type=Path)
     run.add_argument("--manifest", required=True, type=Path)
@@ -325,12 +302,11 @@ def main():
     check.add_argument("--upstream", required=True, type=Path)
     check.add_argument("--output", required=True, type=Path)
     check.add_argument("--timeout", default=2300, type=int)
-    check.add_argument("--core-only", action="store_true", help="Collect the early core checkpoint without marking full acceptance")
     args = parser.parse_args()
     try:
         {"stage": stage, "serve": serve, "collect": collect}[args.command](args)
     except (ValueError, OSError, TimeoutError) as error:
-        print(f"M1 candidate QA failed: {error}", file=sys.stderr)
+        print(f"Remote-only desktop QA failed: {error}", file=sys.stderr)
         sys.exit(1)
 
 

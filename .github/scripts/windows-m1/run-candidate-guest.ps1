@@ -15,8 +15,9 @@ $root = Join-Path $OutputRoot $run
 $publish = (New-Item -Path (Join-Path $root 'publish') -ItemType Directory).FullName
 $report = [ordered]@{
     protocol = 'panwatch-windows-candidate1'
-    role = 'windows11-x64-m1-candidate'
+    role = 'windows11-x64-rc7-remote-only'
     run = $run
+    scope = 'remote-only-native-desktop'
     manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
     result = 'FAIL'
     stage = 'starting'
@@ -179,10 +180,7 @@ function Capture-Window([Diagnostics.Process]$App, [string]$Name) {
     } finally { $bitmap.Dispose() }
 }
 
-function Launch-App([string]$Profile = '') {
-    if ($Profile) {
-        return Start-Process -FilePath $script:application -ArgumentList ('--desktop-test-profile "{0}"' -f $Profile) -PassThru
-    }
+function Launch-App {
     return Start-Process -FilePath $script:application -PassThru
 }
 
@@ -292,80 +290,10 @@ function Add-Account([Diagnostics.Process]$App, [string]$Account) {
     [void](Wait-Control $App ('^' + [Regex]::Escape($Account) + '$'))
 }
 
-function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Account) {
-    Activate (Wait-Control $App '^Import$' 'Button')
-    Activate (Wait-Control $App '^CSV / Paste$')
-    $upload = Wait-Control $App '^Upload CSV file$' 'Button'
-    # The CSV textarea immediately follows Upload CSV file in the product's tab order.
-    $upload.SetFocus()
-    [Windows.Forms.SendKeys]::SendWait('{TAB}')
-    $clipboard = "symbol,market,name,quantity,cost_price,account" + [char]10 +
-        "600987,CN,Windows QA Position,100,12.25,$Account" + [char]10
-    try {
-        [Windows.Forms.Clipboard]::SetText($clipboard)
-        [Windows.Forms.SendKeys]::SendWait('^v')
-        Activate (Wait-Control $App '^Preview import$' 'Button')
-    } finally { [Windows.Forms.Clipboard]::Clear() }
-    Activate (Wait-Control $App '^Confirm import \(1\)$' 'Button')
-    [void](Wait-Control $App '^Windows QA Position$' 'Button')
-}
-
 function Choose-Remote([Diagnostics.Process]$App) {
     Activate (Wait-Control $App '^Remote workspace' 'RadioButton')
     Set-Field (Wait-Control $App '^(PanWatch HTTPS address|remote-address)$' 'Edit') $inputManifest.remote_origin
     Activate (Wait-Control $App '^Open workspace$' 'Button')
-}
-
-function Open-Chooser([Diagnostics.Process]$App) {
-    [void](Wait-For 'focused PanWatch window before workspace switch' { Get-Window $App })
-    [Windows.Forms.SendKeys]::SendWait('^,')
-    [void](Wait-Control $App '^Open workspace$' 'Button')
-}
-
-function Check-PortConflict([string]$Profile, $Workspace, [string]$User, [string]$Password) {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$Workspace.port)
-    $listener.ExclusiveAddressUse = $true
-    try {
-        $listener.Start()
-        $app = Launch-App
-        [void](Wait-Control $app '^The workspace port is already in use\.')
-        Activate (Wait-Control $app '^Choose a new port$' 'Button')
-        Open-Portfolio $app $User $Password
-        $replacement = Get-Workspace $Profile 'local'
-        Require ($replacement.id -eq $Workspace.id -and $replacement.port -ne $Workspace.port) 'Port recovery did not retain the workspace with a new port'
-        [void](Wait-Control $app '^Windows QA Position$' 'Button')
-    } finally { $listener.Stop() }
-    return $app
-}
-
-function Assert-SameProfileSwitch([string]$Profile, [string]$LocalUser, [string]$LocalPassword,
-    [string]$RemoteUser, [string]$RemotePassword, [string]$LocalAccount, [string]$RemoteAccount) {
-    $app = Launch-App
-    Open-Portfolio $app $LocalUser $LocalPassword
-    $local = Get-Workspace $Profile 'local'
-    $remoteState = Join-Path $Profile 'workspaces'
-    $localBackend = Wait-For 'local worker before switching' { Get-Worker $app }
-    Open-Chooser $app
-    Choose-Remote $app
-    $remote = Get-Workspace $Profile 'remote'
-    [void](Wait-Control $app '^Sign in$' 'Button')
-    Open-Portfolio $app $RemoteUser $RemotePassword
-    [void](Wait-Control $app ('^' + [Regex]::Escape($RemoteAccount) + '$'))
-    Require ($remote.id -ne $local.id -and $remote.port -ne $local.port) 'Local and remote workspace identity or origin overlapped'
-    Require (-not (Get-Process -Id $localBackend.ProcessId -ErrorAction SilentlyContinue)) 'Local worker survived switching to remote'
-    Require (-not (Test-Path -LiteralPath (Join-Path $remoteState "$($remote.id)\data"))) 'Remote workspace acquired a local business data folder'
-    $remoteBackend = Wait-For 'remote gateway before switching back' { Get-Worker $app }
-    Open-Chooser $app
-    Activate (Wait-Control $app '^(On this (Mac|PC|computer)|Local workspace)' 'RadioButton')
-    Activate (Wait-Control $app '^Open workspace$' 'Button')
-    Open-Portfolio $app $LocalUser $LocalPassword
-    $returned = Get-Workspace $Profile 'local'
-    Require ($returned.id -eq $local.id -and $returned.port -eq $local.port) 'Switching back changed the local workspace ID or port'
-    Require (-not (Get-Process -Id $remoteBackend.ProcessId -ErrorAction SilentlyContinue)) 'Remote gateway survived switching back to local'
-    [void](Wait-Control $app ('^' + [Regex]::Escape($LocalAccount) + '$'))
-    [void](Wait-Control $app '^Windows QA Position$' 'Button')
-    $worker = Wait-For 'local worker after switching back' { Get-Worker $app }
-    Quit-Normally $app $worker.ProcessId
 }
 
 function Quit-Normally([Diagnostics.Process]$App, [int]$WorkerId) {
@@ -384,26 +312,6 @@ function Write-Receipt([string]$Name, $Data) {
     [IO.File]::WriteAllText($path, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 }
 
-function Publish-CoreReceipt {
-    Stage 'core-complete'
-    $core = [ordered]@{}
-    foreach ($key in $report.Keys) { $core[$key] = $report[$key] }
-    $core.role = 'windows11-x64-m1-core'
-    $core.result = 'PASS'
-    Write-Receipt 'windows-m1-core.json' $core
-    if (-not $inputManifest.extended -or $null -eq $serial -or -not $serial.IsOpen) { return }
-
-    $files = @('windows-m1-core.json', 'windows-guest-check.json', 'local-account-window.png', 'remote-account-window.png') |
-        ForEach-Object { Join-Path $publish $_ }
-    $prefix = 'PANWATCH_CANDIDATE1_CORE'
-    try {
-        Write-Frame "START $run" $prefix
-        Send-Receipt $files 'candidate-core-evidence.zip' $prefix 'PASS'
-    } catch {
-        Write-Warning 'Could not transmit the M1 core checkpoint. The full receipt will still be attempted.'
-    }
-}
-
 function Send-Receipt([string[]]$Files, [string]$Archive, [string]$Prefix, [string]$Result) {
     $bundle = Join-Path $root $Archive
     Compress-Archive -Path $Files -DestinationPath $bundle
@@ -419,7 +327,7 @@ function Send-Receipt([string[]]$Files, [string]$Archive, [string]$Prefix, [stri
 }
 
 function Publish-Receipt {
-    Write-Receipt 'windows-m1-candidate.json' $report
+    Write-Receipt 'windows11-remote-candidate.json' $report
     if ($null -eq $serial -or -not $serial.IsOpen) { return }
     Send-Receipt (Join-Path $publish '*') 'candidate-evidence.zip' 'PANWATCH_CANDIDATE1' $report.result
 }
@@ -450,7 +358,6 @@ public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
 }
 '@
     $script:shell = New-Object -ComObject WScript.Shell
@@ -466,11 +373,11 @@ public static class PanWatchCandidateWindow {
     $registryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
     $install = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'PanWatch'))
     $userPrefix = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') + '\'
-    $localProfile = Join-Path $env:LOCALAPPDATA $inputManifest.app_identifier
+    $remoteProfile = Join-Path $env:LOCALAPPDATA $inputManifest.app_identifier
     Require ($install.StartsWith($userPrefix, [StringComparison]::OrdinalIgnoreCase)) 'Default installer location is outside the clean QA user profile'
     Require (-not (Test-Path -LiteralPath $registryKey)) 'PanWatch is already registered for the QA user'
     Require (-not (Test-Path -LiteralPath $install)) 'The default candidate install location is not clean'
-    Require (-not (Test-Path -LiteralPath $localProfile)) 'The normal app profile is not clean'
+    Require (-not (Test-Path -LiteralPath $remoteProfile)) 'The normal app profile is not clean'
     $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
     Require ($setup.ExitCode -eq 0) 'Candidate NSIS installation failed'
     Require (Test-Path -LiteralPath $registryKey) 'NSIS did not register PanWatch for the current user'
@@ -520,107 +427,51 @@ public static class PanWatchCandidateWindow {
     $report.frontend_files = $front.files
     $report.checks.exact_nsis_and_resources = 'PASS'
 
-    $localUser = 'qa-local'
     $remoteUser = 'qa-remote'
-    $localPassword = [Guid]::NewGuid().ToString('N')
     $remotePassword = [Guid]::NewGuid().ToString('N')
-    $localAccount = "QA Windows Local $($run.Substring(0, 8))"
     $remoteAccount = "QA Windows Remote $($run.Substring(0, 8))"
-    $remoteProfile = Join-Path $root 'remote-profile'
 
-    Stage 'local-chooser-and-no-key'
-    $local = Launch-App
-    Activate (Wait-Control $local '^Open workspace$' 'Button')
-    $localWorkspace = Get-Workspace $localProfile 'local'
-    Stage 'local-same-origin-http'
-    $report.loopback = Assert-Loopback $localWorkspace
-    $report.checks.normal_chooser_and_same_origin = 'PASS'
-    Stage 'local-workspace-onboarding'
-    Setup-Login $local $localUser $localPassword
-    Assert-Watchlist $local
-    $report.checks.local_no_key_stock_list = 'PASS'
-
-    Stage 'local-account-close-and-quit'
-    Add-Account $local $localAccount
-    $report.checks.local_account_write = 'PASS'
-    Stage 'local-csv-import'
-    Import-SyntheticCsv $local $localAccount
-    $report.checks.local_csv_preview_apply = 'PASS'
-    Stage 'local-hide-reopen-quit'
-    $localWorker = Wait-For 'owned packaged backend' { Get-Worker $local }
-    $window = Wait-For 'visible local workbench before close' { Get-Window $local }
-    $handle = [IntPtr]$window.Current.NativeWindowHandle
-    Require ([PanWatchCandidateWindow]::PostMessage($handle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) 'Could not send normal window close'
-    [void](Wait-For 'window hidden with a running sidecar' {
-        $local.Refresh()
-        if ($local.HasExited) { throw 'Closing the window exited the launcher' }
-        if (-not [PanWatchCandidateWindow]::IsWindowVisible($handle)) {
-            if (Get-Process -Id $localWorker.ProcessId -ErrorAction SilentlyContinue) { $true }
-        }
-    })
-    $duplicate = Launch-App
-    [void](Wait-For 'second launch reactivated the original window' {
-        $duplicate.Refresh()
-        if ($duplicate.HasExited -and [PanWatchCandidateWindow]::IsWindowVisible($handle)) { Get-Window $local }
-    })
-    Require ($localWorkspace.port -eq (Get-Workspace $localProfile 'local').port) 'Second launch changed the active local workspace port'
-    $report.checks.close_hides_and_second_launch_reopens = 'PASS'
-    Quit-Normally $local $localWorker.ProcessId
-    $report.checks.local_explicit_quit_and_sidecar_exit = 'PASS'
-
-    Stage 'local-restart-readback'
-    $local = Launch-App
-    Open-Portfolio $local $localUser $localPassword
-    [void](Wait-Control $local ('^' + [Regex]::Escape($localAccount) + '$'))
-    [void](Wait-Control $local '^Windows QA Position$' 'Button')
-    $report.checks.local_csv_restart_readback = 'PASS'
-    Require (Test-Path -LiteralPath (Join-Path $localProfile 'data\panwatch.db') -PathType Leaf) 'Local restart did not retain the business database'
-    Capture-Window $local 'local-account-window.png'
-    $worker = Wait-For 'owned packaged backend after local restart' { Get-Worker $local }
-    Quit-Normally $local $worker.ProcessId
-    $report.checks.local_restart_account_readback = 'PASS'
-
-    Stage 'remote-https-chooser-and-no-key'
+    Stage 'remote-normal-chooser'
     Assert-File (Join-Path $PSScriptRoot 'qa-ca.pem') $inputManifest.remote_ca_sha256 'One-run test CA'
     $uri = [Uri]$inputManifest.remote_origin
     Require ($uri.Scheme -ceq 'https' -and $uri.Host -ceq '10.0.2.100' -and $uri.Port -eq 8443 -and
         -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment) 'Remote fixture must be the restricted QEMU forwarding address'
     $env:SSL_CERT_FILE = Join-Path $PSScriptRoot 'qa-ca.pem'
-    $remote = Launch-App $remoteProfile
+    $remote = Launch-App
     Choose-Remote $remote
     $remoteWorkspace = Get-Workspace $remoteProfile 'remote'
+    Assert-RemoteProfile $remoteProfile $remoteWorkspace
+    $report.checks.normal_remote_chooser = 'PASS'
+
+    Stage 'remote-real-https-onboarding'
     Setup-Login $remote $remoteUser $remotePassword
-    [void](Assert-Loopback $remoteWorkspace)
+    $report.loopback = Assert-Loopback $remoteWorkspace
+    $report.checks.local_assets_and_loopback_origin_guards = 'PASS'
     Assert-Watchlist $remote
     Add-Account $remote $remoteAccount
     Assert-RemoteProfile $remoteProfile $remoteWorkspace
-    $worker = Wait-For 'owned packaged HTTPS gateway' { Get-Worker $remote }
+    $worker = Wait-For 'owned packaged HTTPS gateway after saving a remote account' { Get-Worker $remote }
+    Require ([string]::Equals($worker.ExecutablePath, $backend, [StringComparison]::OrdinalIgnoreCase)) 'Remote gateway is not the exact installed executable'
     Quit-Normally $remote $worker.ProcessId
     $report.checks.real_https_setup_and_account_write = 'PASS'
 
     Stage 'remote-restart-readback'
-    $remote = Launch-App $remoteProfile
+    $remote = Launch-App
     Open-Portfolio $remote $remoteUser $remotePassword
     [void](Wait-Control $remote ('^' + [Regex]::Escape($remoteAccount) + '$'))
+    $reopened = Get-Workspace $remoteProfile 'remote'
+    Require ($reopened.id -ceq $remoteWorkspace.id -and $reopened.port -eq $remoteWorkspace.port) 'Restart changed the remembered remote workspace or port'
+    Assert-RemoteProfile $remoteProfile $reopened
     Capture-Window $remote 'remote-account-window.png'
-    $worker = Wait-For 'owned packaged HTTPS gateway after remote restart' { Get-Worker $remote }
-    Quit-Normally $remote $worker.ProcessId
-    Assert-RemoteProfile $remoteProfile $remoteWorkspace
+    $restartedWorker = Wait-For 'owned packaged HTTPS gateway after remote restart' { Get-Worker $remote }
+    Require ($restartedWorker.ProcessId -ne $worker.ProcessId -and
+        [string]::Equals($restartedWorker.ExecutablePath, $backend, [StringComparison]::OrdinalIgnoreCase)) 'A different installed gateway process did not start'
+    Quit-Normally $remote $restartedWorker.ProcessId
+    Assert-RemoteProfile $remoteProfile $reopened
     $report.remote_account = $remoteAccount
     $report.checks.remote_restart_account_readback = 'PASS'
     $report.checks.remote_no_local_business_data = 'PASS'
-    Publish-CoreReceipt
-    if ($inputManifest.extended) {
-        Stage 'remembered-local-port-conflict'
-        $local = Check-PortConflict $localProfile $localWorkspace $localUser $localPassword
-        $worker = Wait-For 'local backend after port recovery' { Get-Worker $local }
-        Quit-Normally $local $worker.ProcessId
-        $report.checks.remembered_local_port_conflict_recovery = 'PASS'
-
-        Stage 'same-profile-workspace-session-isolation'
-        Assert-SameProfileSwitch $localProfile $localUser $localPassword $remoteUser $remotePassword $localAccount $remoteAccount
-        $report.checks.same_profile_workspace_session_isolation = 'PASS'
-    }
+    $report.checks.native_app_and_gateway_quit_after_both_starts = 'PASS'
     $report.result = 'PASS'
     Stage 'complete'
 } catch {

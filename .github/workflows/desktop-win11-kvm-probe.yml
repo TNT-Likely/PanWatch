@@ -1,22 +1,21 @@
-name: Windows 11 LTSC desktop M1 candidate acceptance
+name: Windows 11 LTSC RC7 native remote workspace acceptance
 
 on:
   push:
-    branches: [test/windows11-desktop-m1]
+    branches: [test/windows11-desktop-rc7-remote]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-m1-${{ github.ref }}
+  group: windows11-ltsc-desktop-rc7-remote-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
   BUILD_RUN_ID: '53099616086'
   DESKTOP_VERSION: 0.27.1-rc.7
-  M1_EXTENDED: '1'
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
@@ -44,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-m1"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc7-remote"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
@@ -90,15 +89,13 @@ jobs:
               "$QA/microsoft.iso" "$QA/bootable.iso" "$QA/receipt/microsoft-media.json" "$QA/original-media"
           )
           candidate_artifact_id=$(jq -er '.artifacts.windows.id' "$QA/receipt/build-provenance.json")
-          extended=()
-          if [[ "$M1_EXTENDED" == 1 ]]; then extended=(--extended); fi
           python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" stage \
             --installer "$QA/build-inputs/windows/PanWatch-Windows-x64-setup.exe" \
             --candidate-metadata "$QA/build-inputs/windows/windows-candidate.json" \
             --shared-manifest "$QA/build-inputs/shared/identity.json" \
             --build-run-id "$BUILD_RUN_ID" --artifact-id "$candidate_artifact_id" \
             --source-commit "$SOURCE_COMMIT" --version "$DESKTOP_VERSION" \
-            --media "$QA/media" --upstream "$QA/upstream" "${extended[@]}"
+            --media "$QA/media" --upstream "$QA/upstream"
           cp "$QA/media/candidate.json" "$QA/receipt/candidate.json"
           xorriso -as mkisofs -quiet -V PANWATCH_QA -J -r -o "$QA/acceptance.iso" "$QA/media"
           qemu-img create -q -f qcow2 "$QA/clean-client.qcow2" 72G
@@ -179,7 +176,6 @@ jobs:
           vm_pid=$!
           reported_stage=
           reported_boot=
-          core_attempted=0
           boot_pattern=$'^PANWATCH_BOOT1 (first-logon|media-found|candidate-invoking|candidate-returned|candidate-script-missing|candidate-startup-failed [a-zA-Z]+ [0-9]+)\r?$'
           record_boot_failure() {
             if [[ -f "$QA/private/client.serial" ]]; then
@@ -194,19 +190,7 @@ jobs:
               cp "$QA/private/latest-screen.png" "$QA/receipt/boot-failure-screen.png"
             fi
           }
-          recover_core_checkpoint() {
-            (( core_attempted == 0 )) || return 0
-            [[ -f "$QA/private/client.serial" ]] || return 0
-            grep -aqE 'PANWATCH_CANDIDATE1_CORE FINAL [0-9a-f]{32} PASS' "$QA/private/client.serial" || return 0
-            core_attempted=1
-            if ! python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" collect --core-only \
-              --serial "$QA/private/client.serial" --manifest "$QA/media/candidate.json" \
-              --upstream "$QA/upstream" --output "$QA/receipt/guest" --timeout 5; then
-              printf 'Could not verify the early core checkpoint. Continuing to wait for the full receipt.\n' >&2
-            fi
-          }
           for cycle in {1..120}; do
-            recover_core_checkpoint
             if ! kill -0 "$vm_pid" 2>/dev/null; then
               record_boot_failure
               cat "$QA/private/qemu.log"
@@ -243,27 +227,23 @@ jobs:
             fi
             sleep 20
           done
-          recover_core_checkpoint
           record_boot_failure
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
           exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-m1-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-client-desktop-rc7-remote-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-m1-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-m1-core.json
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/local-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/m1-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/m1-core-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows11-remote-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc7-remote/receipt/guest/windows11-remote-host-result.json
           if-no-files-found: warn
           retention-days: 7
