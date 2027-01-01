@@ -1,8 +1,8 @@
-name: RC6 Windows worker catalog and timeout diagnosis
+name: RC7 Windows installed worker cold-start stress
 
 on:
   push:
-    branches: [test/windows-backup-rc6-preflight]
+    branches: [test/windows-backup-rc7-preflight]
 
 permissions:
   contents: read
@@ -13,9 +13,8 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     env:
-      SOURCE_COMMIT: 556e3ba79a24af0a853429d988a055684c27a9a1
-      BUILD_RUN_ID: '53092161961'
-      WINDOWS_ARTIFACT_ID: '18382249506'
+      SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
+      BUILD_RUN_ID: '53099616086'
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
       UV_LINK_MODE: copy
@@ -35,9 +34,9 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           git diff --exit-code $env:SOURCE_COMMIT -- desktop src packages
-          $work = Join-Path $env:RUNNER_TEMP 'panwatch-rc6-backup-preflight'
+          $work = Join-Path $env:RUNNER_TEMP 'panwatch-rc7-worker-preflight'
           New-Item -ItemType Directory (Join-Path $work 'evidence') | Out-Null
-          "QA_RC6_ROOT=$work" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "QA_RC7_ROOT=$work" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $drive = [IO.Path]::GetPathRoot($work).TrimEnd('\')
           $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$drive'"
           $os = Get-CimInstance Win32_OperatingSystem
@@ -50,81 +49,77 @@ jobs:
           @{ os = $os.Caption; windows_build = $os.BuildNumber; product_type = $os.ProductType
              filesystem = $disk.FileSystem; architecture = $env:PROCESSOR_ARCHITECTURE; validator_cpython = '3.11.16'
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'evidence/runner.json') -Encoding utf8
-          $packages = Get-Content desktop/packaging/macos/requirements-resolved.txt |
-            Where-Object { $_ -match '^(annotated-doc|annotated-types|anyio|click|fastapi|h11|idna|pydantic|pydantic-core|sniffio|starlette|typing-extensions|typing-inspection|uvicorn|websockets|zstandard)==' }
-          $packages += Get-Content desktop/packaging/windows/requirements-resolved.txt | Where-Object { $_ -match '^colorama==' }
-          if ($packages.Count -ne 17) { throw 'Expected the exact runtime pins for the source control' }
-          uv pip install --python $python @packages
+          uv pip install --python $python zstandard==0.26.0
           'py-spy==0.4.1 --hash=sha256:d92e522bd40e9bf7d87c204033ce5bb5c828fca45fa28d970f58d71128069fdc' |
             Set-Content -LiteralPath (Join-Path $work 'sampler-requirements.txt') -Encoding ascii
           uv pip install --python $python --require-hashes --only-binary :all: -r (Join-Path $work 'sampler-requirements.txt')
-      - name: Compare Uvicorn Proactor and Selector on the source control
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $work = $env:QA_RC6_ROOT
-          $python = Join-Path $work 'venv/Scripts/python.exe'
-          & $python .github/scripts/windows-backup-preflight/worker-loop-control.py `
-            --work (Join-Path $work 'private/loop-control') --receipt (Join-Path $work 'evidence/worker-loop-control.json')
       - name: Resolve and verify the exact paired release artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $work = $env:QA_RC6_ROOT
+          $work = $env:QA_RC7_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
+          $name = "windows-x64-candidate-$env:SOURCE_COMMIT"
+          $collection = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN_ID/artifacts?per_page=100" | ConvertFrom-Json
+          $windows = @($collection.artifacts | Where-Object { $_.name -ceq $name -and -not $_.expired })
+          if ($windows.Count -ne 1) { throw 'Expected one Windows artifact from the fixed RC7 paired build' }
+          $artifactId = [string]$windows[0].id
+          "QA_RC7_ARTIFACT=$artifactId" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $fetch = @(
             '--repository', $env:GITHUB_REPOSITORY, '--run-id', $env:BUILD_RUN_ID,
-            '--source-commit', $env:SOURCE_COMMIT, '--windows-artifact-id', $env:WINDOWS_ARTIFACT_ID,
+            '--source-commit', $env:SOURCE_COMMIT, '--windows-artifact-id', $artifactId,
             '--output', (Join-Path $work 'inputs'), '--receipt', (Join-Path $work 'evidence/build-provenance.json')
           )
           & $python .github/scripts/windows-backup-preflight/artifact-inputs.py @fetch
-      - name: Install the registered current-user RC6 NSIS build
+      - name: Install the registered current-user RC7 NSIS build
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $work = $env:QA_RC6_ROOT
+          $work = $env:QA_RC7_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
           $installer = Join-Path $work 'inputs/windows/PanWatch-Windows-x64-setup.exe'
           $expected = Join-Path $env:LOCALAPPDATA 'PanWatch'
           $profile = Join-Path $env:LOCALAPPDATA 'com.tntlikely.panwatch.desktop'
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
           if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $expected) -or (Test-Path -LiteralPath $profile)) {
-            throw 'The current-user RC6 install location and application profile must be clean'
+            throw 'The current-user RC7 install location and application profile must be clean'
           }
           $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
-          if ($setup.ExitCode -ne 0) { throw "RC6 setup returned exit $($setup.ExitCode)" }
+          if ($setup.ExitCode -ne 0) { throw "RC7 setup returned exit $($setup.ExitCode)" }
           $item = Get-ItemProperty -LiteralPath $key
           $registered = ([string]$item.InstallLocation).Trim().Trim('"')
           if ($registered -notmatch '^[A-Za-z]:\\' -or
               [IO.Path]::GetFullPath($registered).TrimEnd('\') -ine $expected -or $item.MainBinaryName -cne 'PanWatch.exe') {
-            throw 'The registered RC6 application differs from the expected current-user location or launcher'
+            throw 'The registered RC7 application differs from the expected current-user location or launcher'
           }
           foreach ($relative in @('.', 'identity.json', 'PanWatch.exe', 'backend', 'backend/panwatch-m0.exe', 'backend/_internal', 'backend/_internal/static')) {
             $resource = Get-Item -LiteralPath (Join-Path $registered $relative) -Force
             if ($resource.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-              throw 'An installed RC6 candidate resource redirects outside its expected path'
+              throw 'An installed RC7 candidate resource redirects outside its expected path'
             }
           }
-          "QA_INSTALLED_RC6=$registered" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "QA_INSTALLED_RC7=$registered" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $verify = @(
             '--installed', $registered, '--installer', $installer, '--frontend-manifest', (Join-Path $work 'inputs/shared/identity.json'),
             '--output', (Join-Path $work 'evidence/installed-windows-candidate.json')
           )
           & $python desktop/packaging/windows/verify_candidate.py @verify
-      - name: Compare cold and catalog-seeded starts of the exact frozen worker
+      - name: Repeat clean frozen starts with concurrent app requests
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $work = $env:QA_RC6_ROOT
+          $work = $env:QA_RC7_ROOT
           $python = Join-Path $work 'venv/Scripts/python.exe'
           $probe = @(
             '--work', (Join-Path $work 'private/worker-http-stack'), '--receipt', (Join-Path $work 'evidence/worker-http-stack.json'),
-            '--install', $env:QA_INSTALLED_RC6,
+            '--install', $env:QA_INSTALLED_RC7,
             '--provenance', (Join-Path $work 'evidence/build-provenance.json'),
             '--installed-metadata', (Join-Path $work 'evidence/installed-windows-candidate.json'),
-            '--published-metadata', (Join-Path $work 'inputs/windows/windows-candidate.json')
+            '--published-metadata', (Join-Path $work 'inputs/windows/windows-candidate.json'),
+            '--windows-artifact-id', $env:QA_RC7_ARTIFACT
           )
-          $privateBackend = Join-Path $env:QA_INSTALLED_RC6 'backend/panwatch-m0.exe'
-          $rule = 'PanWatchRc6SyntheticWorkerLoopbackOnly'
+          $privateBackend = Join-Path $env:QA_INSTALLED_RC7 'backend/panwatch-m0.exe'
+          $rule = 'PanWatchRc7SyntheticWorkerLoopbackOnly'
           $profileNames = @(Get-NetConnectionProfile | ForEach-Object { "$($_.NetworkCategory)" -replace 'DomainAuthenticated', 'Domain' })
           $inactive = @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { $_.Name -in $profileNames -and -not $_.Enabled })
           if ($profileNames.Count -eq 0 -or $inactive.Count -gt 0) { throw 'The runner firewall profile must be enabled for this synthetic probe' }
@@ -132,19 +127,18 @@ jobs:
           New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Enabled True -Program $privateBackend -RemoteAddress $outside | Out-Null
           try {
             $sampler = Join-Path $work 'venv/Scripts/py-spy.exe'
-            & $python .github/scripts/windows-backup-preflight/worker-http.py @probe --native-firewall --stack-sampler $sampler --catalog-cache-matrix
+            & $python .github/scripts/windows-backup-preflight/worker-http.py @probe --native-firewall --stack-sampler $sampler --cold-stress
           } finally {
             Remove-NetFirewallRule -Name $rule
           }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-rc6-worker-http-catalog-diagnostic
+          name: windows-rc7-worker-http-cold-stress
           path: |
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/runner.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/build-provenance.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/installed-windows-candidate.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-loop-control.json
-            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/worker-http-stack.json
+            ${{ runner.temp }}/panwatch-rc7-worker-preflight/evidence/runner.json
+            ${{ runner.temp }}/panwatch-rc7-worker-preflight/evidence/build-provenance.json
+            ${{ runner.temp }}/panwatch-rc7-worker-preflight/evidence/installed-windows-candidate.json
+            ${{ runner.temp }}/panwatch-rc7-worker-preflight/evidence/worker-http-stack.json
           if-no-files-found: warn
           retention-days: 7

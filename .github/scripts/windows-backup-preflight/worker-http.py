@@ -1,6 +1,7 @@
 """Compare startup and protected HTTP on the exact installed RC6 worker."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
@@ -13,8 +14,9 @@ import subprocess
 import sys
 import time
 
-SOURCE = "556e3ba79a24af0a853429d988a055684c27a9a1"
-VERSION = "0.27.1-rc.6"
+SOURCE = "1f5138790b782267ef62cd68be55a56ed27422aa"
+VERSION = "0.27.1-rc.7"
+BUILD_RUN = 53099616086
 SESSION_HEADER = "x-panwatch-desktop-session"
 HEALTH = "/_desktop/health"
 LISTENER = re.compile(rb"(?m)^M0_LISTENER=(\d{1,5})\r?$")
@@ -30,6 +32,8 @@ FROZEN_MODULES = {"<frozen importlib._bootstrap>": "importlib._bootstrap",
 CATALOG_VERSION = 3
 CATALOG_REGISTRY = "cbf8723356a5406970d637ac4b5a3ce71ad6441fd27fa93305db5313ef5285fc"
 CATALOG_IDS = ("CN", "HK", "US")
+AKSHARE_PARTITION_FAILURE = b"CN catalog partition m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23 failed:"
+NEXT_PARTITION_FAILURE = b"CN catalog partition m:0+t:81 failed:"
 
 
 class RequestTimeout(TimeoutError):
@@ -173,7 +177,7 @@ def each_http(record, name, expected, operation):
 def auth_and_pat(check, scoped, startup):
     if not startup:
         return
-    payload = {"username": "rc6-worker-fixture", "password": secrets.token_urlsafe(24)}
+    payload = {"username": "desktop-worker-fixture", "password": secrets.token_urlsafe(24)}
     setup = check("auth_setup", 200, "POST", "/api/auth/setup", scoped, payload)
     if not setup or setup[0] != 200:
         return
@@ -182,7 +186,7 @@ def auth_and_pat(check, scoped, startup):
         jwt = setup_data.get("data", setup_data)["token"]
         authenticated = dict(scoped, Authorization=f"Bearer {jwt}")
         pat_result = check("pat_create", 200, "POST", "/api/pats", authenticated,
-                           {"name": "RC6 isolated read", "scopes": ["mcp:read"], "expires_in_days": 1})
+                           {"name": "Desktop isolated read", "scopes": ["mcp:read"], "expires_in_days": 1})
         if not pat_result or pat_result[0] != 200:
             return
         unpacked = json.loads(pat_result[1])
@@ -219,7 +223,8 @@ def auth_and_pat(check, scoped, startup):
     check("mcp_revoked_pat", 401, "POST", "/mcp", only_pat, call)
 
 
-def probe_http(port, production, session, expected_index, record, started, protected_checks_before_root, prelude):
+def probe_http(port, production, session, expected_index, record, started, protected_checks_before_root, prelude,
+               cold_stress=False):
     scoped = {SESSION_HEADER: session} if production else {}
 
     def check(name, expected, method, path, headers=None, value=None):
@@ -273,7 +278,7 @@ def probe_http(port, production, session, expected_index, record, started, prote
         check("prelude", 403, "GET", "/", {**scoped, "Origin": "https://origin.invalid"})
     elif prelude == "auth-setup":
         check("prelude", 200, "POST", "/api/auth/setup", scoped,
-              {"username": "rc6-worker-fixture", "password": secrets.token_urlsafe(24)})
+              {"username": "desktop-worker-fixture", "password": secrets.token_urlsafe(24)})
     elif prelude:
         check("prelude", 200, "GET", prelude, scoped)
     elif production and protected_checks_before_root:
@@ -290,12 +295,26 @@ def probe_http(port, production, session, expected_index, record, started, prote
 
     if production:
         check("no_session_health_after_root", 403, "GET", HEALTH)
-        if not prelude and not protected_checks_before_root:
+        if cold_stress and root and root[0] == 200:
+            protected_checks()
+            repeated = [("index", 200, "/", {}), ("auth_status", 200, "/api/auth/status", scoped),
+                        ("version", 200, "/api/version", scoped), ("missing_session", 403, HEALTH, {})]
+
+            def repeat(test):
+                round_number, label, expected, path, headers = test
+                key = f"foreground_{round_number}_{label}"
+                response = check(key, expected, "GET", path, headers)
+                if label == "index" and response and hashlib.sha256(response[1]).hexdigest() != expected_index:
+                    record[key]["result"] = "FAIL"
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(repeat, [(number, *case) for number in range(1, 4) for case in repeated]))
+        elif not prelude and not protected_checks_before_root:
             protected_checks()
 
 
 def run_case(backend, index_hash, directory, production, native_firewall, protected_first, prelude=None,
-             sampler=None, seed_catalog=False):
+             sampler=None, seed_catalog=False, cold_stress=False):
     directory.mkdir()
     data = directory / "本機 Data"
     scratch = directory / "tmp"
@@ -315,6 +334,8 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
         command.append("--offline-fixture")
     record = {"production_runtime": production, "protected_session_enabled": bool(session),
               "protected_checks_before_root": protected_first, "prelude": prelude, "http": {}}
+    if cold_stress:
+        record["catalog_cache_before_launch"] = (data / "stock_list_cache.json").exists()
     if seed_catalog:
         record["fresh_stock_catalog"] = seed_fresh_catalog(data)
     started = time.perf_counter()
@@ -332,7 +353,8 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                     time.sleep(0.08)
                 record["listener"] = {"result": "PASS" if port else "FAIL", "duration_ms": elapsed(started)}
                 if port:
-                    probe_http(port, production, session, index_hash, record["http"], started, protected_first, prelude)
+                    probe_http(port, production, session, index_hash, record["http"], started, protected_first,
+                               prelude, cold_stress)
                     if sampler is not None:
                         timed_out = sum(check.get("timeout_phase") == "response_headers"
                                         for check in record["http"].values())
@@ -340,6 +362,16 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
                                                     else {"result": "NO_PERSISTENT_TIMEOUT"})
                         if seed_catalog and not timed_out:
                             record["reference_sample"] = sample_threads(sampler, process)
+                    if cold_stress:
+                        deadline = time.perf_counter() + 22
+                        while time.perf_counter() < deadline and process.poll() is None:
+                            if NEXT_PARTITION_FAILURE in log_path.read_bytes():
+                                break
+                            time.sleep(0.1)
+                        log = log_path.read_bytes()
+                        primary_failure = log.find(AKSHARE_PARTITION_FAILURE)
+                        next_failure = log.find(NEXT_PARTITION_FAILURE)
+                        record["akshare_partition_fallback_traversed"] = 0 <= primary_failure < next_failure
             finally:
                 shutdown = time.perf_counter()
                 sent = False
@@ -380,9 +412,14 @@ def run_case(backend, index_hash, directory, production, native_firewall, protec
         else:
             expected |= {"foreign_origin_root", "scoped_auth_status", "auth_setup", "pat_create",
                          "mcp_missing_pat", "mcp_pat_only_list", "mcp_pat_only_read", "pat_revoke", "mcp_revoked_pat"}
+    if cold_stress:
+        expected |= {"auth_setup", "mcp_pat_only_read", "mcp_revoked_pat", "foreground_3_index",
+                     "foreground_3_auth_status", "foreground_3_version", "foreground_3_missing_session"}
     record["result"] = "PASS" if (record["listener"]["result"] == "PASS" and record["stop"]["result"] == "PASS"
                                   and expected <= record["http"].keys()
                                   and (not seed_catalog or record["fresh_stock_catalog"]["unchanged"])
+                                  and (not cold_stress or (not record["catalog_cache_before_launch"]
+                                                          and record.get("akshare_partition_fallback_traversed") is True))
                                   and all(item["result"] == "PASS" for item in record["http"].values())) else "FAIL"
     return record
 
@@ -395,27 +432,35 @@ def main():
     parser.add_argument("--prelude-matrix", action="store_true", help="Compare individual warmup requests under the executable firewall")
     parser.add_argument("--stack-sampler", type=Path, help="Sample the exact worker after repeated header timeouts")
     parser.add_argument("--catalog-cache-matrix", action="store_true", help="Compare fresh startup with a valid synthetic catalog")
+    parser.add_argument("--cold-stress", action="store_true", help="Repeat clean desktop startups and concurrent foreground requests")
+    parser.add_argument("--windows-artifact-id", type=int, required=True)
     args = parser.parse_args()
     if args.prelude_matrix and not args.native_firewall:
         parser.error("--prelude-matrix requires --native-firewall")
     provenance = read_json(args.provenance)
     metadata = read_json(args.installed_metadata)
-    if (provenance["source_commit"] != SOURCE or provenance["build_run_id"] != 53092161961
-            or provenance["artifacts"]["windows"]["id"] != 18382249506
+    if (provenance["source_commit"] != SOURCE or provenance["build_run_id"] != BUILD_RUN
+            or provenance["artifacts"]["windows"]["id"] != args.windows_artifact_id
             or metadata != read_json(args.published_metadata) or metadata["source_commit"] != SOURCE
             or metadata["version"] != VERSION):
-        sys.exit("Exact installed RC6 worker identity is missing")
+        sys.exit("Exact installed RC7 worker identity is missing")
     backend = (args.install / "backend/panwatch-m0.exe").resolve()
     index = args.install / "backend/_internal/static/index.html"
     if sha(backend) != metadata["backend_sha256"]:
         sys.exit("Installed worker does not match the expected SHA-256")
     args.work.mkdir(parents=True)
     index_hash = sha(index)
-    result = {"role": "rc6-installed-windows-server-worker-http-ab", "source_commit": SOURCE, "version": VERSION,
-              "windows_artifact_id": 18382249506, "installed": metadata, "installed_index_sha256": index_hash,
+    result = {"role": "rc7-installed-windows-server-worker-cold-stress", "source_commit": SOURCE, "version": VERSION,
+              "windows_artifact_id": args.windows_artifact_id, "installed": metadata, "installed_index_sha256": index_hash,
               "offline_fixture": not args.native_firewall, "control_input": "stdin-pipe-explicit-stop", "modes": {}}
     cache_modes = set()
-    if args.catalog_cache_matrix:
+    if args.cold_stress:
+        if args.stack_sampler is None or not args.native_firewall:
+            parser.error("--cold-stress requires --stack-sampler and --native-firewall")
+        cases = [(f"cold-{label}-first-{trial}", True, False, prelude)
+                 for trial in range(1, 4)
+                 for label, prelude in (("root", "foreign-origin"), ("sync", "/api/auth/status"))]
+    elif args.catalog_cache_matrix:
         if args.stack_sampler is None or not args.native_firewall:
             parser.error("--catalog-cache-matrix requires --stack-sampler and --native-firewall")
         cases = [("cold-root-first", True, False, "foreign-origin"),
@@ -439,7 +484,7 @@ def main():
     for label, production, protected_first, prelude in cases:
         result["modes"][label] = run_case(backend, index_hash, args.work.resolve() / label, production,
                                          args.native_firewall, protected_first, prelude, args.stack_sampler,
-                                         label in cache_modes)
+                                         label in cache_modes, args.cold_stress)
         print(f"{label} installed worker: {result['modes'][label]['result']}", flush=True)
         print(json.dumps({"mode": label, **result["modes"][label]}), flush=True)
         args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -447,7 +492,7 @@ def main():
     result["result"] = "PASS" if passed else "FAIL"
     args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if not passed:
-        sys.exit("A local RC6 worker HTTP or stop check did not meet its expected outcome")
+        sys.exit("A local RC7 worker runtime check did not meet its expected outcome")
 
 
 if __name__ == "__main__":
