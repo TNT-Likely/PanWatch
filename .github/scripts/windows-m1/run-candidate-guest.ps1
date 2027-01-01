@@ -311,7 +311,7 @@ function Import-SyntheticCsv([Diagnostics.Process]$App, [string]$Account) {
         Activate (Wait-Control $App '^Preview import$' 'Button')
     } finally { [Windows.Forms.Clipboard]::Clear() }
     Activate (Wait-Control $App '^Confirm import \(1\)$' 'Button')
-    [void](Wait-Control $App '^600987$')
+    [void](Wait-Control $App '^Windows QA Position$' 'Button')
 }
 
 function Choose-Remote([Diagnostics.Process]$App) {
@@ -337,7 +337,7 @@ function Check-PortConflict([string]$Profile, $Workspace, [string]$User, [string
         Open-Portfolio $app $User $Password
         $replacement = Get-Workspace $Profile 'local'
         Require ($replacement.id -eq $Workspace.id -and $replacement.port -ne $Workspace.port) 'Port recovery did not retain the workspace with a new port'
-        [void](Wait-Control $app '^600987$')
+        [void](Wait-Control $app '^Windows QA Position$' 'Button')
     } finally { $listener.Stop() }
     return $app
 }
@@ -367,7 +367,7 @@ function Assert-SameProfileSwitch([string]$Profile, [string]$LocalUser, [string]
     Require ($returned.id -eq $local.id -and $returned.port -eq $local.port) 'Switching back changed the local workspace ID or port'
     Require (-not (Get-Process -Id $remoteBackend.ProcessId -ErrorAction SilentlyContinue)) 'Remote gateway survived switching back to local'
     [void](Wait-Control $app ('^' + [Regex]::Escape($LocalAccount) + '$'))
-    [void](Wait-Control $app '^600987$')
+    [void](Wait-Control $app '^Windows QA Position$' 'Button')
     $worker = Wait-For 'local worker after switching back' { Get-Worker $app }
     Quit-Normally $app $worker.ProcessId
 }
@@ -583,7 +583,7 @@ public static class PanWatchCandidateWindow {
     $local = Launch-App
     Open-Portfolio $local $localUser $localPassword
     [void](Wait-Control $local ('^' + [Regex]::Escape($localAccount) + '$'))
-    [void](Wait-Control $local '^600987$')
+    [void](Wait-Control $local '^Windows QA Position$' 'Button')
     $report.checks.local_csv_restart_readback = 'PASS'
     Require (Test-Path -LiteralPath (Join-Path $localProfile 'data\panwatch.db') -PathType Leaf) 'Local restart did not retain the business database'
     Capture-Window $local 'local-account-window.png'
