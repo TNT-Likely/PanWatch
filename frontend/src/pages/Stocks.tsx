@@ -547,7 +547,7 @@ export default function StocksPage() {
         setPortfolioRaw(data)
         setAccounts(data.accounts.map(accountFromSummary))
         setExpandedAccounts(previous => new Set([...previous, ...data.accounts.map(account => account.id)]))
-        if (!archive) await refreshValuation()
+        if (!archive) void refreshValuation()
         return
       }
       // Mutation refresh is local metadata only; render using the quotes already on screen.
