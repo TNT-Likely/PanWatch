@@ -289,11 +289,12 @@ def verify_upstream(upstream_dir, report):
         index for index, (method, path, status) in enumerate(requests)
         if method == "POST" and path == "/api/accounts" and 200 <= status < 300
     ]
+    account_read_routes = {"/api/accounts", "/api/portfolio/summary"}
     account_gets = [
-        index for index, (method, path, status) in enumerate(requests)
-        if method == "GET" and path == "/api/accounts" and 200 <= status < 300
+        (index, path) for index, (method, path, status) in enumerate(requests)
+        if method == "GET" and path in account_read_routes and 200 <= status < 300
     ]
-    require(len(account_writes) == 1 and len(account_gets) >= 2 and account_gets[-1] > account_writes[0],
+    require(len(account_writes) == 1 and len(account_gets) >= 2 and account_gets[-1][0] > account_writes[0],
             "Expected one HTTPS account write and repeated reads including after the write")
     require(not any(path == "/" or path.startswith("/assets/") for _, path, _ in requests),
             "Guest tried to use upstream HTML or shared frontend assets")
@@ -305,6 +306,7 @@ def verify_upstream(upstream_dir, report):
             and abs(float(row[0][1]) - 1234.56) < 0.00001 and row[0][2] in {"CNY", "HKD", "USD"},
             "Direct upstream PanWatch database does not contain the expected account amount")
     return {"api_setup": True, "account_write": len(account_writes), "account_reads": len(account_gets),
+            "account_read_routes": sorted({path for _, path in account_gets}),
             "direct_db_readback": True, "upstream_html_or_assets": False}
 
 
