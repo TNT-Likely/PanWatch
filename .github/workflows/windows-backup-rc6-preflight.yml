@@ -1,0 +1,124 @@
+name: RC6 Windows Server frozen backup preflight
+
+on:
+  push:
+    branches: [test/windows-backup-rc6-preflight]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  installed-backup:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      SOURCE_COMMIT: 556e3ba79a24af0a853429d988a055684c27a9a1
+      BUILD_RUN_ID: '53092161961'
+      WINDOWS_ARTIFACT_ID: '18382249506'
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      UV_LINK_MODE: copy
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.17
+          enable-cache: false
+      - name: Provision validation Python and confirm local NTFS
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:SOURCE_COMMIT -- desktop src packages
+          $work = Join-Path $env:RUNNER_TEMP 'panwatch-rc6-backup-preflight'
+          New-Item -ItemType Directory (Join-Path $work 'evidence') | Out-Null
+          "QA_RC6_ROOT=$work" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $drive = [IO.Path]::GetPathRoot($work).TrimEnd('\')
+          $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$drive'"
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $os.ProductType -eq 1 -or $disk.FileSystem -ne 'NTFS') {
+            throw 'Expected a Windows Server x64 NTFS runner'
+          }
+          uv venv --python 3.11.16 "$work/venv"
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          & $python -c 'import platform; assert platform.python_version() == "3.11.16" and platform.machine() == "AMD64"'
+          @{ os = $os.Caption; windows_build = $os.BuildNumber; product_type = $os.ProductType
+             filesystem = $disk.FileSystem; architecture = $env:PROCESSOR_ARCHITECTURE; validator_cpython = '3.11.16'
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'evidence/runner.json') -Encoding utf8
+          uv pip install --python $python sqlalchemy pydantic pyyaml zstandard
+      - name: Resolve exact paired artifacts and audit both portable inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_RC6_ROOT
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          $fetch = @(
+            '--repository', $env:GITHUB_REPOSITORY, '--run-id', $env:BUILD_RUN_ID,
+            '--source-commit', $env:SOURCE_COMMIT, '--windows-artifact-id', $env:WINDOWS_ARTIFACT_ID,
+            '--output', (Join-Path $work 'inputs'), '--receipt', (Join-Path $work 'evidence/build-provenance.json')
+          )
+          & $python .github/scripts/windows-backup-preflight/artifact-inputs.py @fetch
+          & $python .github/scripts/windows-backup-preflight/preflight.py audit --work (Join-Path $work 'private/audit') --receipt (Join-Path $work 'evidence/fixture-audit.json')
+      - name: Install the registered current-user RC6 NSIS build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_RC6_ROOT
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          $installer = Join-Path $work 'inputs/windows/PanWatch-Windows-x64-setup.exe'
+          $expected = Join-Path $env:LOCALAPPDATA 'PanWatch'
+          $profile = Join-Path $env:LOCALAPPDATA 'com.tntlikely.panwatch.desktop'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PanWatch'
+          if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $expected) -or (Test-Path -LiteralPath $profile)) {
+            throw 'The current-user RC6 install location and application profile must be clean'
+          }
+          $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "RC6 setup returned exit $($setup.ExitCode)" }
+          $item = Get-ItemProperty -LiteralPath $key
+          $registered = ([string]$item.InstallLocation).Trim().Trim('"')
+          if ($registered -notmatch '^[A-Za-z]:\\' -or
+              [IO.Path]::GetFullPath($registered).TrimEnd('\') -ine $expected -or $item.MainBinaryName -cne 'PanWatch.exe') {
+            throw 'The registered RC6 application differs from the expected current-user location or launcher'
+          }
+          foreach ($relative in @('.', 'identity.json', 'PanWatch.exe', 'backend', 'backend/panwatch-m0.exe', 'backend/_internal', 'backend/_internal/static')) {
+            $resource = Get-Item -LiteralPath (Join-Path $registered $relative) -Force
+            if ($resource.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              throw 'An installed RC6 candidate resource redirects outside its expected path'
+            }
+          }
+          "QA_INSTALLED_RC6=$registered" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $verify = @(
+            '--installed', $registered, '--installer', $installer, '--frontend-manifest', (Join-Path $work 'inputs/shared/identity.json'),
+            '--output', (Join-Path $work 'evidence/installed-windows-candidate.json')
+          )
+          & $python desktop/packaging/windows/verify_candidate.py @verify
+      - name: Run backup, restoration and recovery through the installed frozen backend
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = $env:QA_RC6_ROOT
+          $python = Join-Path $work 'venv/Scripts/python.exe'
+          $probe = @(
+            '--work', (Join-Path $work 'private/exact-frozen'), '--receipt', (Join-Path $work 'evidence/frozen-preflight.json'),
+            '--source', (Get-Location).Path, '--install', $env:QA_INSTALLED_RC6, '--inputs', (Join-Path $work 'inputs'),
+            '--provenance', (Join-Path $work 'evidence/build-provenance.json'),
+            '--installed-metadata', (Join-Path $work 'evidence/installed-windows-candidate.json'),
+            '--fixture-audit', (Join-Path $work 'evidence/fixture-audit.json')
+          )
+          & $python .github/scripts/windows-backup-preflight/preflight.py run @probe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-backup-rc6-preflight
+          path: |
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/runner.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/build-provenance.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/fixture-audit.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/installed-windows-candidate.json
+            ${{ runner.temp }}/panwatch-rc6-backup-preflight/evidence/frozen-preflight.json
+          if-no-files-found: warn
+          retention-days: 7
