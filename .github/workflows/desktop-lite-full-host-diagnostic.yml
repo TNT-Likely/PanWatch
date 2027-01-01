@@ -1,0 +1,47 @@
+name: RC2 Windows Full launcher diagnostic
+
+on:
+  push:
+    branches: ['test/desktop-lite-full-host-diagnostic']
+    paths:
+      - '.github/workflows/desktop-lite-full-host-diagnostic.yml'
+      - '.github/scripts/desktop-lite-full-host-diagnostic.ps1'
+      - '.github/scripts/desktop-lite-full-winsock-diagnostic.ps1'
+      - '.github/scripts/desktop-lite-full-diagnostic-window.cs'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the original RC2 candidate artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 18404028503
+          run-id: 53143646423
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/panwatch-rc2-input
+      - name: Run the exact installed Full diagnostic
+        shell: pwsh
+        run: |
+          ./.github/scripts/desktop-lite-full-host-diagnostic.ps1 -InputRoot "$env:RUNNER_TEMP/panwatch-rc2-input" -OutputRoot "$env:RUNNER_TEMP/panwatch-rc2-diagnostic"
+      - name: Measure Winsock default loopback rebind
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/panwatch-rc2-diagnostic" | Out-Null
+          ./.github/scripts/desktop-lite-full-winsock-diagnostic.ps1 -Report "$env:RUNNER_TEMP/panwatch-rc2-diagnostic/winsock-rebind.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: rc2-windows-host-diagnostic-receipts
+          path: ${{ runner.temp }}/panwatch-rc2-diagnostic/*.json
+          if-no-files-found: error
+          retention-days: 3
