@@ -2,20 +2,20 @@ name: Windows 11 LTSC MCP and packaged data
 
 on:
   push:
-    branches: [test/windows11-desktop-rc7-data]
+    branches: [test/windows11-desktop-rc8-data]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: windows11-ltsc-desktop-rc7-data-${{ github.ref }}
+  group: windows11-ltsc-desktop-rc8-data-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 1f5138790b782267ef62cd68be55a56ed27422aa
-  BUILD_RUN_ID: '53099616086'
-  DESKTOP_VERSION: 0.27.1-rc.7
+  SOURCE_COMMIT: afd0535e55ff6cb9a9c3c735587d6c8627b5e57a
+  BUILD_RUN_ID: '53107273376'
+  DESKTOP_VERSION: 0.27.1-rc.8
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
   M2_SCRIPTS: .github/scripts/windows-m2
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          qa_root="$RUNNER_TEMP/panwatch-windows11-rc7-data"
+          qa_root="$RUNNER_TEMP/panwatch-windows11-rc8-data"
           test "$(git -C production rev-parse HEAD)" = "$SOURCE_COMMIT"
           mkdir -p "$qa_root/receipt" "$qa_root/private" "$qa_root/tpm"
           printf 'QA=%s\n' "$qa_root" >> "$GITHUB_ENV"
@@ -281,28 +281,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-11-ltsc-client-desktop-rc7-data-${{ env.SOURCE_COMMIT }}
+          name: windows-11-ltsc-client-desktop-rc8-data-${{ env.SOURCE_COMMIT }}
           path: |
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/build-provenance.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/host-kvm.txt
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/microsoft-media.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m2-fixture.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/boot-stages.txt
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/boot-failure-screen.png
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/windows-m1-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/windows-m1-core.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/windows-m1-local-csv.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/local-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/remote-account-window.png
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/m1-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/m1/m1-core-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/guest/windows-m2-candidate.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/guest/windows-guest-check.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/guest/windows-evidence.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/guest/m2-host-result.json
-            ${{ runner.temp }}/panwatch-windows11-rc7-data/receipt/guest/ntfs-results.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/build-provenance.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/host-kvm.txt
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m2-fixture.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/boot-failure-screen.png
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/windows-m1-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/windows-m1-core.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/windows-m1-local-csv.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/local-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/remote-account-window.png
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/m1-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/m1/m1-core-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/guest/windows-m2-candidate.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/guest/windows-guest-check.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/guest/windows-evidence.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/guest/m2-host-result.json
+            ${{ runner.temp }}/panwatch-windows11-rc8-data/receipt/guest/ntfs-results.json
           if-no-files-found: warn
           retention-days: 7
       - name: Upload the host-validated synthetic Windows archive for the return import
@@ -310,6 +310,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-11-m2-synthetic-portable-${{ env.SOURCE_COMMIT }}
-          path: ${{ runner.temp }}/panwatch-windows11-rc7-data/validated-portable/windows-portable.zip
+          path: ${{ runner.temp }}/panwatch-windows11-rc8-data/validated-portable/windows-portable.zip
           if-no-files-found: warn
           retention-days: 7
