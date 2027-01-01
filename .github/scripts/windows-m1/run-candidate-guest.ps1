@@ -327,77 +327,24 @@ function Observe-MenuBar([Diagnostics.Process]$App) {
     return [ordered]@{ root_items = $counts[0]; panwatch_items = $counts[1] }
 }
 
-function Get-AppTopLevelWindows([Diagnostics.Process]$App) {
-    $pidCondition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ProcessIdProperty, $App.Id)
-    return [Windows.Automation.AutomationElement]::RootElement.FindAll(
-        [Windows.Automation.TreeScope]::Children, $pidCondition)
-}
-
 function Open-BackupMenu([Diagnostics.Process]$App, [bool]$Restore) {
-    $operation = if ($Restore) { 'Restore' } else { 'Export' }
-    $label = if ($Restore) { '^(Restore Backup|\u6062\u590d\u5907\u4efd)(\u2026|\.{3})?$' }
-             else { '^(Export Backup|\u5bfc\u51fa\u5907\u4efd)(\u2026|\.{3})?$' }
-    $target = Wait-For "enabled native PanWatch > $operation Backup menu" {
-        try {
-            $window = Get-Window $App
-            if ($null -eq $window) { return }
-            $handle = [IntPtr]$window.Current.NativeWindowHandle
-            $command = [PanWatchCandidateWindow]::FindBackupMenuCommand($handle, [uint32]$App.Id, $Restore)
-            if ($command -ne 0) { @{ window = $window; command = $command; handle = $handle } }
-        } catch [Windows.Automation.ElementNotAvailableException] { }
-    } -Seconds 35
-    $action = [ordered]@{
-        command_id = $target.command; visible_root_item = $false; visible_operation_item = $false
-        menu_open_method = $null; selection_method = $null
-    }
-    $report.native_backup["$($operation.ToLowerInvariant())_menu"] = $action
-
-    $rootItem = Find-Control $target.window '^PanWatch$' 'MenuItem'
-    $expand = $null
-    if ($null -ne $rootItem -and
-        $rootItem.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-        $action.visible_root_item = $true
-        $expand.Expand()
-        $action.menu_open_method = 'visible_menu_bar_expand'
-    } else {
-        Require ([PanWatchCandidateWindow]::GetForegroundWindow() -eq $target.handle) 'PanWatch is not foreground before native menu navigation'
-        [Windows.Forms.SendKeys]::SendWait('{F10}{DOWN}')
-        $action.menu_open_method = 'foreground_native_menu_keyboard'
-    }
-
-    try {
-        $item = Wait-For "visible native $operation Backup menu item" {
-            foreach ($rootWindow in @(Get-AppTopLevelWindows $App)) {
-                try {
-                    $match = Find-Control $rootWindow $label 'MenuItem'
-                    if ($match) { return $match }
-                } catch [Windows.Automation.ElementNotAvailableException] { }
-            }
-        } -Seconds 6
-        $action.visible_operation_item = $true
-        $invoke = $null
-        if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
-            $invoke.Invoke()
-            $action.selection_method = 'visible_native_item_invoke'
-        } else {
-            $item.SetFocus()
-            [void](Wait-For 'focused visible native backup item' { $item.Current.HasKeyboardFocus } -Seconds 4)
-            [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-            $action.selection_method = 'visible_native_item_enter'
-        }
-    } catch [TimeoutException] {
-        $foreground = [PanWatchCandidateWindow]::GetForegroundWindow()
-        [uint32]$owner = 0
-        [void][PanWatchCandidateWindow]::GetWindowThreadProcessId($foreground, [ref]$owner)
-        Require ($owner -eq $App.Id) 'Native menu navigation lost the owned application foreground'
-        [Windows.Forms.SendKeys]::SendWait('{ESC}')
-        [void](Wait-For 'original native menu window foreground after closing keyboard menu' {
-            [PanWatchCandidateWindow]::GetForegroundWindow() -eq $target.handle
-        } -Seconds 5)
-        Require ([PanWatchCandidateWindow]::PostBackupMenuCommand($target.handle, [uint32]$App.Id, $target.command, $Restore)) 'Verified native backup action could not be queued'
-        $action.selection_method = 'verified_native_command_fallback'
-    }
+    $operation = if ($Restore) { 'restore' } else { 'export' }
+    $action = [ordered]@{command_id = $null; menu_bar = $null; visible_item = $null; selection_method = $null}
+    $report.native_backup["${operation}_menu"] = $action
+    $target = Wait-For "foreground with enabled native $operation menu item" {
+        $handle = [PanWatchCandidateWindow]::GetForegroundWindow()
+        $command = [PanWatchCandidateWindow]::FindBackupMenuCommand($handle, [uint32]$App.Id, $Restore)
+        if ($command -ne 0) { @{ handle = $handle; command = $command } }
+    } -Seconds 15
+    $action.command_id = $target.command
+    $action.menu_bar = [PanWatchCandidateWindow]::ClickBackupMenuBar($target.handle, [uint32]$App.Id)
+    Require ($action.menu_bar -ceq 'click_delivered') 'Native PanWatch menu bar was not physically hit-tested and clicked'
+    [void](Wait-For "visible $operation menu row to be verified and clicked on the same process" {
+        $action.visible_item = [PanWatchCandidateWindow]::ClickVisibleBackupItem(
+            $target.handle, [uint32]$App.Id, $target.command, $Restore)
+        if ($action.visible_item -ceq 'click_delivered') { $true }
+    } -Seconds 12)
+    $action.selection_method = 'visible_same_process_win32_click'
     return $target.command
 }
 
@@ -428,22 +375,19 @@ function Wait-NativeDialog([Diagnostics.Process]$App, [string]$Title, [string]$B
     if (-not $report.native_backup.Contains('dialogs')) { $report.native_backup.dialogs = [ordered]@{} }
     $report.native_backup.dialogs[$report.stage] = $observed
     return Wait-For "app-owned native $Title dialog with $ButtonName" {
-        $windows = @(Get-AppTopLevelWindows $App)
+        $windows = @([PanWatchCandidateWindow]::VisibleTopLevelWindows([uint32]$App.Id))
         $observed.app_top_level_count = [Math]::Max($observed.app_top_level_count, $windows.Count)
         $foreground = [PanWatchCandidateWindow]::GetForegroundWindow()
-        foreach ($window in $windows) {
+        foreach ($handle in $windows) {
             try {
-                $handle = [IntPtr]$window.Current.NativeWindowHandle
-                if ($handle -eq [IntPtr]::Zero) { continue }
-                $classMatches = $window.Current.ClassName -eq '#32770'
+                $classMatches = [PanWatchCandidateWindow]::NativeClass($handle) -ceq '#32770'
                 $observed.any_same_pid_dialog = $observed.any_same_pid_dialog -or $classMatches
-                $titleMatches = $window.Current.Name -ceq $Title
-                $caption = [Text.StringBuilder]::new(128)
-                [void][PanWatchCandidateWindow]::GetWindowText($handle, $caption, $caption.Capacity)
-                $captionMatches = $caption.ToString() -ceq $Title
-                $observed.expected_uia_title = $observed.expected_uia_title -or $titleMatches
+                $captionMatches = [PanWatchCandidateWindow]::NativeTitle($handle) -ceq $Title
                 $observed.expected_win32_title = $observed.expected_win32_title -or $captionMatches
-                if (-not ($titleMatches -or $captionMatches)) { continue }
+                if (-not $captionMatches) { continue }
+                $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                if ($null -eq $window) { continue }
+                $observed.expected_uia_title = $observed.expected_uia_title -or ($window.Current.Name -ceq $Title)
                 $inFront = $foreground -eq $handle
                 $observed.expected_dialog_foreground = $observed.expected_dialog_foreground -or $inFront
                 $observed.expected_dialog_has_owner_handle = $observed.expected_dialog_has_owner_handle -or
@@ -607,6 +551,7 @@ try {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
 using System.Text;
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
@@ -619,6 +564,141 @@ public static class PanWatchCandidateWindow {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public IntPtr Extra;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputData {
+        [FieldOffset(0)] public MouseInput Mouse;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input {
+        public uint Type;
+        public InputData Data;
+    }
+
+    private delegate bool WindowEnumerator(IntPtr handle, IntPtr value);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator enumerate, IntPtr data);
+    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetClassName(IntPtr handle, StringBuilder value, int length);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr handle, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint row, out Rect rect);
+    [DllImport("user32.dll")] private static extern int MenuItemFromPoint(IntPtr window, IntPtr menu, Point point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] input, int size);
+
+    public static string NativeClass(IntPtr handle) {
+        var text = new StringBuilder(128);
+        GetClassName(handle, text, text.Capacity);
+        return text.ToString();
+    }
+
+    public static string NativeTitle(IntPtr handle) {
+        var text = new StringBuilder(256);
+        GetWindowText(handle, text, text.Capacity);
+        return text.ToString();
+    }
+
+    private static bool VisibleOwnedWindow(IntPtr handle, uint owner) {
+        uint actualOwner;
+        return handle != IntPtr.Zero && IsWindowVisible(handle) &&
+               GetWindowThreadProcessId(handle, out actualOwner) != 0 && actualOwner == owner;
+    }
+
+    public static IntPtr[] VisibleTopLevelWindows(uint owner) {
+        var windows = new List<IntPtr>();
+        EnumWindows(delegate(IntPtr handle, IntPtr value) {
+            if (VisibleOwnedWindow(handle, owner)) windows.Add(handle);
+            return true;
+        }, IntPtr.Zero);
+        return windows.ToArray();
+    }
+
+    private static bool SameMenuItem(IntPtr window, IntPtr menu, bool popup, int row, Point point) {
+        IntPtr hitTestWindow = popup ? IntPtr.Zero : window;
+        if (MenuItemFromPoint(hitTestWindow, menu, point) == row) return true;
+        if (popup) {
+            Point client = point;
+            if (!ScreenToClient(window, ref client)) return false;
+            return MenuItemFromPoint(window, menu, client) == row;
+        }
+
+        Rect bounds;
+        if (!GetWindowRect(window, out bounds)) return false;
+        var relative = new Point { X = point.X - bounds.Left, Y = point.Y - bounds.Top };
+        return MenuItemFromPoint(window, menu, relative) == row;
+    }
+
+    private static string ClickMenuItem(IntPtr main, IntPtr menu, uint owner, bool popup, int row) {
+        Rect rect;
+        if (!GetMenuItemRect(popup ? IntPtr.Zero : main, menu, (uint)row, out rect) ||
+            rect.Right - rect.Left < 5 || rect.Bottom - rect.Top < 5) return "no_visible_item_rectangle";
+
+        var point = new Point { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 };
+        IntPtr hit = WindowFromPoint(point);
+        if (!VisibleOwnedWindow(hit, owner)) return "item_point_not_owned";
+        if (popup ? NativeClass(hit) != "#32768" : hit != main) return "item_point_not_on_expected_menu";
+        if (!SameMenuItem(hit, menu, popup, row, point)) return "native_hit_test_did_not_match";
+        if (!SetCursorPos(point.X, point.Y) || WindowFromPoint(point) != hit ||
+            !SameMenuItem(hit, menu, popup, row, point)) return "item_changed_before_click";
+
+        var input = new[] {
+            new Input { Data = new InputData { Mouse = new MouseInput { Flags = 0x0002 } } },
+            new Input { Data = new InputData { Mouse = new MouseInput { Flags = 0x0004 } } }
+        };
+        uint delivered = SendInput((uint)input.Length, input, Marshal.SizeOf(typeof(Input)));
+        return delivered == input.Length ? "click_delivered" : "click_not_delivered";
+    }
+
+    public static string ClickBackupMenuBar(IntPtr window, uint owner) {
+        if (!IsOwnedForegroundWindow(window, owner)) return "main_window_not_foreground";
+        IntPtr bar = GetMenu(window);
+        if (!IsMenu(bar)) return "no_attached_menu";
+        for (int top = 0; top < GetMenuItemCount(bar); top++) {
+            if (MenuLabel(bar, top) == "PanWatch" && IsMenu(GetSubMenu(bar, top))) {
+                return ClickMenuItem(window, bar, owner, false, top);
+            }
+        }
+        return "no_panwatch_menu";
+    }
+
+    public static string ClickVisibleBackupItem(IntPtr window, uint owner, uint expectedCommand, bool restore) {
+        IntPtr foreground = GetForegroundWindow();
+        if (!VisibleOwnedWindow(window, owner) || !VisibleOwnedWindow(foreground, owner) ||
+            (foreground != window && NativeClass(foreground) != "#32768")) return "menu_process_not_foreground";
+        IntPtr bar = GetMenu(window);
+        if (!IsMenu(bar)) return "no_attached_menu";
+        for (int top = 0; top < GetMenuItemCount(bar); top++) {
+            if (MenuLabel(bar, top) != "PanWatch") continue;
+            IntPtr menu = GetSubMenu(bar, top);
+            if (!IsMenu(menu)) return "no_panwatch_submenu";
+            for (int row = 0; row < GetMenuItemCount(menu); row++) {
+                string label = MenuLabel(menu, row);
+                if (label != (restore ? "Restore Backup" : "Export Backup") &&
+                    label != (restore ? "\u6062\u590d\u5907\u4efd" : "\u5bfc\u51fa\u5907\u4efd")) continue;
+                uint flags = GetMenuState(menu, (uint)row, ByPosition);
+                if ((flags & DisabledOrGrayed) != 0 || GetMenuItemID(menu, row) != expectedCommand)
+                    return "expected_item_disabled_or_changed";
+                return ClickMenuItem(window, menu, owner, true, row);
+            }
+            return "no_matching_backup_item";
+        }
+        return "no_panwatch_menu";
+    }
 
     private const uint ByPosition = 0x400;
     private const uint DisabledOrGrayed = 0x3;
@@ -915,7 +995,7 @@ public static class PanWatchBackupReadback {
         $report.failure_detail = $_.Exception.Message
     }
     $report.failure_line = $_.InvocationInfo.ScriptLineNumber
-    if ($null -ne $local -and $report.stage -match '^(export|restore)-native-' -and
+    if ($null -ne $local -and $report.stage -match '^(export|restore)-native-(save-picker|open-picker|result|confirm)$' -and
         $report.checks.Contains('initialized_workspace')) {
         try {
             $window = Get-Window $local

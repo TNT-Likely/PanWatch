@@ -90,8 +90,7 @@ def verify_pass(report, manifest, files):
                 f"Native menu was invalid in {window}")
     if server:
         for operation, lookup in (("export", "export-native-save-picker"), ("restore", "restore-native-open-picker")):
-            require(backup[f"{operation}_menu"]["selection_method"] in (
-                "visible_native_item_invoke", "visible_native_item_enter", "verified_native_command_fallback"),
+            require(backup[f"{operation}_menu"]["selection_method"] == "visible_same_process_win32_click",
                 f"Native menu action for {operation} is missing")
             dialog = backup["dialogs"][lookup]
             require((dialog["expected_win32_title"] or dialog["expected_uia_title"])
