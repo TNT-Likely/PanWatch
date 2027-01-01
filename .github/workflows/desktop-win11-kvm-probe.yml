@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SOURCE_COMMIT: 48e0ef3bf33b8f1281c3d40a531f8d8c15fe6b82
-  BUILD_RUN_ID: '53086128107'
-  DESKTOP_VERSION: 0.27.1-rc.5
+  SOURCE_COMMIT: 556e3ba79a24af0a853429d988a055684c27a9a1
+  BUILD_RUN_ID: '53092161961'
+  DESKTOP_VERSION: 0.27.1-rc.6
   M1_EXTENDED: '1'
   M0_SCRIPTS: .github/scripts/windows-m0
   M1_SCRIPTS: .github/scripts/windows-m1
@@ -178,7 +178,22 @@ jobs:
             > "$QA/private/qemu.log" 2>&1 &
           vm_pid=$!
           reported_stage=
+          reported_boot=
           core_attempted=0
+          boot_pattern=$'^PANWATCH_BOOT1 (first-logon|media-found|candidate-invoking|candidate-returned|candidate-script-missing|candidate-startup-failed [a-zA-Z]+ [0-9]+)\r?$'
+          record_boot_failure() {
+            if [[ -f "$QA/private/client.serial" ]]; then
+              LC_ALL=C grep -aE "$boot_pattern" "$QA/private/client.serial" > "$QA/receipt/boot-stages.txt" || true
+            fi
+            if [[ ! -s "$QA/receipt/boot-stages.txt" ]]; then
+              printf 'No first-logon boot marker was received.\n' > "$QA/receipt/boot-stages.txt"
+            fi
+            # The bootstrap will not invoke the candidate before emitting its marker.
+            if [[ -s "$QA/private/latest-screen.png" ]] &&
+                ! grep -aqE 'PANWATCH_BOOT1 candidate-invoking|PANWATCH_CANDIDATE1' "$QA/private/client.serial"; then
+              cp "$QA/private/latest-screen.png" "$QA/receipt/boot-failure-screen.png"
+            fi
+          }
           recover_core_checkpoint() {
             (( core_attempted == 0 )) || return 0
             [[ -f "$QA/private/client.serial" ]] || return 0
@@ -193,6 +208,7 @@ jobs:
           for cycle in {1..120}; do
             recover_core_checkpoint
             if ! kill -0 "$vm_pid" 2>/dev/null; then
+              record_boot_failure
               cat "$QA/private/qemu.log"
               exit 1
             fi
@@ -201,6 +217,11 @@ jobs:
                 "$QA/client.qmp" "$QA/private/latest-screen.png" || true
             fi
             if [[ ! -f "$QA/private/client.serial" ]]; then sleep 20; continue; fi
+            current_boot=$(LC_ALL=C grep -aoE "$boot_pattern" "$QA/private/client.serial" | tail -n 1 || true)
+            if [[ -n "$current_boot" && "$current_boot" != "$reported_boot" ]]; then
+              printf '%s\n' "$current_boot"
+              reported_boot=$current_boot
+            fi
             current_stage=$(LC_ALL=C grep -aoE 'PANWATCH_CANDIDATE1 STAGE [0-9a-f]{32} [a-z0-9-]+' "$QA/private/client.serial" | tail -n 1 || true)
             if [[ -n "$current_stage" && "$current_stage" != "$reported_stage" ]]; then
               printf '%s\n' "$current_stage"
@@ -211,13 +232,19 @@ jobs:
               python "$M1_SCRIPTS/candidate.py" --m0-scripts "$M0_SCRIPTS" collect \
                 --serial "$QA/private/client.serial" --manifest "$QA/media/candidate.json" \
                 --upstream "$QA/upstream" --output "$QA/receipt/guest" --timeout 5 || result=$?
+              if (( result != 0 )); then record_boot_failure; fi
               cleanup
               trap - EXIT
               exit "$result"
             fi
+            if [[ "$current_boot" == *'candidate-startup-failed '* || "$current_boot" == *'candidate-script-missing'* ]]; then
+              record_boot_failure
+              exit 1
+            fi
             sleep 20
           done
           recover_core_checkpoint
+          record_boot_failure
           printf 'Timed out waiting for Windows client acceptance evidence.\n' >&2
           exit 1
       - uses: actions/upload-artifact@v4
@@ -229,6 +256,8 @@ jobs:
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/candidate.json
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/host-kvm.txt
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/microsoft-media.json
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/boot-stages.txt
+            ${{ runner.temp }}/panwatch-windows11-m1/receipt/boot-failure-screen.png
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-m1-candidate.json
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-m1-core.json
             ${{ runner.temp }}/panwatch-windows11-m1/receipt/guest/windows-guest-check.json

@@ -131,8 +131,16 @@ def stage(args):
     old = "'run-kvm-guest.ps1') -RemoteOnly;"
     require(answer.count(old) == 1 and answer.count("__EPHEMERAL_QA_PASSWORD__") == 2,
             "Pinned KVM first-logon template changed")
-    answer = answer.replace(old, "'run-candidate-guest.ps1');")
+    answer = answer.replace(old, "'start-candidate-guest.ps1');")
     answer = answer.replace("powershell.exe -NoProfile -WindowStyle", "powershell.exe -NoProfile -Sta -WindowStyle")
+    locate_media = "foreach ($volume in [IO.DriveInfo]::GetDrives())"
+    require(answer.count(locate_media) == 1, "Pinned KVM media discovery changed")
+    first_logon = (
+        "$port = [IO.Ports.SerialPort]::new('COM1', 115200); "
+        "try { $port.WriteTimeout = 2000; $port.Open(); $port.WriteLine('PANWATCH_BOOT1 first-logon') } "
+        "catch {} finally { $port.Dispose() }; "
+    )
+    answer = answer.replace(locate_media, first_logon + locate_media)
     answer = answer.replace("__EPHEMERAL_QA_PASSWORD__", f"Qa!{secrets.token_hex(18)}a9")
     answer_path = args.media / "Autounattend.xml"
     answer_path.write_text(answer, encoding="utf-8")
@@ -140,6 +148,7 @@ def stage(args):
     for source, destination in (
         (args.installer, "PanWatch-candidate-setup.exe"),
         (args.upstream / "qa-ca.pem", "qa-ca.pem"),
+        (ROOT / "start-candidate-guest.ps1", "start-candidate-guest.ps1"),
         (ROOT / "run-candidate-guest.ps1", "run-candidate-guest.ps1"),
         (args.m0_scripts / "windows-guest-check.ps1", "windows-guest-check.ps1"),
     ):
