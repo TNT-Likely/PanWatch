@@ -2,7 +2,6 @@
 import asyncio
 from dataclasses import dataclass
 
-from openai import APIError
 from pan_investment_research import InvestmentResearch, ResearchResult
 from pan_investment_research.engine import constrain_execution
 
@@ -31,6 +30,8 @@ class Events:
 
 
 async def run_groups(prepared, policy, model, budget, *, publish_event, completed, save_group):
+    from openai import APIError
+
     engine = InvestmentResearch()
     size = policy.max_group_size
     batches = [prepared.securities[i:i + size] for i in range(0, len(prepared.securities), size)]

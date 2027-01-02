@@ -4,6 +4,8 @@
  * 进度走新增的 /api/agents/runs/:trace_id/progress。
  */
 import { fetchAPI, getToken } from './client'
+import { fetchPanWatch } from './desktop'
+import { downloadBlob } from './download'
 import { interfaceText } from './locale'
 
 export interface TradingAgentsTriggerResult {
@@ -205,7 +207,7 @@ export const tradingAgentsApi = {
     const token = getToken()
     const qs = new URLSearchParams({ stock_symbol: symbol, analysis_date: date })
     if (market) qs.set('market', market)
-    const resp = await fetch(`/api/agents/tradingagents/analysis/pdf?${qs.toString()}`, {
+    const resp = await fetchPanWatch(`/api/agents/tradingagents/analysis/pdf?${qs.toString()}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
     if (!resp.ok) {
@@ -229,14 +231,7 @@ export const tradingAgentsApi = {
         /* 保留默认文件名 */
       }
     }
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, filename)
   },
 
   /** 查某只股票最近 30 分钟有没有在跑或刚完成的 TA 任务(后端权威源)。

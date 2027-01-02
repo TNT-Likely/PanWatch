@@ -133,28 +133,6 @@ function computeRsi(closes: number[], period = 6): Array<number | null> {
   return out
 }
 
-function getLW() {
-  return (window as any)?.LightweightCharts || null
-}
-
-function addCandles(chart: any, LW: any, options: any) {
-  if (typeof chart?.addCandlestickSeries === 'function') return chart.addCandlestickSeries(options)
-  if (typeof chart?.addSeries === 'function' && LW?.CandlestickSeries) return chart.addSeries(LW.CandlestickSeries, options)
-  throw new Error('Candlestick series API not available')
-}
-
-function addLine(chart: any, LW: any, options: any) {
-  if (typeof chart?.addLineSeries === 'function') return chart.addLineSeries(options)
-  if (typeof chart?.addSeries === 'function' && LW?.LineSeries) return chart.addSeries(LW.LineSeries, options)
-  throw new Error('Line series API not available')
-}
-
-function addHistogram(chart: any, LW: any, options: any) {
-  if (typeof chart?.addHistogramSeries === 'function') return chart.addHistogramSeries(options)
-  if (typeof chart?.addSeries === 'function' && LW?.HistogramSeries) return chart.addSeries(LW.HistogramSeries, options)
-  throw new Error('Histogram series API not available')
-}
-
 export default function InteractiveKline(props: {
   symbol: string
   market: string
@@ -166,7 +144,7 @@ export default function InteractiveKline(props: {
   const tr = (key: string, options?: Record<string, unknown>) =>
     (t as unknown as (key: string, options?: Record<string, unknown>) => string)(`interactiveKline.${key}`, options)
   const english = (i18n.resolvedLanguage || i18n.language).toLowerCase().startsWith('en')
-  const [lwReady, setLwReady] = useState(!!getLW())
+  const [chartLibrary, setChartLibrary] = useState<typeof import('lightweight-charts')>()
   const [libError, setLibError] = useState(false)
   const [interval, setIntervalValue] = useState<'1d' | '1w' | '1m'>(props.initialInterval || '1d')
   const [loading, setLoading] = useState(false)
@@ -229,26 +207,14 @@ export default function InteractiveKline(props: {
   }, [props.initialInterval, props.symbol, props.market])
 
   useEffect(() => {
-    if (lwReady) return
     let cancelled = false
-    const start = Date.now()
-    const t = window.setInterval(() => {
-      if (cancelled) return
-      if (getLW()) {
-        setLwReady(true)
-        clearInterval(t)
-        return
-      }
-      if (Date.now() - start > 3500) {
-        setLibError(true)
-        clearInterval(t)
-      }
-    }, 200)
-    return () => {
-      cancelled = true
-      clearInterval(t)
-    }
-  }, [lwReady])
+    void import('lightweight-charts').then(module => {
+      if (!cancelled) setChartLibrary(module)
+    }).catch(() => {
+      if (!cancelled) setLibError(true)
+    })
+    return () => { cancelled = true }
+  }, [])
 
   const series = useMemo(() => {
     const klines = (data || []).slice().filter(k => !!parseBusinessDay(k.date))
@@ -298,10 +264,10 @@ export default function InteractiveKline(props: {
   const showSkeleton = loading && !series.klines.length
 
   useEffect(() => {
-    const LW = getLW()
-    if (!LW || !lwReady) return
+    if (!chartLibrary) return
     if (!containerRef.current) return
     if (!series.candles.length) return
+    const { CandlestickSeries, ColorType, HistogramSeries, LineSeries, createChart } = chartLibrary
 
     const container = containerRef.current
     const macdEl = macdRef.current
@@ -315,12 +281,13 @@ export default function InteractiveKline(props: {
 
     const defaultBars = interval === '1d' ? 100 : interval === '1w' ? 78 : 72
     const defaultSpacing = interval === '1d' ? 8.5 : interval === '1w' ? 10 : 10
-    const chart = LW.createChart(container, {
+    const chart = createChart(container, {
       width: container.clientWidth,
       height: 380,
       layout: {
-        background: { color: `hsl(${bg})` },
+        background: { type: ColorType.Solid, color: `hsl(${bg})` },
         textColor: `hsl(${fg} / 0.85)`,
+        attributionLogo: true,
       },
       rightPriceScale: { borderVisible: false },
       timeScale: {
@@ -340,7 +307,7 @@ export default function InteractiveKline(props: {
       crosshair: { mode: 1 },
     })
 
-    const candleSeries = addCandles(chart, LW, {
+    const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: palette.up.bright,
       downColor: palette.down.bright,
       borderUpColor: palette.up.bright,
@@ -350,18 +317,18 @@ export default function InteractiveKline(props: {
     })
     candleSeries.setData(series.candles)
 
-    const volSeries = addHistogram(chart, LW, {
+    const volSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: 'vol',
       priceFormat: { type: 'volume' },
     })
     volSeries.setData(series.volumes)
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
-    const volMa5Series = addLine(chart, LW, { priceScaleId: 'vol', color: 'rgba(245, 158, 11, 0.9)', lineWidth: 1 })
-    const volMa10Series = addLine(chart, LW, { priceScaleId: 'vol', color: 'rgba(14, 165, 233, 0.9)', lineWidth: 1 })
+    const volMa5Series = chart.addSeries(LineSeries, { priceScaleId: 'vol', color: 'rgba(245, 158, 11, 0.9)', lineWidth: 1 })
+    const volMa10Series = chart.addSeries(LineSeries, { priceScaleId: 'vol', color: 'rgba(14, 165, 233, 0.9)', lineWidth: 1 })
 
-    const ma5Series = addLine(chart, LW, { color: 'rgba(99, 102, 241, 0.85)', lineWidth: 2 })
-    const ma10Series = addLine(chart, LW, { color: 'rgba(245, 158, 11, 0.85)', lineWidth: 2 })
-    const ma20Series = addLine(chart, LW, { color: 'rgba(14, 165, 233, 0.85)', lineWidth: 2 })
+    const ma5Series = chart.addSeries(LineSeries, { color: 'rgba(99, 102, 241, 0.85)', lineWidth: 2 })
+    const ma10Series = chart.addSeries(LineSeries, { color: 'rgba(245, 158, 11, 0.85)', lineWidth: 2 })
+    const ma20Series = chart.addSeries(LineSeries, { color: 'rgba(14, 165, 233, 0.85)', lineWidth: 2 })
 
     const mapLine = (arr: Array<number | null>) =>
       series.klines
@@ -381,11 +348,11 @@ export default function InteractiveKline(props: {
     let macdChart: any = null
     let rsiChart: any = null
     if (macdEl) {
-      macdChart = LW.createChart(macdEl, {
+      macdChart = createChart(macdEl, {
         width: macdEl.clientWidth,
         height: 150,
         layout: {
-          background: { color: `hsl(${bg})` },
+          background: { type: ColorType.Solid, color: `hsl(${bg})` },
           textColor: `hsl(${fg} / 0.75)`,
         },
         rightPriceScale: { borderVisible: false },
@@ -396,9 +363,9 @@ export default function InteractiveKline(props: {
         },
         crosshair: { mode: 0 },
       })
-      const macdLine = addLine(macdChart, LW, { color: 'rgba(99, 102, 241, 0.85)', lineWidth: 2 })
-      const sigLine = addLine(macdChart, LW, { color: 'rgba(14, 165, 233, 0.85)', lineWidth: 2 })
-      const hist = addHistogram(macdChart, LW, {
+      const macdLine = macdChart.addSeries(LineSeries, { color: 'rgba(99, 102, 241, 0.85)', lineWidth: 2 })
+      const sigLine = macdChart.addSeries(LineSeries, { color: 'rgba(14, 165, 233, 0.85)', lineWidth: 2 })
+      const hist = macdChart.addSeries(HistogramSeries, {
         priceFormat: { type: 'price', precision: 3, minMove: 0.001 },
       })
 
@@ -436,11 +403,11 @@ export default function InteractiveKline(props: {
       const rsiRoot = document.createElement('div')
       rsiRoot.className = 'mt-2'
       macdEl.parentElement?.appendChild(rsiRoot)
-      rsiChart = LW.createChart(rsiRoot, {
+      rsiChart = createChart(rsiRoot, {
         width: macdEl.clientWidth,
         height: 110,
         layout: {
-          background: { color: `hsl(${bg})` },
+          background: { type: ColorType.Solid, color: `hsl(${bg})` },
           textColor: `hsl(${fg} / 0.75)`,
         },
         rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.15, bottom: 0.1 } },
@@ -450,7 +417,7 @@ export default function InteractiveKline(props: {
           horzLines: { color: 'rgba(148, 163, 184, 0.06)' },
         },
       })
-      const rsiLine = addLine(rsiChart, LW, { color: 'rgba(234, 88, 12, 0.9)', lineWidth: 2 })
+      const rsiLine = rsiChart.addSeries(LineSeries, { color: 'rgba(234, 88, 12, 0.9)', lineWidth: 2 })
       const rsiData = series.klines
         .map((k, i) => {
           const v = series.rsi6[i]
@@ -553,7 +520,7 @@ export default function InteractiveKline(props: {
         // ignore
       }
     }
-  }, [series, lwReady, showRsi, indexByDate, interval, palette])
+  }, [series, chartLibrary, showRsi, indexByDate, interval, palette])
 
   return (
     <div className="card p-4 md:p-5">
@@ -596,7 +563,7 @@ export default function InteractiveKline(props: {
         </div>
       ) : null}
 
-      {!lwReady && libError ? (
+      {libError ? (
         <div className="text-[12px] text-amber-700 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2 mb-3">
           {tr('libraryFailed')}
         </div>

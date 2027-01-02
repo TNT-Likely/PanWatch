@@ -118,6 +118,10 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 
 ## 快速开始
 
+使用 Apple 芯片的 Mac 和 Windows 11 x64 电脑可下载 [PanWatch 桌面版 0.2.0 预览版](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0)。已有 PanWatch Cloud 0.27.x 的用户可选 **Lite**，用 HTTPS 连接。**Full** 还可以在本机运行服务，无需 Docker。本机首次截取 K 线图时会下载并缓存截图组件。Windows 安装包未签名，仅在缺少 WebView2 时联网补装。Mac 用户可参考 [macOS 桌面版指南](docs/desktop-macos.zh-CN.md)，了解安装、工作区和备份。
+
+在 Full 开发版的本机工作区，也可从**设置 → 工作区 → K 线截图组件**提前下载并查看进度。远端工作区由服务器处理截图。
+
 ```bash
 docker run -d \
   --name panwatch \

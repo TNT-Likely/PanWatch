@@ -373,6 +373,7 @@ export const configuration = {
     moveUp: '上移（提高优先级）',
     moveDown: '下移',
     testConnection: '测试连接',
+    localChartSetup: '正在测试 K 线截图。首次使用会下载并缓存约 130–145 MiB 的组件，请保持联网。',
     settings: '设置',
     form: {
       title: '数据源设置 — {{name}}',

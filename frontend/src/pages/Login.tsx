@@ -1,13 +1,16 @@
 import { useState, useEffect } from 'react'
 import { createPath, useLocation, useNavigate, type Path } from 'react-router-dom'
-import { TrendingUp, Lock, Eye, EyeOff, User, Languages } from 'lucide-react'
+import { TrendingUp, Lock, Eye, EyeOff, User, Languages, Cloud, Monitor } from 'lucide-react'
 import { authApi } from '@panwatch/api'
+import { getDesktopRuntime } from '@panwatch/api/desktop'
+import { saveAuthSession } from '@panwatch/api/client'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Label } from '@panwatch/base-ui/components/ui/label'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { useTranslation } from 'react-i18next'
 import { changeLocale, normalizeLocale } from '@/i18n'
+import { DesktopConnectionNotice, DesktopWorkspaceLabel } from '@/components/DesktopWorkspace'
 
 function destinationAfterLogin(from: Partial<Path> | undefined) {
   if (typeof from?.pathname !== 'string' || !from.pathname.startsWith('/')) return '/'
@@ -23,8 +26,12 @@ function destinationAfterLogin(from: Partial<Path> | undefined) {
   return '/'
 }
 
-export default function LoginPage() {
+export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
+  connectionAttempt?: number
+  retryConnection?: () => void
+} = {}) {
   const navigate = useNavigate()
+  const workspace = getDesktopRuntime()
   const { state } = useLocation()
   const { toast } = useToast()
   const { t, i18n: i18nInstance } = useTranslation(['auth', 'common', 'settings'])
@@ -38,14 +45,15 @@ export default function LoginPage() {
   const [checking, setChecking] = useState(true)
 
   useEffect(() => {
-    // 检查认证状态
+    let active = true
     authApi.status()
       .then(data => {
-        setIsSetup(!data.initialized)
-        setChecking(false)
+        if (active) setIsSetup(!data.initialized)
       })
-      .catch(() => setChecking(false))
-  }, [])
+      .catch(() => {})
+      .finally(() => { if (active) setChecking(false) })
+    return () => { active = false }
+  }, [connectionAttempt])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -68,9 +76,7 @@ export default function LoginPage() {
         ? await authApi.setup({ username, password })
         : await authApi.login({ username, password })
 
-      // 保存 token
-      localStorage.setItem('token', data.token)
-      localStorage.setItem('token_expires', data.expires_at)
+      saveAuthSession(data.token, data.expires_at)
 
       toast(isSetup ? t('auth:messages.setupSuccess') : t('auth:messages.loginSuccess'), 'success')
       navigate(destinationAfterLogin(state?.from), { replace: true })
@@ -81,7 +87,7 @@ export default function LoginPage() {
     }
   }
 
-  if (checking) {
+  if (checking && !retryConnection) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <span className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
@@ -90,7 +96,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+    <div className={`min-h-screen flex items-center justify-center bg-background px-4 ${workspace ? 'bg-gradient-to-b from-primary/5 to-transparent py-16' : ''}`}>
       <Button
         type="button"
         variant="ghost"
@@ -102,20 +108,31 @@ export default function LoginPage() {
         <Languages className="h-3.5 w-3.5" />
         {t('settings:language.quickSwitch')}
       </Button>
-      <div className="w-full max-w-sm">
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-16 h-16 rounded-2xl bg-primary flex items-center justify-center mb-4">
-            <TrendingUp className="w-8 h-8 text-white" />
+      <div className={workspace ? 'w-full max-w-[408px]' : 'w-full max-w-sm'}>
+        {workspace ? (
+          <header className="mb-6 flex items-center gap-3 px-1">
+            <img src="/icon-192.png" width="44" height="44" alt="" className="rounded-xl shadow-sm" />
+            <h1 className="text-2xl font-bold tracking-tight">{t('common:product.englishName')}</h1>
+            <div className="ml-auto flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+              {workspace.mode === 'local' ? <Monitor className="h-4 w-4 shrink-0" /> : <Cloud className="h-4 w-4 shrink-0" />}
+              <DesktopWorkspaceLabel className="truncate" />
+            </div>
+          </header>
+        ) : (
+          <div className="flex flex-col items-center mb-8">
+            <div className="w-16 h-16 rounded-2xl bg-primary flex items-center justify-center mb-4">
+              <TrendingUp className="w-8 h-8 text-white" />
+            </div>
+            <h1 className="text-2xl font-bold text-foreground">{t('common:product.name')}</h1>
+            <p className="text-sm text-muted-foreground mt-1">{t('common:product.englishName')}</p>
           </div>
-          <h1 className="text-2xl font-bold text-foreground">{t('common:product.name')}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t('common:product.englishName')}</p>
-        </div>
+        )}
 
         {/* Form */}
         <div className="card p-6">
-          <div className="flex items-center gap-2 mb-6">
-            <Lock className="w-5 h-5 text-primary" />
+          {retryConnection && <div className="mb-4"><DesktopConnectionNotice retry={retryConnection} /></div>}
+          <div className={`flex items-center gap-2 ${isSetup && workspace ? 'mb-1' : 'mb-6'}`}>
+            {!workspace && <Lock className="w-5 h-5 text-primary" />}
             <h2 className="text-lg font-semibold">
               {isSetup ? t('auth:title.setup') : t('auth:title.login')}
             </h2>
@@ -135,6 +152,10 @@ export default function LoginPage() {
                 <Input
                   id="login-username"
                   type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={username}
                   onChange={e => setUsername(e.target.value)}
                   placeholder={t('auth:fields.usernamePlaceholder')}
@@ -151,6 +172,10 @@ export default function LoginPage() {
                 <Input
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete={isSetup ? 'new-password' : 'current-password'}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   placeholder={isSetup ? t('auth:fields.passwordSetupPlaceholder') : t('auth:fields.passwordPlaceholder')}
@@ -175,6 +200,10 @@ export default function LoginPage() {
                 <Input
                   id="login-confirm-password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={confirmPassword}
                   onChange={e => setConfirmPassword(e.target.value)}
                   placeholder={t('auth:fields.confirmPasswordPlaceholder')}
@@ -194,9 +223,9 @@ export default function LoginPage() {
           </form>
         </div>
 
-        <p className="text-center text-xs text-muted-foreground mt-6">
+        {!workspace && <p className="text-center text-xs text-muted-foreground mt-6">
           {t('common:product.tagline')}
-        </p>
+        </p>}
       </div>
     </div>
   )

@@ -17,22 +17,9 @@
     <meta name="description" content="Self-hosted AI stock monitoring for A-shares, Hong Kong, and U.S. markets with TradingAgents." />
     <meta name="mobile-web-app-capable" content="yes" />
 
-    <!-- Lightweight Charts (CDN) -->
-    <script defer src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"
-      onerror="(function(){var s=document.createElement('script');s.defer=true;s.src='https://cdn.jsdelivr.net/npm/lightweight-charts/dist/lightweight-charts.standalone.production.js';document.head.appendChild(s);}())"></script>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <script>
-      // 注册 Service Worker
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js')
-            .then((reg) => console.log('SW registered:', reg.scope))
-            .catch((err) => console.log('SW registration failed:', err));
-        });
-      }
-    </script>
   </body>
 </html>

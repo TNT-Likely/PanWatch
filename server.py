@@ -1573,15 +1573,23 @@ async def lifespan(app):
         if enabled_ids:
             get_stock_list(enabled_ids=enabled_ids)
 
-    threading.Thread(target=refresh_stock_cache, daemon=True).start()
+    def warm_market_caches():
+        threading.Thread(target=refresh_stock_cache, daemon=True).start()
+        # 仅预热近期日历。实际查询始终以本地日历为准。
+        try:
+            from src.platform.scheduling.trading_calendar import refresh as refresh_trading_calendar
 
-    # 预热本地近期交易日历,不请求全历史数据;未公布年度不会授权自动交易。
-    try:
-        from src.platform.scheduling.trading_calendar import refresh as refresh_trading_calendar
+            asyncio.create_task(refresh_trading_calendar())
+        except Exception as e:
+            logger.warning(f"交易日历预热调度失败: {e}")
 
-        asyncio.create_task(refresh_trading_calendar())
-    except Exception as e:
-        logger.warning(f"交易日历预热调度失败: {e}")
+    # The desktop WebView needs the same process to serve its first screen.
+    # Give those requests priority over speculative catalogue and calendar work.
+    desktop_warmup = None
+    if os.environ.get("PANWATCH_DESKTOP_RUNTIME") == "1":
+        desktop_warmup = asyncio.get_running_loop().call_later(3, warm_market_caches)
+    else:
+        warm_market_caches()
 
     global scheduler, price_alert_scheduler, paper_trading_scheduler, context_maintenance_scheduler
     scheduler = build_scheduler()
@@ -1631,6 +1639,8 @@ async def lifespan(app):
         async with application_lifespan(app):
             yield
     finally:
+        if desktop_warmup is not None:
+            desktop_warmup.cancel()
         if scheduler:
             scheduler.shutdown()
             logger.info("Agent 调度器已关闭")

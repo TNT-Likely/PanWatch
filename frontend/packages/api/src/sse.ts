@@ -2,6 +2,7 @@
 // - readSSE: 单次连接，流结束后 resolve；连接失败直接 reject（调用方据此降级轮询/非流式）
 // - subscribeSSE: 自动重连订阅（带 Last-Event-ID 续推），用于进度/日志等 GET 流
 import { getToken, localizedApiError, type ApiResponse } from './client'
+import { fetchPanWatch } from './desktop'
 import { interfaceText } from './locale'
 
 export interface SSEEvent {
@@ -60,7 +61,7 @@ export async function readSSE(path: string, options: ReadSSEOptions): Promise<{ 
   }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
 
-  const res = await fetch(`/api${path}`, {
+  const res = await fetchPanWatch(`/api${path}`, {
     method: options.method || 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

@@ -10,6 +10,8 @@ import {
   type DeepAnalysisResult,
   type HistoryComparisonResponse,
 } from '@panwatch/api'
+import { openPanWatchPage } from '@panwatch/api/desktop'
+import { downloadBlob } from '@panwatch/api/download'
 import { getMarketBadge } from '@panwatch/biz-ui'
 import { useLocalStorage } from '@/lib/utils'
 import { formatQuantity } from '@/lib/position-quantity'
@@ -1032,26 +1034,30 @@ export default function StockInsightModal(props: {
   <text x="76" y="618" fill="#64748b" font-size="18" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Microsoft YaHei,sans-serif">${esc(tr('share.source'))}: ${esc(source)} · ${esc(tr('share.disclaimer'))}</text>
 </svg>`
 
-      const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image()
-        el.onload = () => resolve(el)
-        el.onerror = reject
-        el.src = url
-      })
       const canvas = document.createElement('canvas')
       canvas.width = 1200
       canvas.height = 630
       const ctx = canvas.getContext('2d')
       if (!ctx) throw new Error(tr('messages.canvasUnavailable'))
-      ctx.drawImage(img, 0, 0)
-      URL.revokeObjectURL(url)
-      const png = canvas.toDataURL('image/png')
-      const a = document.createElement('a')
-      a.href = png
-      a.download = `panwatch-${symbol}-${Date.now()}.png`
-      a.click()
+      const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image()
+          el.onload = () => resolve(el)
+          el.onerror = reject
+          el.src = url
+        })
+        ctx.drawImage(img, 0, 0)
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+      const png = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(result => {
+          if (result) resolve(result)
+          else reject(new Error(tr('messages.imageFailed')))
+        }, 'image/png')
+      })
+      downloadBlob(png, `panwatch-${symbol}-${Date.now()}.png`)
       toast(tr('messages.imageSaved'), 'success')
     } catch {
       toast(tr('messages.imageFailed'), 'error')
@@ -1729,9 +1735,8 @@ export default function StockInsightModal(props: {
                       size="sm"
                       className="h-8 px-2.5"
                       onClick={() =>
-                        window.open(
+                        openPanWatchPage(
                           analysisDetailPath(symbol, deepResult.timestamp ? String(deepResult.timestamp).slice(0, 10) : new Date().toISOString().slice(0, 10), market),
-                          '_blank',
                         )
                       }
                     >

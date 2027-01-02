@@ -1,9 +1,9 @@
-import { fetchAPI } from './client'
+import { fetchAPI, type ApiRequestOptions } from './client'
 
 export interface VersionInfo {
   version: string
 }
 
 export const appApi = {
-  version: () => fetchAPI<VersionInfo>('/version'),
+  version: (options?: ApiRequestOptions) => fetchAPI<VersionInfo>('/version', options),
 }

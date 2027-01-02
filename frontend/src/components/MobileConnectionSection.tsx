@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Copy, Link2, QrCode, Smartphone } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useTranslation } from 'react-i18next'
+import { serviceOrigin } from '@panwatch/api/desktop'
 import { fetchAPI } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
@@ -100,8 +101,8 @@ export function MobileConnectionDialog({ open, onOpenChange, onFirstConnectionCh
   const heading = useRef<HTMLHeadingElement>(null)
   const attempted = useRef(false)
   const loadRevision = useRef(0)
-  const https = window.location.protocol === 'https:'
-  const origin = window.location.origin
+  const origin = serviceOrigin()
+  const https = origin.startsWith('https://')
   const state = review?.status ?? 'waiting_for_device'
   const pairingActive = qr !== null && active(state)
   const canCreate = https && capabilities?.pairing && !busy && !pairingActive
