@@ -1,6 +1,7 @@
 import { getDesktopRuntime } from '@panwatch/api/desktop'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { useTranslation } from 'react-i18next'
+import { ChartComponents } from './ChartComponents'
 
 export function DesktopWorkspaceLabel({ className }: { className?: string }) {
   const { t } = useTranslation('common')
@@ -27,6 +28,7 @@ export function DesktopWorkspaceDetails({ version }: { version: string }) {
       </p>
       {workspace.mode === 'remote' && <p className="mt-1 break-all text-xs text-muted-foreground">{workspace.serviceOrigin}</p>}
       <p className="mt-2 text-xs text-muted-foreground">{t('desktop.switchWorkspace')}</p>
+      {workspace.mode === 'local' && <ChartComponents />}
     </section>
   )
 }

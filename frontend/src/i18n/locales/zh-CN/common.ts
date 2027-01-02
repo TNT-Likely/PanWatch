@@ -62,6 +62,17 @@ export const common = {
     appVersion: '桌面版 {{version}}',
     serviceVersion: '服务 {{version}}',
     switchWorkspace: '从 PanWatch 菜单打开「工作区…」切换连接。',
+    chart: {
+      title: 'K 线截图组件',
+      missing: '首次截图会自动下载约 {{size}} MiB。提前下载可以省去首次截图时的等待。',
+      download: '提前下载',
+      checking: '正在检查本机组件…',
+      downloading: '正在后台下载 {{percent}}%（共 {{size}} MiB），可离开此页面。',
+      verifying: '正在解压并校验文件…',
+      ready: '已安装并通过校验，下次截图无需再下载。',
+      failed: '下载或校验失败，请检查网络和可用磁盘空间后重试。',
+      unavailable: '无法读取组件状态，请重试。',
+    },
     disconnected: '暂时无法连接 {{host}}。远端工作区已保留，服务在线时计划任务会继续运行。',
   },
   markets: {

@@ -5,7 +5,6 @@ import re
 from urllib.parse import urlsplit
 
 import httpx
-from openai import AsyncOpenAI, BadRequestError
 
 from pan_investment_research import ModelReply
 
@@ -184,6 +183,8 @@ class ResearchModelGateway:
         return False
 
     async def complete(self, *, role, messages, tools, schema, max_output_tokens, timeout, before_attempt):
+        from openai import AsyncOpenAI, BadRequestError
+
         raw_candidates = self._raw_candidates()
         healthy = [item for item in raw_candidates if item[1] not in self.demoted_candidates]
         candidates = healthy or raw_candidates

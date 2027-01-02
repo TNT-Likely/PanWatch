@@ -3,7 +3,6 @@ import logging
 from pathlib import Path
 
 import httpx
-from openai import AsyncOpenAI, BadRequestError
 from pan_agent_token_meter import normalize_provider_usage
 
 from src.platform.ai.reasoning import (
@@ -35,6 +34,8 @@ class AIClient:
         thinking_protocol: str = "auto",
         request_timeout_seconds: int | None = None,
     ):
+        from openai import AsyncOpenAI
+
         kwargs = {
             "base_url": base_url,
             "api_key": api_key,
@@ -62,6 +63,8 @@ class AIClient:
         self.last_requested_thinking_mode: str | None = None
 
     async def _create_completion(self, create_kwargs: dict, *, thinking_override: str | None = None):
+        from openai import BadRequestError
+
         mode = resolve_thinking_mode(self.thinking_mode, thinking_override)
         protocols = candidate_protocols(self.base_url, self.model, mode, self.thinking_protocol)
         for proto in protocols:

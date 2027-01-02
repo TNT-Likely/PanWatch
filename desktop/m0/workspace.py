@@ -14,6 +14,7 @@ from desktop_notifications import DesktopInbox, NOTIFICATIONS_PATH, NOTIFICATION
 
 SESSION_HEADER = "x-panwatch-desktop-session"
 HEALTH_PATH = "/_desktop/health"
+CHART_PATH = "/_desktop/chart-runtime"
 _TOP_LEVEL_API_PREFIXES = ("/api", "/_desktop", "/docs", "/redoc", "/openapi.json")
 _UI_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -44,6 +45,7 @@ class LoopbackWorkspace:
         local_port: int,
         session: str | None = None,
         health: Callable[[], Awaitable[JSONResponse]] | None = None,
+        chart_status: Callable[..., dict] | None = None,
     ) -> None:
         if not 1 <= local_port <= 65535:
             raise ValueError("Desktop workspace requires a bound loopback port.")
@@ -54,6 +56,7 @@ class LoopbackWorkspace:
         self.origin = f"http://{self.host}"
         self.session = session.encode("ascii") if session is not None else None
         self.health = health
+        self.chart_status = chart_status
         self.inbox = DesktopInbox(self.origin, session) if session is not None else None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -78,6 +81,15 @@ class LoopbackWorkspace:
             response = error(403, "Open PanWatch in its desktop window to use this workspace.")
         elif path == HEALTH_PATH and self.health is not None and scope["method"] == "GET":
             response = await self.health()
+        elif path == CHART_PATH:
+            if self.session is None or self.chart_status is None:
+                response = error(404, "Chart components are only available on this computer.")
+            elif scope["method"] not in {"GET", "POST"}:
+                response = error(405, "Unsupported chart component operation.")
+            else:
+                response = JSONResponse(
+                    self.chart_status(install=scope["method"] == "POST"), headers={"Cache-Control": "no-store"},
+                )
         elif self.inbox is not None and path in {NOTIFICATIONS_PATH, NOTIFICATIONS_SESSION_PATH}:
             response = await self.inbox.handle(Request(scope, receive=receive))
         else:

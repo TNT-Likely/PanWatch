@@ -10,6 +10,8 @@ Download [Desktop 0.2.0 Preview](https://github.com/TNT-Likely/PanWatch/releases
 
 Full starts locally and exports PDFs with system fonts without downloading additional tools. The first local K-line screenshot downloads about 129 MiB from the Python package host and Playwright CDN, verifies the files and caches them in the workspace. If the download fails, check connectivity and retry the screenshot. Portable backups omit this cache. After a restore, the next capture downloads it again.
 
+In development builds of Full, open a local workspace and go to **Settings → Workspace → Chart capture tools**. Select **Download now** to prepare the files before the first capture. You can leave Settings while the app verifies the download. If it fails, retry there. The published 0.2.0 preview downloads the tools on first capture only.
+
 To switch editions, quit PanWatch and replace the copy in **Applications** with the other edition. PanWatch keeps your workspaces, sign-in sessions, and local data. If your last workspace was local and you install Lite, the app prompts you to install Full or choose a remote workspace. Reinstalling Full lets you open your saved local workspace.
 
 ## Install and choose a workspace

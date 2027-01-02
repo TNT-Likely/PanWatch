@@ -446,15 +446,17 @@ fn wait_until_ready(
         if !backend.running() {
             return Err(Failure::new("backend_stopped"));
         }
-        if port.is_none() {
-            if let Some(announced) = port_receiver
-                .as_ref()
-                .and_then(|receiver| receiver.try_recv().ok())
-            {
-                if saved_port != 0 && announced != saved_port {
+        if let (None, Some(receiver)) = (port, port_receiver.as_ref()) {
+            // Wake as soon as the child binds. Bound the wait so Quit still works.
+            match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok(announced) if saved_port != 0 && announced != saved_port => {
                     return Err(Failure::new("wrong_port"));
                 }
-                port = Some(announced);
+                Ok(announced) => port = Some(announced),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(Failure::new("backend_stopped"));
+                }
             }
         }
         if let Some(port) = port {

@@ -9,17 +9,17 @@ import socket
 import sys
 
 
-def configure_resources(bundle: Path, data_dir: Path, resources: ExitStack) -> None:
+def configure_resources(bundle: Path, data_dir: Path, resources: ExitStack):
     from chart_runtime import configure_chart_runtime
     from pdf_resources import configure_pdf_resources
 
-    configure_chart_runtime(data_dir)
     if sys.platform == "darwin":
         os.environ["PANWATCH_CHROMIUM_SOFTWARE_RENDERING"] = "1"
     native_dir = bundle / "native"
     if sys.platform == "win32" and native_dir.is_dir():
         resources.enter_context(os.add_dll_directory(str(native_dir)))
     configure_pdf_resources(bundle, data_dir)
+    return configure_chart_runtime(data_dir)
 
 
 def resolve_frontend(directory: Path, executable: Path | None) -> Path:
@@ -141,8 +141,7 @@ def main() -> int:
             recover_interrupted_restore(data_dir)
         data_dir.mkdir(parents=True, exist_ok=True)
         os.environ["DATA_DIR"] = str(data_dir)
-        if frozen:
-            configure_resources(Path(sys._MEIPASS), data_dir, resources)
+        charts = configure_resources(Path(sys._MEIPASS), data_dir, resources) if frozen else None
 
         if options.self_test:
             from m0_native import CHECKS, main as test_native
@@ -181,7 +180,9 @@ def main() -> int:
                     {"status": "ok", "serviceVersion": app_version}, headers={"Cache-Control": "no-store"},
                 )
 
-            return LoopbackWorkspace(app, port, session=session, health=health)
+            return LoopbackWorkspace(
+                app, port, session=session, health=health, chart_status=charts.status if charts else None,
+            )
 
         return serve_candidate(
             local_workspace,

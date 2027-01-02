@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { createPath, useLocation, useNavigate, type Path } from 'react-router-dom'
-import { TrendingUp, Lock, Eye, EyeOff, User, Languages } from 'lucide-react'
+import { TrendingUp, Lock, Eye, EyeOff, User, Languages, Cloud, Monitor } from 'lucide-react'
 import { authApi } from '@panwatch/api'
+import { getDesktopRuntime } from '@panwatch/api/desktop'
 import { saveAuthSession } from '@panwatch/api/client'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Input } from '@panwatch/base-ui/components/ui/input'
@@ -30,6 +31,7 @@ export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
   retryConnection?: () => void
 } = {}) {
   const navigate = useNavigate()
+  const workspace = getDesktopRuntime()
   const { state } = useLocation()
   const { toast } = useToast()
   const { t, i18n: i18nInstance } = useTranslation(['auth', 'common', 'settings'])
@@ -94,7 +96,7 @@ export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+    <div className={`min-h-screen flex items-center justify-center bg-background px-4 ${workspace ? 'bg-gradient-to-b from-primary/5 to-transparent py-16' : ''}`}>
       <Button
         type="button"
         variant="ghost"
@@ -106,22 +108,31 @@ export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
         <Languages className="h-3.5 w-3.5" />
         {t('settings:language.quickSwitch')}
       </Button>
-      <div className="w-full max-w-sm">
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-16 h-16 rounded-2xl bg-primary flex items-center justify-center mb-4">
-            <TrendingUp className="w-8 h-8 text-white" />
+      <div className={workspace ? 'w-full max-w-[408px]' : 'w-full max-w-sm'}>
+        {workspace ? (
+          <header className="mb-6 flex items-center gap-3 px-1">
+            <img src="/icon-192.png" width="44" height="44" alt="" className="rounded-xl shadow-sm" />
+            <h1 className="text-2xl font-bold tracking-tight">{t('common:product.englishName')}</h1>
+            <div className="ml-auto flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+              {workspace.mode === 'local' ? <Monitor className="h-4 w-4 shrink-0" /> : <Cloud className="h-4 w-4 shrink-0" />}
+              <DesktopWorkspaceLabel className="truncate" />
+            </div>
+          </header>
+        ) : (
+          <div className="flex flex-col items-center mb-8">
+            <div className="w-16 h-16 rounded-2xl bg-primary flex items-center justify-center mb-4">
+              <TrendingUp className="w-8 h-8 text-white" />
+            </div>
+            <h1 className="text-2xl font-bold text-foreground">{t('common:product.name')}</h1>
+            <p className="text-sm text-muted-foreground mt-1">{t('common:product.englishName')}</p>
           </div>
-          <h1 className="text-2xl font-bold text-foreground">{t('common:product.name')}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t('common:product.englishName')}</p>
-          <DesktopWorkspaceLabel className="mt-2 max-w-full truncate text-sm text-muted-foreground" />
-        </div>
+        )}
 
         {/* Form */}
         <div className="card p-6">
           {retryConnection && <div className="mb-4"><DesktopConnectionNotice retry={retryConnection} /></div>}
-          <div className="flex items-center gap-2 mb-6">
-            <Lock className="w-5 h-5 text-primary" />
+          <div className={`flex items-center gap-2 ${isSetup && workspace ? 'mb-1' : 'mb-6'}`}>
+            {!workspace && <Lock className="w-5 h-5 text-primary" />}
             <h2 className="text-lg font-semibold">
               {isSetup ? t('auth:title.setup') : t('auth:title.login')}
             </h2>
@@ -212,9 +223,9 @@ export default function LoginPage({ connectionAttempt = 0, retryConnection }: {
           </form>
         </div>
 
-        <p className="text-center text-xs text-muted-foreground mt-6">
+        {!workspace && <p className="text-center text-xs text-muted-foreground mt-6">
           {t('common:product.tagline')}
-        </p>
+        </p>}
       </div>
     </div>
   )

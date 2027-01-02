@@ -26,15 +26,6 @@ import logging
 import time
 from typing import Callable
 
-from openai import (
-    APIConnectionError,
-    APITimeoutError,
-    AuthenticationError,
-    BadRequestError,
-    InternalServerError,
-    PermissionDeniedError,
-    RateLimitError,
-)
 
 from src.platform.ai.ai_client import AIClient
 from src.platform.observability.log_context import get_log_context
@@ -87,6 +78,16 @@ def _looks_like_param_error(exc: Exception) -> bool:
 
 def classify_ai_error(exc: Exception) -> str:
     """把 AI 调用异常分流到三类:ERR_PARAM / ERR_SWITCH / ERR_FATAL。"""
+    from openai import (
+        APIConnectionError,
+        APITimeoutError,
+        AuthenticationError,
+        BadRequestError,
+        InternalServerError,
+        PermissionDeniedError,
+        RateLimitError,
+    )
+
     # 网络 / 超时 / 5xx / 限流 / 鉴权失效 / 权限 → 换模型
     if isinstance(
         exc,

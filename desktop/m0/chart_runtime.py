@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import logging
@@ -15,7 +16,7 @@ import ssl
 import stat
 import sys
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Lock, Thread
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -33,6 +34,13 @@ class Archive:
     url: str
     size: int
     sha256: str
+
+
+Progress = Callable[[Archive, int], None]
+
+
+class MissingComponents(RuntimeError):
+    """An offline inspection found no usable installation."""
 
 
 @dataclass(frozen=True)
@@ -92,7 +100,7 @@ class _HTTPSOnly(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _download(archive: Archive, path: Path) -> None:
+def _download(archive: Archive, path: Path, progress: Progress | None = None) -> None:
     if urlsplit(archive.url).scheme != "https":
         raise ValueError("Chart downloads require HTTPS")
     # PyInstaller does not supply an OpenSSL default trust directory on every
@@ -104,6 +112,8 @@ def _download(archive: Archive, path: Path) -> None:
         try:
             deadline = time.monotonic() + 150
             digest = hashlib.sha256()
+            if progress:
+                progress(archive, 0)
             with opener.open(archive.url, timeout=25) as response, path.open("wb") as output:
                 while block := response.read1(256 * 1024):
                     if time.monotonic() > deadline:
@@ -112,6 +122,8 @@ def _download(archive: Archive, path: Path) -> None:
                         raise ValueError("Chart component exceeds the expected size")
                     output.write(block)
                     digest.update(block)
+                    if progress:
+                        progress(archive, output.tell())
                 if output.tell() != archive.size:
                     raise ConnectionError("Incomplete chart download")
             if digest.hexdigest() != archive.sha256:
@@ -125,12 +137,12 @@ def _download(archive: Archive, path: Path) -> None:
             time.sleep(1)
 
 
-def _extract(runtime: Runtime, staging: Path, target: Path) -> None:
+def _extract(runtime: Runtime, staging: Path, target: Path, progress: Progress | None) -> None:
     # The browser and driver are distributed by independent hosts. Overlap
     # their first-use requests, and let both finish before cleaning up on error.
     with ThreadPoolExecutor(max_workers=2) as workers:
-        shell_download = workers.submit(_download, runtime.shell, staging / "shell.zip")
-        _download(runtime.wheel, staging / "wheel.zip")
+        shell_download = workers.submit(_download, runtime.shell, staging / "shell.zip", progress)
+        _download(runtime.wheel, staging / "wheel.zip", progress)
         shell_download.result()
     with ZipFile(staging / "wheel.zip") as wheel, wheel.open(f"playwright/driver/{runtime.node}") as node:
         with (target / runtime.node).open("xb") as output:
@@ -194,7 +206,7 @@ def _verified(root: Path, runtime: Runtime, *, installed: bool = False) -> bool:
     )
 
 
-def ensure_chart_runtime(cache: Path, *, offline: bool = False) -> Path:
+def ensure_chart_runtime(cache: Path, *, offline: bool = False, progress: Progress | None = None) -> Path:
     """Verify before every launch. A cold cache is populated only when requested."""
     runtime = RUNTIMES.get((sys.platform, platform.machine().lower()))
     if runtime is None:
@@ -207,13 +219,13 @@ def ensure_chart_runtime(cache: Path, *, offline: bool = False) -> Path:
         _checked_stat(cache)
         if not _verified(target, runtime, installed=True):
             if offline:
-                raise RuntimeError("Verified chart components are unavailable offline")
+                raise MissingComponents("Verified chart components are unavailable offline")
             LOGGER.info("首次使用 K 线截图或缓存已损坏，正在安装截图组件")
             with TemporaryDirectory(prefix=".chart-", dir=cache) as temporary:
                 staging = Path(temporary)
                 ready = staging / "ready"
                 ready.mkdir()
-                _extract(runtime, staging, ready)
+                _extract(runtime, staging, ready, progress)
                 if not _verified(ready, runtime):
                     raise ValueError("Extracted chart component digest mismatch")
                 if target.exists():
@@ -223,7 +235,77 @@ def ensure_chart_runtime(cache: Path, *, offline: bool = False) -> Path:
         return target / runtime.browser
 
 
-def configure_chart_runtime(data_dir: Path) -> None:
+class ChartComponents:
+    """One workspace job shared by Settings and first-use captures."""
+
+    def __init__(self, cache: Path) -> None:
+        self.cache = cache
+        runtime = RUNTIMES[(sys.platform, platform.machine().lower())]
+        self.total = runtime.wheel.size + runtime.shell.size
+        self._lock = Lock()
+        self._received: dict[Archive, int] = {}
+        self._state = "unchecked"
+        self._job: Future[Path | None] | None = None
+
+    def _progress(self, archive: Archive, received: int) -> None:
+        with self._lock:
+            self._received[archive] = received
+            self._state = "verifying" if sum(self._received.values()) == self.total else "downloading"
+
+    def _run(self, job: Future[Path | None], install: bool) -> None:
+        try:
+            path = ensure_chart_runtime(
+                self.cache, offline=not install or os.environ.get("PANWATCH_CHART_OFFLINE") == "1",
+                progress=self._progress,
+            )
+        except MissingComponents as error:
+            with self._lock:
+                if install:
+                    self._state = "failed"
+                    job.set_exception(error)
+                else:
+                    self._state = "missing"
+                    job.set_result(None)
+        except Exception as error:
+            with self._lock:
+                self._state = "failed"
+                job.set_exception(error)
+        else:
+            with self._lock:
+                self._state = "ready"
+                job.set_result(path)
+
+    def _start(self, *, install: bool) -> Future[Path | None]:
+        # Called with the state lock held. Neither downloads nor verification
+        # read the cache on the ASGI event loop.
+        if self._job is None or self._job.done():
+            self._state = "checking"
+            self._received.clear()
+            self._job = Future()
+            Thread(target=self._run, args=(self._job, install), daemon=True).start()
+        return self._job
+
+    def status(self, *, install: bool = False) -> dict:
+        with self._lock:
+            if self._state == "unchecked" or (install and self._state in {"missing", "failed"}):
+                self._start(install=install)
+            return {"state": self._state, "received": sum(self._received.values()), "total": self.total}
+
+    def prepare(self) -> Path:
+        # Verify again before browser launch. A capture that joined an
+        # in-flight, read-only inspection may still need to install.
+        try:
+            while True:
+                with self._lock:
+                    job = self._start(install=True)
+                path = job.result()
+                if path is not None:
+                    return path
+        except (OSError, ValueError) as error:
+            raise RuntimeError("K 线截图组件下载或校验失败，请检查网络和可用磁盘空间后重试。") from error
+
+
+def configure_chart_runtime(data_dir: Path) -> ChartComponents:
     """Register the local service's lazy resolver without touching disk or network."""
     from src.platform.marketdata.collectors.screenshot_collector import set_browser_preparer
 
@@ -231,13 +313,9 @@ def configure_chart_runtime(data_dir: Path) -> None:
     if not cache.is_absolute():
         raise ValueError("Chart cache path must be absolute")
 
-    def prepare() -> Path:
-        try:
-            return ensure_chart_runtime(cache, offline=os.environ.get("PANWATCH_CHART_OFFLINE") == "1")
-        except (OSError, ValueError) as error:
-            raise RuntimeError("K 线截图组件下载或校验失败，请检查网络和可用磁盘空间后重试。") from error
-
-    set_browser_preparer(prepare)
+    components = ChartComponents(cache)
+    set_browser_preparer(components.prepare)
+    return components
 
 
 if __name__ == "__main__":

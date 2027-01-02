@@ -277,8 +277,8 @@ fn show_chooser(app: &AppHandle) -> tauri::Result<()> {
     }
     let builder = WebviewWindowBuilder::new(app, CHOOSER, WebviewUrl::App("index.html".into()))
         .title(localized(app, "PanWatch 工作区", "PanWatch Workspace"))
-        .inner_size(540.0, 540.0)
-        .min_inner_size(400.0, 420.0)
+        .inner_size(480.0, 416.0)
+        .min_inner_size(360.0, 320.0)
         .center()
         .on_navigation(setup_origin)
         .on_new_window(|_, _| NewWindowResponse::Deny);
@@ -583,7 +583,9 @@ fn run_workspaces(
         if matches!(operation, Operation::Quit) {
             break;
         }
-        host.update_backup_menu();
+        if running.is_some() {
+            host.update_backup_menu();
+        }
         let Some(saved) = preferences.as_mut() else {
             show_failure(&app, &host, Failure::new("settings_invalid"));
             continue;
@@ -592,7 +594,35 @@ fn run_workspaces(
             Operation::Start {
                 selection,
                 new_port,
-            } => (selection, new_port, None, None),
+            } => {
+                // Opening the current local workspace from the menu must not
+                // tear down the WebView, unsaved edits or the running service.
+                if !new_port
+                    && selection == Selection::Local
+                    && saved.active().is_some_and(|w| w.selection == selection)
+                    && running
+                        .as_mut()
+                        .is_some_and(|active| active.backend.running())
+                {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let host = handle.state::<Arc<Host>>();
+                        {
+                            let mut state = host.state.lock().expect("desktop state");
+                            state.editing = false;
+                            state.starting = false;
+                            state.revision += 1;
+                        }
+                        show_existing(&handle);
+                        if let Some(chooser) = handle.get_webview_window(CHOOSER) {
+                            destroy_window(&chooser);
+                        }
+                        host.update_backup_menu();
+                    });
+                    continue;
+                }
+                (selection, new_port, None, None)
+            }
             Operation::Backup(action) => {
                 let Some(active) = saved
                     .active()
@@ -661,7 +691,7 @@ fn run_workspaces(
                 .map_err(|_| Failure::new("settings_write_failed"))?;
             let mut next_preferences = saved.clone();
             next_preferences.select(workspace.clone());
-            if !smoke {
+            if !smoke && saved.active().as_ref() != Some(&workspace) {
                 next_preferences
                     .save(&prefs_path)
                     .map_err(|_| Failure::new("settings_write_failed"))?;
@@ -962,17 +992,19 @@ fn main() {
                     let _ = app_for_notification.run_on_main_thread(move || show_existing(&handle));
                 }
             })?;
-            menus(app.handle())?;
-            show_chooser(app.handle())?;
+            // Resolve a saved choice before the chooser's first paint. Start
+            // the service in parallel with native menu and WebView creation.
             if let Some(selection) = selection {
                 if let Err(code) = host.request_start(selection, false) {
                     show_failure(app.handle(), &host, Failure::new(code));
                 }
             }
-            let app = app.handle().clone();
+            let handle = app.handle().clone();
             thread::spawn(move || {
-                run_workspaces(app, host, receiver, preferences.ok(), smoke);
+                run_workspaces(handle, host, receiver, preferences.ok(), smoke);
             });
+            menus(app.handle())?;
+            show_chooser(app.handle())?;
             Ok(())
         })
         .build(tauri::generate_context!())

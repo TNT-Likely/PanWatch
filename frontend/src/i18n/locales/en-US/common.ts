@@ -65,6 +65,17 @@ export const common = {
     appVersion: 'Desktop {{version}}',
     serviceVersion: 'Server {{version}}',
     switchWorkspace: 'Choose Workspace… from the PanWatch menu to switch connections.',
+    chart: {
+      title: 'Chart capture tools',
+      missing: 'The first capture downloads about {{size}} MiB. Download now to avoid waiting later.',
+      download: 'Download now',
+      checking: 'Checking local files…',
+      downloading: 'Downloading in the background ({{percent}}% of {{size}} MiB). You can leave this page.',
+      verifying: 'Unpacking and verifying files…',
+      ready: 'Installed and verified. No download needed for the next capture.',
+      failed: 'Download or verification failed. Check your connection and free disk space, then retry.',
+      unavailable: 'Unable to check the installation. Try again.',
+    },
     disconnected: 'Unable to reach {{host}}. Your remote workspace remains selected and its scheduled jobs can run while the server is online.',
   },
   markets: {

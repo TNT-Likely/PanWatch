@@ -167,8 +167,8 @@ def test_windows_rejects_linked_debug_log(runtime, tmp_path):
 def test_windows_rejects_debug_log_in_fresh_extraction(runtime, tmp_path, monkeypatch):
     extract = charts._extract
 
-    def inject_log(spec, staging, ready):
-        extract(spec, staging, ready)
+    def inject_log(spec, staging, ready, progress):
+        extract(spec, staging, ready, progress)
         (ready / "browser/debug.log").write_bytes(b"unexpected archive content")
 
     monkeypatch.setattr(charts, "_extract", inject_log)
@@ -234,3 +234,106 @@ def test_retry_is_bounded_and_rejects_tls_failure(runtime, tmp_path, monkeypatch
     assert opener.open.call_count == 1
     with pytest.raises(ValueError, match="redirect"):
         charts._HTTPSOnly().redirect_request(None, None, 302, "", {}, "http://example.test/download")
+
+
+def wait_for_component_state(components, *states):
+    import time
+    from threading import Event
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        snapshot = components.status()
+        if snapshot["state"] in states:
+            return snapshot
+        Event().wait(.01)
+    pytest.fail(f"Last snapshot {snapshot}")
+
+
+def test_settings_only_downloads_on_request_and_reports_verified_cache(runtime, tmp_path):
+    spec, _, calls = runtime
+    components = charts.configure_chart_runtime(tmp_path)
+    initial = wait_for_component_state(components, "missing")
+    assert initial == {"state": "missing", "received": 0, "total": spec.wheel.size + spec.shell.size}
+    assert not calls
+    components.status(install=True)
+    ready = wait_for_component_state(components, "ready")
+    assert ready["received"] == ready["total"]
+    assert components.status(install=True) == ready
+    reopened = charts.configure_chart_runtime(tmp_path)
+    wait_for_component_state(reopened, "ready")
+    assert len(calls) == 2
+    (reopened.prepare().parent / "lib/dependency").write_bytes(b"corrupt")
+    wait_for_component_state(charts.configure_chart_runtime(tmp_path), "missing")
+    assert len(calls) == 2
+
+
+def test_settings_shares_progress_and_one_install_with_live_capture(runtime, tmp_path, monkeypatch):
+    from threading import Event
+
+    spec, files, calls = runtime
+    components = charts.configure_chart_runtime(tmp_path)
+    release = Event()
+    def fetch(url, *, timeout):
+        calls.append(url)
+        if url == spec.shell.url:
+            assert release.wait(5)
+        return io.BytesIO(files[url])
+
+    monkeypatch.setattr(charts, "build_opener", lambda *args: SimpleNamespace(open=fetch))
+    components.status(install=True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        capture = pool.submit(collector._browser_preparer)
+        try:
+            wait_for_component_state(components, "downloading")
+            for _ in range(5):
+                busy = components.status(install=True)
+                assert busy["state"] == "downloading" and 0 <= busy["received"] <= spec.wheel.size
+        finally:
+            release.set()
+        assert capture.result(timeout=5).read_bytes() == b"browser"
+    assert components.status()["state"] == "ready"
+    assert len(calls) == 2
+
+
+def test_settings_failed_install_can_retry_without_exposing_errors(runtime, tmp_path, monkeypatch):
+    spec, files, calls = runtime
+    components = charts.configure_chart_runtime(tmp_path)
+    monkeypatch.setenv("PANWATCH_CHART_OFFLINE", "1")
+    components.status(install=True)
+    assert set(wait_for_component_state(components, "failed")) == {"state", "received", "total"}
+    assert not calls
+    monkeypatch.delenv("PANWATCH_CHART_OFFLINE")
+    original = files[spec.shell.url]
+    files[spec.shell.url] = b"X" * len(original)
+    components.status(install=True)
+    wait_for_component_state(components, "failed")
+    assert not list(components.cache.iterdir())
+    files[spec.shell.url] = original
+    components.status(install=True)
+    wait_for_component_state(components, "ready")
+
+
+def test_chart_endpoint_requires_local_session_and_rejects_cross_origin(runtime, tmp_path):
+    from starlette.testclient import TestClient
+    from workspace import CHART_PATH, SESSION_HEADER, LoopbackWorkspace
+
+    _, _, calls = runtime
+    components = charts.configure_chart_runtime(tmp_path)
+    token = "a" * 32
+    headers = {SESSION_HEADER: token}
+    url = "http://127.0.0.1:51623"
+    for session, handler in [(None, components.status), (token, None)]:
+        client = TestClient(LoopbackWorkspace(None, 51623, session, chart_status=handler), base_url=url)
+        assert client.post(CHART_PATH, headers=headers).status_code == 404
+    app = LoopbackWorkspace(None, 51623, token, chart_status=components.status)
+    client = TestClient(app, base_url=url)
+    assert client.post(CHART_PATH).status_code == 403
+    assert client.post(CHART_PATH, headers={**headers, "Origin": "https://example.test"}).status_code == 403
+    assert client.delete(CHART_PATH, headers=headers).status_code == 405
+    response = client.get(CHART_PATH, headers=headers)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    wait_for_component_state(components, "missing")
+    assert not calls
+    assert client.post(CHART_PATH, headers=headers).json()["state"] == "checking"
+    wait_for_component_state(components, "ready")
+    assert len(calls) == 2

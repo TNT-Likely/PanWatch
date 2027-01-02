@@ -122,6 +122,8 @@ See the full [MCP & Agent Skill guide](docs/mcp.md) (24 read tools, 10 opt-in wr
 
 Try [PanWatch Desktop 0.2.0 Preview](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0) on Apple Silicon Macs or Windows 11 x64. **Lite** connects to an existing PanWatch Cloud 0.27.x over HTTPS. **Full** also runs a local service without Docker. The first local chart screenshot downloads and caches the capture tools. Windows installers are unsigned and download WebView2 only if missing. See the [macOS desktop guide](docs/desktop-macos.md) for installation, workspace setup, and backup.
 
+In development builds of Full, use **Settings → Workspace → Chart capture tools** to download the tools ahead of time and check progress. Remote workspaces use the server for captures.
+
 ```bash
 docker run -d \
   --name panwatch \
