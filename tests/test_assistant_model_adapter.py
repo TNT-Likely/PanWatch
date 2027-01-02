@@ -56,6 +56,37 @@ def test_failover_model_adapter_forwards_each_model_stream_chunk_and_maps_tool_c
     assert emitted == ["已", "查询"]
 
 
+def test_list_count_question_does_not_use_old_results_or_rewrite_other_requests():
+    from src.modules.assistant.llm_adapter import FailoverModelAdapter
+
+    class FakeClient:
+        async def chat_stream(self, messages, **kwargs):
+            yield "token", "Ordinary answer"
+            yield "message", {"content": "Ordinary answer"}
+
+    adapter = FailoverModelAdapter(FakeClient(), language="en-US")
+    messages = [
+        ModelMessage(role="user", content="Show my portfolio."),
+        ModelMessage(role="tool", name="get_portfolio",
+                     content='{"ok":true,"summary":"Old","data":{"has_positions":false}}'),
+        ModelMessage(role="user", content="How many stocks are in my portfolio and watchlist?"),
+        ModelMessage(role="tool", name="get_watchlist", content='{"ok":false,"summary":"Denied"}'),
+    ]
+    emitted = []
+
+    async def emit(token):
+        emitted.append(token)
+
+    result = asyncio.run(adapter.run_turn(messages, [], emit))
+    assert result.content == "Watchlist and portfolio: unchecked."
+    assert not emitted
+    for question in ("我的持仓有多少只？", "自选与持仓重合的有多少只？", "Analyze my portfolio and watchlist counts."):
+        messages.append(ModelMessage(role="user", content=question))
+        result = asyncio.run(adapter.run_turn(messages, [], emit))
+        assert result.content == "Ordinary answer"
+    assert emitted == ["Ordinary answer"] * 3
+
+
 def test_failover_model_adapter_encodes_tool_call_history_for_model():
     from src.modules.assistant.llm_adapter import FailoverModelAdapter
 

@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from pydantic import BaseModel, Field
 
+from .list_counts import ListCounts
 from .result_schemas import (
     AssistantEvidence,
     AssistantFact,
@@ -151,6 +152,7 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
 def _evidence_and_facts(
     invocations: list[Any],
     language: str,
+    counts: ListCounts,
 ) -> tuple[list[AssistantEvidence], list[AssistantFact], list[str], list[str]]:
     evidence: list[AssistantEvidence] = []
     facts: list[AssistantFact] = []
@@ -158,9 +160,6 @@ def _evidence_and_facts(
     deterministic_risks: list[str] = []
     quote_points: dict[str, list[tuple[float, datetime | None]]] = {}
     kline_points: dict[str, list[tuple[float, str | None]]] = {}
-    all_watchlist_markets = ("CN", "HK", "US")
-    checked_watchlist_markets: set[str] = set()
-    watchlist_queried = False
     expanded = []
     for invocation in invocations:
         payload = getattr(invocation, "result_data", None) or {}
@@ -175,7 +174,6 @@ def _evidence_and_facts(
                 ))
         else:
             expanded.append(invocation)
-    completed_tools = {item.tool_name for item in expanded if item.status == "completed"}
     for invocation in expanded:
         summary = str(invocation.summary or "").strip()[:2_000]
         if invocation.status != "completed":
@@ -340,43 +338,9 @@ def _evidence_and_facts(
             if not snapshot_date:
                 missing_data.append(_localized(language, "机会筛选结果缺少快照日期。", "The opportunity screening result lacks a snapshot date."))
         elif tool_name == "get_watchlist":
-            watchlist_queried = True
-            total_value = _number(data.get("total"))
-            if total_value is None:
-                total_value = _number(data.get("count"))
-            if total_value is None and isinstance(data.get("items"), list):
-                total_value = float(len(data["items"]))
-            total = int(total_value or 0)
-            returned_value = _number(data.get("count"))
-            returned = int(returned_value) if returned_value is not None else len(data.get("items") or [])
-            raw_checked = data.get("checked_markets")
-            if isinstance(raw_checked, list) and raw_checked:
-                checked = [str(m).strip().upper() for m in raw_checked if str(m).strip()]
-            else:
-                filtered_market = str(data.get("market") or arguments.get("market") or "").strip().upper()
-                checked = [filtered_market] if filtered_market in all_watchlist_markets else list(all_watchlist_markets)
-            checked_watchlist_markets.update(checked)
-            raw_unchecked = data.get("unchecked_markets")
-            if isinstance(raw_unchecked, list):
-                unchecked = [str(m).strip().upper() for m in raw_unchecked if str(m).strip()]
-            else:
-                unchecked = [m for m in all_watchlist_markets if m not in checked]
-            checked_label = "/".join(checked)
-            truncated_zh = f"（已返回 {returned} 只）" if data.get("truncated") else ""
-            truncated_en = f" ({returned} returned)" if data.get("truncated") else ""
-            if unchecked:
-                fact_text = _localized(
-                    language,
-                    f"{checked_label} 自选：{total} 只{truncated_zh}。",
-                    f"{checked_label} watchlist: {total}{truncated_en}.",
-                )
-            else:
-                fact_text = _localized(
-                    language,
-                    f"全部市场（{checked_label}）自选：{total} 只{truncated_zh}。",
-                    f"Watchlist ({checked_label}): {total}{truncated_en}.",
-                )
+            fact_text = counts.add_watchlist(data, arguments.get("market"))
         elif tool_name == "get_portfolio":
+            counts.add_portfolio(data)
             fact_text = summary
             if data.get("valuation_time") == "unknown":
                 missing_data.append(_localized(language, "持仓快照时间已记录；估值行情来源时间未知，应逐个标的核对。", "The portfolio snapshot time is recorded; valuation quote times are unknown and need instrument-level verification."))
@@ -385,36 +349,6 @@ def _evidence_and_facts(
 
         if fact_text:
             facts.append(AssistantFact(text=fact_text, evidence_ids=evidence_ids))
-
-    if watchlist_queried:
-        remaining_unchecked = [m for m in all_watchlist_markets if m not in checked_watchlist_markets]
-        portfolio_checked = "get_portfolio" in completed_tools
-        if remaining_unchecked and not portfolio_checked:
-            unchecked_label = "/".join(remaining_unchecked)
-            missing_data.append(
-                _localized(
-                    language,
-                    f"{unchecked_label} 自选市场和持仓：未检查；不能仅凭已检查市场结果判断其他市场或持仓为空。",
-                    f"{unchecked_label} and portfolio: unchecked; do not infer unqueried markets or portfolio are empty.",
-                )
-            )
-        elif remaining_unchecked:
-            unchecked_label = "/".join(remaining_unchecked)
-            missing_data.append(
-                _localized(
-                    language,
-                    f"{unchecked_label} 自选市场：未检查；不能仅凭已检查市场结果判断其他市场为空。",
-                    f"{unchecked_label} watchlist: unchecked; do not infer unqueried markets are empty.",
-                )
-            )
-        elif not portfolio_checked:
-            missing_data.append(
-                _localized(
-                    language,
-                    "持仓：未检查（自选查询不包含持仓）。",
-                    "Portfolio: unchecked (watchlist lookup does not cover portfolio holdings).",
-                )
-            )
 
     for target, points in quote_points.items():
         if len(points) < 2:
@@ -647,6 +581,7 @@ async def build_assistant_result(
     invocations: list[Any],
     language: str,
     client: Any = None,
+    list_counts_requested: bool = False,
 ) -> AssistantResult:
     """Combine trusted evidence with model-organized, validation-bounded sections."""
     deterministic = build_deterministic_assistant_result(
@@ -654,7 +589,12 @@ async def build_assistant_result(
         answer=answer,
         invocations=invocations,
         language=language,
+        list_counts_requested=list_counts_requested,
     )
+    if list_counts_requested:
+        # The scoped answer is already complete. A second model pass could
+        # reintroduce guesses about lists that the tools did not check.
+        return deterministic
     deterministic_facts = deterministic.facts
     missing_data = deterministic.missing_data
     evidence = deterministic.evidence
@@ -692,12 +632,19 @@ def build_deterministic_assistant_result(
     answer: str,
     invocations: list[Any],
     language: str,
+    list_counts_requested: bool = False,
 ) -> AssistantResult:
     """Build a stable result without an extra model call, including legacy tasks."""
+    counts = ListCounts(language)
     evidence, deterministic_facts, missing_data, deterministic_risks = _evidence_and_facts(
         invocations,
         language,
+        counts,
     )
+    if list_counts_requested or counts.watchlists:
+        unchecked = counts.unchecked()
+        if unchecked:
+            missing_data.insert(0, unchecked)
     evidence = evidence[:60]
     retained_ids = {item.id for item in evidence}
     deterministic_facts = [
@@ -726,7 +673,7 @@ def build_deterministic_assistant_result(
         if warning not in risks:
             risks.append(warning)
     return AssistantResult(
-        summary=_first_paragraph(answer),
+        summary=counts.answer() if list_counts_requested else _first_paragraph(answer),
         facts=deterministic_facts[:8],
         inferences=[],
         judgments=judgments,

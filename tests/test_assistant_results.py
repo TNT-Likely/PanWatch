@@ -321,9 +321,11 @@ def test_watchlist_partial_market_and_skipped_portfolio_reports_checked_zero_and
         en_result = build_deterministic_assistant_result(
             task_id=41,
             answer="Both the watchlist and portfolio are empty.",
+            list_counts_requested=True,
             language="en-US",
             invocations=[invocation],
         )
+        assert en_result.summary == "CN watchlist: 0. HK/US and portfolio: unchecked."
         assert any("CN watchlist: 0" in fact.text for fact in en_result.facts)
         assert any(
             "HK/US and portfolio: unchecked" in item for item in en_result.missing_data
@@ -332,15 +334,32 @@ def test_watchlist_partial_market_and_skipped_portfolio_reports_checked_zero_and
         zh_result = build_deterministic_assistant_result(
             task_id=42,
             answer="自选和持仓均为空。",
+            list_counts_requested=True,
             language="zh-CN",
             invocations=[invocation],
         )
+        assert zh_result.summary == "CN 自选：0 只。 HK/US 自选和持仓：未检查。"
         assert any("CN 自选：0 只" in fact.text for fact in zh_result.facts)
         assert any(
             "HK/US" in item and "持仓" in item and "未检查" in item
             for item in zh_result.missing_data
         )
     engine.dispose()
+
+
+def test_failed_or_incomplete_list_counts_do_not_imply_zero():
+    from src.modules.assistant.result_builder import build_deterministic_assistant_result
+
+    watchlist = _invocation("get_watchlist", call_id="w", data={"count": 0, "truncated": True})
+    portfolio = _invocation("get_portfolio", call_id="p", data={"has_positions": False}, summary="Denied")
+    portfolio.status = "failed"
+    result = build_deterministic_assistant_result(
+        task_id=46, language="en-US", answer="Both are empty.",
+        invocations=[watchlist, portfolio], list_counts_requested=True,
+    )
+    assert result.summary == "Watchlist and portfolio: unchecked."
+    assert result.summary in result.missing_data and "Denied" in result.missing_data
+    assert not result.facts
 
 
 def test_watchlist_result_uses_total_when_limited_and_aggregates_checked_markets():

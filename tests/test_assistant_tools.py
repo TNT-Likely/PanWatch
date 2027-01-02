@@ -12,6 +12,7 @@ import src.modules.assistant.tools as assistant_tools
 from src.platform.persistence.database import Base
 from src.platform.persistence.models import (
     Account,
+    PaperTradingPosition,
     Position,
     PriceAlertHit,
     PriceAlertRule,
@@ -69,7 +70,31 @@ def test_portfolio_tool_is_read_only_and_includes_provenance():
 
     assert result.ok is True
     assert "贵州茅台" in result.summary
+    assert result.data["real_count"] == 1
+    assert result.data["paper_count"] == 0
     assert result.sources[0].name == "PanWatch 持仓"
+    session.close()
+    engine.dispose()
+
+
+def test_portfolio_counts_match_visible_accounts_and_open_paper_positions():
+    engine, session = _session()
+    stock = Stock(symbol="600519", name="贵州茅台", market="CN")
+    account = Account(name="停用账户", enabled=False)
+    session.add_all([stock, account])
+    session.flush()
+    session.add_all([
+        Position(account_id=account.id, stock_id=stock.id, cost_price=1500, quantity=10),
+        PaperTradingPosition(stock_symbol="600519", entry_price=1000),
+        PaperTradingPosition(stock_symbol="600000", entry_price=10, status="closed"),
+    ])
+    session.commit()
+    registry = assistant_tools.build_panwatch_tool_registry(session)
+    result = asyncio.run(registry.execute("get_portfolio", _request(), {}))
+    assert result.ok and result.data["has_positions"]
+    assert result.data["positions"] == []
+    assert result.data["real_count"] == 0 and result.data["paper_count"] == 1
+    assert "模拟盘" in result.summary and "实盘" not in result.summary
     session.close()
     engine.dispose()
 

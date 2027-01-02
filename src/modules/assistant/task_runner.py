@@ -27,6 +27,7 @@ from src.platform.persistence.database import SessionLocal
 from src.platform.tasking.contracts import TaskEventType, TaskStatus
 from src.platform.language import resolve_report_language
 
+from .list_counts import is_list_count_question
 from .prompt import build_assistant_messages
 from .watch_request import inspect_watch_request
 from .repository import AssistantRepository
@@ -359,6 +360,7 @@ class AssistantTaskRunner:
                 conversation_id,
                 result,
                 composer_client=client,
+                list_counts_requested=is_list_count_question(request.messages),
             )
         except TaskCancelledError:
             await self._flush_sink(sink)
@@ -423,6 +425,7 @@ class AssistantTaskRunner:
                 conversation_id,
                 result,
                 composer_client=client,
+                list_counts_requested=is_list_count_question(request.messages),
             )
         except TaskCancelledError:
             await self._flush_sink(sink)
@@ -450,6 +453,7 @@ class AssistantTaskRunner:
         result: RunResult,
         *,
         composer_client=None,
+        list_counts_requested: bool = False,
     ) -> None:
         if result.status is RunStatus.WAITING_FOR_APPROVAL:
             def pause(worker):
@@ -488,6 +492,7 @@ class AssistantTaskRunner:
             answer=result.answer,
             invocations=await self._write(lambda worker: worker._repository.list_task_tool_invocations(task_id)),
             language=await self._write(lambda worker: resolve_report_language(worker._repository.session)),
+            list_counts_requested=list_counts_requested,
             client=composer_client,
         )
         tokens_after = int(getattr(composer_client, "total_tokens_used", 0) or 0)

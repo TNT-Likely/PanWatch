@@ -14,10 +14,8 @@ from src.platform.persistence.models import AnalysisHistory, NotifyChannel, Stoc
 from src.platform.persistence.worker import run_db_operation
 from src.platform.runtime.config import Settings
 
+from .list_counts import WATCHLIST_MARKETS
 from .watch_request import UNSUPPORTED_LABELS, inspect_watch_request, original_user_text
-
-
-_WATCHLIST_MARKETS = ("CN", "HK", "US")
 
 
 def _time(value) -> str | None:
@@ -63,15 +61,15 @@ def register_context_tools(registry, bind, tool_spec) -> None:
         raw_market = arguments.get("market")
         if raw_market is None or (isinstance(raw_market, str) and not raw_market.strip()):
             market = None
-        elif isinstance(raw_market, str) and raw_market.strip().upper() in _WATCHLIST_MARKETS:
+        elif isinstance(raw_market, str) and raw_market.strip().upper() in WATCHLIST_MARKETS:
             market = raw_market.strip().upper()
         else:
             return ToolResult.failure(summary="不支持的市场", error_code="market_invalid")
         limit = arguments.get("limit", 100)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
             return ToolResult.failure(summary="limit 必须为 1–200 整数", error_code="limit_invalid")
-        checked_markets = [market] if market else list(_WATCHLIST_MARKETS)
-        unchecked_markets = [item for item in _WATCHLIST_MARKETS if item not in checked_markets]
+        checked_markets = [market] if market else list(WATCHLIST_MARKETS)
+        unchecked_markets = [item for item in WATCHLIST_MARKETS if item not in checked_markets]
         def load(db):
             query = db.query(Stock)
             if market:
@@ -194,7 +192,7 @@ def register_context_tools(registry, bind, tool_spec) -> None:
     stock_schema = {"symbol": {"type": "string"}, "market": {"type": "string", "enum": ["CN", "HK", "US"], "default": "CN"}}
     watchlist_market_schema = {
         "type": "string",
-        "enum": ["CN", "HK", "US"],
+        "enum": list(WATCHLIST_MARKETS),
         "description": "可选市场筛选（CN/HK/US）；省略时检查全部市场（CN/HK/US）。",
     }
     specs = [
