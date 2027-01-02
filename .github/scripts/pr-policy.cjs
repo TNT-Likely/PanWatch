@@ -70,7 +70,14 @@ function isQaReportRequired(pr, productionFiles, qaExemptApproved = false, qaCon
   return true;
 }
 
+// Match the exact wire URL before URL normalization. The raw revision is a
+// Gist commit. The separate PR commit is checked inside the ZIP manifest.
+const PINNED_GIST_ZIP = /^https:\/\/gist\.githubusercontent\.com\/[a-z0-9]+(?:-[a-z0-9]+)*\/[a-f0-9]{32}\/raw\/[a-f0-9]{40}\/[a-z0-9][a-z0-9._-]*\.zip$/i;
+const GIST_HINT = 'Use a commit-pinned Gist ZIP (https://gist.githubusercontent.com/<owner>/<gist-id>/raw/<40-hex-revision>/<report>.zip).';
+
 function isAllowedAttachmentUrl(rawUrl, repo = null) {
+  if (PINNED_GIST_ZIP.test(rawUrl)) return true;
+  // Continue to verify report attachments on existing pull requests.
   let parsed;
   try { parsed = new URL(rawUrl); } catch { return false; }
   if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return false;
@@ -89,7 +96,7 @@ function extractQaReport(body, repo = null) {
   const parts = sections(body);
   const scope = [parts.validation || parts.testing || '', parts['acceptance evidence'] || ''].join('\n');
   const urls = [...scope.matchAll(/https:\/\/[^\s)<>"']+\.zip(?=[)\s>"']|$)/gi)].map(match => match[0]);
-  const allowedUrl = urls.find(url => isAllowedAttachmentUrl(url, repo)) || null;
+  const allowedUrl = urls.find(url => PINNED_GIST_ZIP.test(url)) || urls.find(url => isAllowedAttachmentUrl(url, repo)) || null;
   const shaMatch = scope.match(/(?:^|\n)\s*(?:[-*]\s+)?(?:ZIP|QA\s+report)\s+SHA256:\s*`?([a-f0-9]{64})`?/i);
   return {
     url: allowedUrl,
@@ -201,7 +208,7 @@ function sha256Hex(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
-function verifyQaReportZip(buffer, {expectedSha256, headSha, minSkillVersion = config.qaReport?.minSkillVersion || '1.3.0', maxEntries = config.qaReport?.maxEntries || 500, maxUncompressedBytes = config.qaReport?.maxUncompressedBytes || 52428800} = {}) {
+function verifyQaReportZip(buffer, {expectedSha256, headSha, runId, minSkillVersion = config.qaReport?.minSkillVersion || '1.3.0', maxEntries = config.qaReport?.maxEntries || 500, maxUncompressedBytes = config.qaReport?.maxUncompressedBytes || 52428800} = {}) {
   const problems = [];
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     return ['QA report ZIP is empty or unreadable.'];
@@ -253,6 +260,8 @@ function verifyQaReportZip(buffer, {expectedSha256, headSha, minSkillVersion = c
       }
       if (!String(manifest.run_id || '').trim()) {
         problems.push('QA report manifest.json must record a non-empty run_id from isolated QA.');
+      } else if (runId && runId !== manifest.run_id) {
+        problems.push('QA report run_id differs from the local QA run.');
       }
       if (!semverGte(manifest.skill_version, minSkillVersion)) {
         problems.push(`QA report manifest.json skill_version (${manifest.skill_version || 'missing'}) must be at least ${minSkillVersion} (use .agents/skills/panwatch-local-delivery).`);
@@ -318,7 +327,7 @@ class AttachmentDownloadError extends Error {
 
 async function downloadAttachmentZip(url, {maxZipBytes = config.qaReport?.maxZipBytes || 20971520, timeoutMs = config.qaReport?.fetchTimeoutMs || 15000, repo = null} = {}) {
   if (!isAllowedAttachmentUrl(url, repo)) {
-    throw new AttachmentDownloadError('QA report link must be a GitHub PR file attachment ZIP URL (https://github.com/user-attachments/files/.../*.zip).');
+    throw new AttachmentDownloadError(GIST_HINT);
   }
   let current = url;
   for (let redirects = 0; redirects < 6; redirects++) {
@@ -337,6 +346,9 @@ async function downloadAttachmentZip(url, {maxZipBytes = config.qaReport?.maxZip
     }
     if (response.status >= 300 && response.status < 400) {
       clearTimeout(timer);
+      if (PINNED_GIST_ZIP.test(url)) {
+        throw new AttachmentDownloadError('A pinned Gist report must download directly without redirects.');
+      }
       const location = response.headers.get('location');
       if (!location) throw new AttachmentDownloadError('QA report attachment returned a redirect without a Location header.');
       current = new URL(location, current).toString();
@@ -344,11 +356,11 @@ async function downloadAttachmentZip(url, {maxZipBytes = config.qaReport?.maxZip
     }
     if (response.status >= 500) {
       clearTimeout(timer);
-      throw new AttachmentDownloadError(`GitHub attachment host returned HTTP ${response.status}.`, {transient: true});
+      throw new AttachmentDownloadError(`GitHub report host returned HTTP ${response.status}.`, {transient: true});
     }
-    if (!response.ok) {
+    if (!response.ok || (PINNED_GIST_ZIP.test(url) && response.status !== 200)) {
       clearTimeout(timer);
-      throw new AttachmentDownloadError(`QA report ZIP is not accessible (HTTP ${response.status}); upload the ZIP to this PR so it is publicly downloadable.`);
+      throw new AttachmentDownloadError(`QA report ZIP is not accessible (HTTP ${response.status}). Check anonymous access to the pinned report.`);
     }
     const contentLength = Number(response.headers.get('content-length') || 0);
     if (contentLength > maxZipBytes) {
@@ -474,18 +486,18 @@ function evaluate(pr, files, scopeApproved = false, options = {}) {
     if (!qaReport.url) {
       problems.push(
         qaReport.invalidUrl
-          ? `QA report link must be a GitHub PR attachment ZIP (https://github.com/user-attachments/files/.../*.zip); rejected external link.`
-          : 'PRs requiring isolated QA must run isolated QA (.agents/skills/panwatch-local-delivery) and attach the sanitized report ZIP link (https://github.com/user-attachments/files/.../*.zip) in Validation or Acceptance evidence.'
+          ? `QA report rejected external link. ${GIST_HINT}`
+          : `Run isolated QA (.agents/skills/panwatch-local-delivery) and link the sanitized ZIP under Validation, Testing or Acceptance evidence. ${GIST_HINT}`
       );
     }
     if (!qaReport.sha256) {
-      problems.push('PRs requiring isolated QA must include "ZIP SHA256: <64-hex>" matching the attached isolated QA report ZIP.');
+      problems.push('PRs requiring isolated QA must include "ZIP SHA256: <64-hex>" matching the linked isolated QA report ZIP.');
     }
     if (Array.isArray(options.qaZipProblems) && options.qaZipProblems.length) {
       // ZIP paths and manifest strings are untrusted, including in Markdown summaries.
       problems.push(options.qaZipProblems.some(p => p.includes('base_sha'))
         ? 'QA report base_sha does not match the current PR head.'
-        : 'The QA attachment failed verification. Check ZIP integrity, the manifest, checksums and redaction.');
+        : 'The QA report failed verification. Check ZIP integrity, the manifest, checksums and redaction.');
     }
   }
 

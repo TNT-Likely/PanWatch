@@ -1,88 +1,59 @@
-# GitHub PR 测试报告附件
+# 用 GitHub Gist 发布 PR 验收证据
 
-完整交付时按用户已约定的自动 PR 与测试报告附件流程执行。参考 [BeeCount-Cloud PR #119](https://github.com/TNT-Likely/BeeCount-Cloud/pull/119) 的独立 ZIP 交付方式；本说明可独立执行，不依赖 BeeCount 工作区。
+维护者和外部贡献者统一使用命令行。每个 PR 用一个专用的 secret Gist 存放脱敏的离线报告 ZIP、截图和录屏。任何知道链接的人都能读取内容及历史版本。发布前逐项审查，禁止上传凭证、私有路径、数据库、真实业务数据或原始日志。**不打开浏览器上传，不回退到网页附件。**
 
-## 选择路线
+## 准备
 
-| PR 作者 | 测试报告 ZIP | 前后对比截图 |
-|---|---|---|
-| 维护者（`.github/pr-policy.json` 的 `qaReport.exemptAuthors`） | 默认 Gist；核验不过时回退 PR 网页附件 | 同一个 Gist；核验不过时回退 PR 图片附件 |
-| 其他作者（外部贡献） | 必须用 PR 网页附件 | Gist 或 PR 图片附件 |
+1. 核对目标仓库、分支、PR 编号和当前 head。新 PR 可以先建草稿取得编号。对外部 PR，使用已审查的脚本，切勿向来历不明的 PR 代码提供 GitHub 凭证。上传只在本地执行，CI 只读校验。
+2. 按 [报告交付](delivery.md) 核对隔离 run、源码和构建身份、报告内文件和 SHA256。解压验证离线报告。将脱敏 JSON、命令输出和日志摘录放在报告内，ZIP 上限 20 MiB。只将准备发布的文件放入该 run 下的 `publish/`。文件名使用英文字母或数字开头，其余字符限英文字母、数字、点、下划线和连字符。
+3. 从仓库根目录执行。使用 Node.js（CI 使用 24）、Git 和已登录 github.com 且有 `gist` 权限的 GitHub CLI。先查 `delivery/gist_id` 和目标 PR 正文。换 run 时用 `--gist <id>` 复用已核实属于当前账号和本 PR 的 Gist。已有他人发布的材料时保留原链接，禁止对他人 Gist 写入。
 
-Gist 路线全程命令行，不需要已登录的浏览器；链接固定到 commit，任何人可回下载核对。`PR policy` 对修改生产代码的外部 PR 只接受 `https://github.com/user-attachments/files/<id>/<name>.zip` 并校验包内 manifest，Gist 链接不能替代，见 [PR 规范](../../../../docs/pr-policy.md)。
+## 发布并核验
 
-## 发布前准备
+将 `run` 和 `pr` 分别设为本次私有 QA 目录和 PR 编号。以下示例发布一个报告，按需将同目录下的脱敏图片、录屏文件名显式追加到命令末尾。文件名附源码短 SHA，同一提交重跑时再附 run 短 ID。
 
-核对目标仓库、PR、分支、测试对应的源码 SHA／内容 hash、构建 hash 和 run ID。按 [报告交付](delivery.md) 完成脱敏、解压与清单校验，记录 ZIP 文件名、大小和 SHA256。固定待发布包，发布后不重新生成同名包替换其内容。
+```sh
+report="panwatch-qa-$(git rev-parse --short=8 HEAD).zip"
+mkdir -p "$run/publish" &&
+test ! -e "$run/publish/$report" &&
+(cd "$run/report" && zip -q -r "$run/publish/$report" index.html OPEN.md manifest.json SHA256SUMS evidence) &&
+node .agents/skills/panwatch-local-delivery/scripts/publish-gist.cjs \
+  --run "$run" --pr "$pr" "$report"
+```
 
-## Gist 发布（默认）
+[发布脚本](../scripts/publish-gist.cjs) 核对 run 标记、当前 Git 提交和 [PR 规范](../../../../docs/pr-policy.md) 要求的 ZIP 校验。仅接收显式列出的常规文件，最多一个 ZIP，支持 PNG、JPEG、GIF、WebP、MP4、MOV 和 WebM。先人工检查媒体内容和隐私。脚本的自动校验不能代替脱敏。
 
-1. 核对 `gh auth status` 具备 `gist` 权限。每个 PR 只用一个 Gist：`run/delivery/gist_id` 已有记录时复用，没有记录时先查 PR 正文已有的 Gist 链接，都没有才创建，并把 gist id 立即写入该文件，然后克隆到私有临时目录：
+- 首次发布用 `gh gist create` 创建未列出的 Gist，立即记录 ID。复用时核对账号、可见性和 PR 描述。Git 通过临时克隆推送二进制内容，完成后删除克隆。重复执行复用同内容文件，内容变化必须换文件名。
+- 以 Gist 的完整 40 位提交作为 raw 链接的版本。脚本对每个文件进行无凭证 GET，要求直接返回 HTTP 200，核对实际字节数、SHA256 及 PNG 类型。全部通过才输出并保存 `delivery/gist.json`。只有当前命令成功且回执匹配 PR、head 和全部文件时才能使用其中的链接。
+- Gist 提交用于固定文件版本。PR head 则写入 `Tested commit:` 和报告 `manifest.json` 的 `base_sha`。推送新代码后重新验收、打包并更新当前报告，保留旧版固定链接的可用性。
 
-   ```sh
-   printf '# PanWatch PR #<N> test materials\n' > README.md
-   gh gist create --desc "PanWatch PR #<N> test materials" README.md  # 输出 https://gist.github.com/<owner>/<gist_id>
-   gh gist clone <gist_id> gist
-   ```
+## 更新 PR
 
-2. 文件名带被测提交的短 SHA：`panwatch-qa-report-<short_sha>.zip`、`before-01-<short_sha>.png`、`after-01-<short_sha>.png`（同一提交重跑时再加 run 短 ID）。已在 PR 正文链接过的文件不覆盖：新报告版本用新文件名并产生新的 Gist commit，旧链接保持不变。
-3. 拷入 ZIP 和截图，`git add`、`git commit`、`git push`，用 `git rev-parse HEAD` 取得 `<commit>`，为每个文件构造固定链接：`https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<commit>/<file>`。
-4. 逐个链接核验。Gist 的大小上限未知，任何一项不过都不发布该链接，按 [失败边界](#失败边界) 处理：
-   - HEAD：`curl -fsSI "<url>"` 返回 `200`；
-   - 类型与大小：`content-type` 为 `application/zip`（ZIP）或 `image/png`（截图），`content-length` 等于本地文件大小；
-   - 内容：下载一次 `curl -fsSL "<url>" | shasum -a 256`，与本地 SHA256 一致，ZIP 可读取。
-
-Gist 默认 secret：不公开列出，但知道链接即可访问，内容仍须脱敏。
-
-## PR 网页附件上传（回退／外部 PR 必需）
-
-1. 核对当前工具能力及 [GitHub 官方附件说明](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files) 的类型与大小限制，不硬编码上限。CLI/API 不支持 ZIP 时检查网页文件选择入口，不据此改为用户手动上传。
-2. 阅读当前浏览器工具说明，使用支持文件选择的已可用浏览器打开目标 PR。核对实际登录账号和写权限，复用已有登录。需要登录时由用户完成登录，登录后继续已有流程，无需重新询问附件授权。
-3. 使用 PR 正文或评论编辑器的「Attach files / Add files / 附加文件」控件，通过工具提供的文件选择器上传本地 ZIP。工具支持文件选择事件时先监听，再点击实际上传控件，设置已核验的 ZIP 路径。不读取 cookie、会话或调用内部上传接口代替网页操作。
-4. 等待上传提示变成真实的 GitHub 附件 Markdown 链接并记录，无需另发评论；若使用评论编辑器准备附件，正文发布后仅清空本次临时上传草稿，保留用户已有草稿。
-
-## 写入 PR 正文
-
-1. 重新读取最新 PR 正文，保留已有说明和用户编辑，在 `Validation` 内增加或更新 `Test report` 小节，包含 ZIP 下载链接、解压打开 `index.html` 的说明、测试对应的源码／产物身份、ZIP SHA256，以及失败和未执行范围；截图按 [前后对比截图](#前后对比截图) 嵌入。已有同一版本的链接时复用并核验，避免重复上传或评论。
-2. 发布后检查实际渲染的正文，确认链接与已核验的链接逐字一致；网页附件路线从已发布链接回下载至新的私有临时目录，对比文件大小和 SHA256，检查 ZIP 可读取。
-3. 记录 PR URL、下载链接、文件名、对应源码／构建身份、各步核验结果和交付截图。回执放在 `run/delivery/`，不进入已发布的包或 Gist；清理本地 Gist clone 目录。
-
-正文示例（替换所有示意值后再发布）：
+重新读取最新 PR 正文，保留已有说明和用户编辑。在 `Validation`（精简模板用 `Testing`）更新当前报告链接与唯一对应的 ZIP 哈希，注明源码、构建身份、适用范围、失败和未执行项。发布后通过 API 读回 PR，逐字核对链接、哈希与 head。将 PR URL 和核验回执留在本地 `delivery/`，不要放进 Gist 或源码仓库。
 
 ```markdown
 ### Test report
 
-[Download the test report (ZIP)](<verified Gist raw link or attachment URL>)
+[Download the offline report](https://gist.githubusercontent.com/<owner>/<gist-id>/raw/<40-hex-revision>/<report>.zip)
 
-Extract the archive and open `index.html` for scenario results, screenshots,
-data comparisons, retained failures and untested paths.
-
-Tested source: `<commit SHA / content hash>`; frontend build: `<build hash>`.
-ZIP SHA256: `<verified SHA256>`.
+Extract the archive and open `index.html`.
+ZIP SHA256: <64-hex>
 ```
 
-Gist 路线以链接逐项核验通过、正文已发布且链接一致作为交付完成的证据。网页附件路线取得 URL 只证明上传阶段完成，以正文已发布、链接可访问、回下载文件大小与 SHA256 一致且 ZIP 可读取作为交付完成的证据。
-
-## 失败边界
-
-- Gist 路线：`gist` 权限缺失或推送被拒时改走 PR 网页附件上传；任一项核验不过（非 `200`、类型／大小不符、SHA256 不一致）时有限重试实际失败的环节，仍不过的文件不发布其链接，同样改走网页附件。回执记录失败阶段和原因；外部 PR 的报告 ZIP 只走网页附件。
-- 网站拒绝、浏览器能力缺失、登录或权限受阻时，记录具体失败阶段和原因；其他可执行的 PR 步骤继续完成，正文注明 `Report attachment pending`，交付同一完整本地包。安全或权限拦截时停止该操作，不换工具绕过拦截。
-- 网页附件下载失败先确认链接已写入并发布，有限重试实际失败的环节；避免重新上传同一个包。已上传但无法回下载时分别记录「已上传」和「下载校验未完成」，不能声称全流程通过。
-- 用户明确要求仅本地或不上传时遵循限制，提供本地包及打开说明；不将本机绝对路径伪装为公共链接。
-- 除本 PR 专用的 Gist 外，不为存放报告新建 Release、仓库或其他托管，不扩大为合并、部署或发版。
-
-## 关联 Issue
-
-核对 Issue 的实际需求，再在 PR 正文链接它。仅修复其中一部分时注明本次覆盖范围；完整解决时才使用自动关闭关键词。
-
-## 前后对比截图
-
-截图先按隐私规则脱敏，再按 [Gist 发布](#gist-发布默认) 的同一流程核验（`content-type` 应为 `image/png`），与报告 ZIP 放在同一个 Gist。在 PR 正文 `Acceptance evidence` 用 Markdown 并排表格嵌入固定链接：
+涉及可见变化时，在 `Acceptance evidence` 中嵌入同一个 Gist 的对比图。使用回执里的真实链接，独立 ZIP 仍需包含离线证据。
 
 ```markdown
 | Before | After |
 | :---: | :---: |
-| ![Before](https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<commit>/before-01-<short_sha>.png) | ![After](https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<commit>/after-01-<short_sha>.png) |
+| ![Before](https://gist.githubusercontent.com/<owner>/<gist-id>/raw/<40-hex-revision>/before-<sha>.png) | ![After](https://gist.githubusercontent.com/<owner>/<gist-id>/raw/<40-hex-revision>/after-<sha>.png) |
 ```
 
-不用 Gist 的截图改用 PR 编辑器的图片附件链接，同样逐张核验。前后对比截图是 PR 正文的直观预览，不能替代离线 QA 报告 ZIP。
+## 失败处理
+
+- 权限或登录受阻时停止上传，说明具体原因。网络或回下载临时失败时有限重试，使用同一 ID、同一批文件，避免重复创建。已上传但回下载失败时单独标明此阶段，不使用未核验链接。
+- 若问题仍在，PR 正文标记 `Gist evidence pending` 并注明原因，保留本地完整包、哈希和回执，继续其余已授权步骤。禁止转用网页、要求用户手工上传或另建 Release、仓库及其他托管。
+- 用户要求仅本地交付或禁止上传时遵循本次限制，仅向用户提供本地包及打开说明。不要把本机路径写进 PR。
+
+## 关联 Issue
+
+核对 Issue 的实际需求，再在 PR 正文链接它。仅修复其中一部分时注明本次覆盖范围，完整解决时才使用自动关闭关键词。
