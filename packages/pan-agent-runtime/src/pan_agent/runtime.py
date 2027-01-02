@@ -215,11 +215,16 @@ class AgentRuntime:
             await self._publish(sink, request, EventType.ANSWER_TOKEN, {"token": token})
 
         current_tool_choice: str | None = None
+        buffer_turn_tokens = False
+        buffered_turn_tokens: list[str] = []
 
         async def emit_model_token(token: str) -> None:
             # A required-tool turn is an internal action proposal.  Never leak
             # its preamble to the user before the tool has actually run.
             if current_tool_choice == _REQUIRED_TOOL_CHOICE:
+                return
+            if buffer_turn_tokens:
+                buffered_turn_tokens.append(token)
                 return
             await emit_token(token)
 
@@ -239,6 +244,8 @@ class AgentRuntime:
                     {"step": current_step, "status": "running"},
                 )
                 current_tool_choice = self._tool_choice_for_turn(request, messages)
+                buffer_turn_tokens = bool(model_tools)
+                buffered_turn_tokens = []
                 if current_tool_choice == _REQUIRED_TOOL_CHOICE and not model_tools:
                     return await self._finish(
                         sink,
@@ -313,10 +320,13 @@ class AgentRuntime:
                     EventType.MODEL_USAGE,
                     usage_data,
                 )
-                if turn.content and not answer and current_tool_choice != _REQUIRED_TOOL_CHOICE:
-                    await emit_token(turn.content)
-
                 if not turn.tool_calls:
+                    if current_tool_choice != _REQUIRED_TOOL_CHOICE:
+                        if buffered_turn_tokens:
+                            for token in buffered_turn_tokens:
+                                await emit_token(token)
+                        elif turn.content and not answer:
+                            await emit_token(turn.content)
                     if current_tool_choice == _REQUIRED_TOOL_CHOICE:
                         if not required_tool_repair_used:
                             required_tool_repair_used = True
