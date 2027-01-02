@@ -309,3 +309,117 @@ def test_rejects_release_readback_with_missing_or_duplicated_edition(edition_inp
     snapshot["assets"].append(snapshot["assets"][0])
     with pytest.raises(ValueError, match="duplicate"):
         preview.verify(verify_inputs(payload, snapshot, version=version))
+
+
+@pytest.fixture
+def stable_inputs(edition_inputs):
+    args = edition_inputs
+    args.version, args.channel = "0.3.0", "stable"
+    for path in [args.shared_manifest, *args.candidates.glob("*/*-candidate.json"),
+                 *args.candidates.glob("*/installed-acceptance.json")]:
+        record = {**preview.read_object(path), "version": args.version}
+        if path.name == "installed-acceptance.json" and record["os"] == "windows":
+            record["checks"].update(windows_11_chained_upgrade="PASS", previous_version_migration="PASS")
+            record["windows_11_upgrade"] = {
+                "versions": ["0.1.0", "0.2.0", "0.2.1", args.version],
+                "migration_versions": ["0.2.2", args.version],
+                "extra_files": 0, "workspace_preserved": True,
+            }
+        write_json(path, record)
+    return args
+
+
+def test_stable_channel_cli_preserves_manual_distribution_and_docker_latest(stable_inputs, monkeypatch, capsys):
+    args = stable_inputs
+    common = ["--channel", "stable", "--version", args.version, "--source-commit", SOURCE,
+              "--shared-manifest", str(args.shared_manifest)]
+    monkeypatch.setattr("sys.argv", ["preview.py", "assemble", *common, "--out", str(args.out),
+                                     "--notes", str(args.notes), "--candidates", str(args.candidates)])
+    preview.main()
+    manifest = json.loads(capsys.readouterr().out)
+    assert manifest == preview.read_object(args.out / preview.MANIFEST)
+    assert manifest["channel"] == "stable"
+    assert manifest["install_mode"] == "manual_download"
+    assert manifest["tag"] == "desktop/0.3.0"
+    for target in preview.EDITION_INSTALLERS:
+        signing = "unsigned" if target.os == "windows" else "notarized"
+        assert manifest["assets"][target.filename]["signing"] == signing
+    notes = args.notes.read_text()
+    assert "preview" not in notes.lower()
+    assert "unsigned installers" in notes and "notarized" in notes and "manually" in notes
+    for published in (False, True):
+        snapshot = draft_snapshot(args.out, published=published, version=args.version)
+        snapshot["prerelease"] = False
+        path = args.out.parent / "github.json"
+        write_json(path, snapshot)
+        cli = ["preview.py", "verify", *common, "--release-json", str(path), "--payload", str(args.out),
+               "--release-id", "1", "--tag-commit", SOURCE]
+        if published:
+            cli.extend(["--published", "--docker-latest-before", "0.27.0", "--docker-latest-after", "0.27.0"])
+        monkeypatch.setattr("sys.argv", cli)
+        preview.main()
+        result = json.loads(capsys.readouterr().out)
+        assert not result["prerelease"] and result["draft"] is not published
+        assert result["assets_verified"] == 6
+
+
+@pytest.mark.parametrize("version", ["0.1.0", "0.3.0-rc.1", "0.3.0-beta.1"])
+def test_stable_rejects_nonfinal_or_legacy_versions(version):
+    args = argparse.Namespace(channel="stable", version=version)
+    for command in (preview.assemble, preview.verify):
+        with pytest.raises(ValueError, match="version"):
+            command(args)
+
+
+@pytest.mark.parametrize(("edition", "field", "value"), [
+    ("lite", "windows_11_chained_upgrade", "NOT_RUN"),
+    ("full", "previous_version_migration", "FAIL"),
+    ("full", "workspace_preserved", False),
+    ("lite", "extra_files", 1),
+    ("full", "extra_files", False),
+    ("lite", "extra_bytes", 1),
+    ("lite", "versions", ["0.2.2", "0.3.0"]),
+    ("full", "versions", ["0.1.0", "0.2.0", "0.2.1"]),
+    ("lite", "versions", ["0.1.0", "0.2.2", "0.2.1", "0.3.0"]),
+    ("lite", "migration_versions", ["0.3.0", "0.3.0"]),
+    ("full", "migration_versions", []),
+])
+def test_stable_requires_windows_11_chain_and_separate_migration(stable_inputs, edition, field, value):
+    path = stable_inputs.candidates / f"windows-{edition}" / "installed-acceptance.json"
+    receipt = preview.read_object(path)
+    section = "checks" if field in receipt["checks"] else "windows_11_upgrade"
+    receipt[section][field] = value
+    write_json(path, receipt)
+    with pytest.raises(ValueError, match="incomplete|Windows 11"):
+        preview.assemble(stable_inputs)
+    assert not stable_inputs.out.exists()
+
+
+@pytest.mark.parametrize(("change", "before", "after", "message"), [
+    ({"prerelease": True}, "0.27.0", "0.27.0", "stable state"),
+    ({"make_latest": "true"}, "0.27.0", "0.27.0", "latest"),
+    ({"make_latest": True}, "0.27.0", "0.27.0", "latest"),
+    ({}, None, None, "latest"),
+    ({}, "0.27.0", "desktop/0.3.0", "latest"),
+    ({}, "desktop/0.3.0", "desktop/0.3.0", "latest"),
+    ({}, "0.27.0", "0.27.1", "latest"),
+])
+def test_stable_readback_guards_latest(stable_inputs, change, before, after, message):
+    preview.assemble(stable_inputs)
+    snapshot = draft_snapshot(stable_inputs.out, published=True, version=stable_inputs.version)
+    snapshot.update({"prerelease": False, **change})
+    args = verify_inputs(stable_inputs.out, snapshot, published=True, version=stable_inputs.version)
+    args.channel = "stable"
+    args.docker_latest_before, args.docker_latest_after = before, after
+    with pytest.raises(ValueError, match=message):
+        preview.verify(args)
+
+
+def test_cannot_relabel_a_preview_manifest_by_changing_github_state(edition_inputs):
+    preview.assemble(edition_inputs)
+    snapshot = draft_snapshot(edition_inputs.out, version=edition_inputs.version)
+    snapshot["prerelease"] = False
+    args = verify_inputs(edition_inputs.out, snapshot, version=edition_inputs.version)
+    args.channel = "stable"
+    with pytest.raises(ValueError, match="channel"):
+        preview.verify(args)

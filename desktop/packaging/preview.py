@@ -95,6 +95,17 @@ def release_installers(version):
     return EDITION_INSTALLERS
 
 
+def release_settings(args):
+    version = getattr(args, "version", VERSION)
+    targets = release_installers(version)
+    channel = getattr(args, "channel", "preview")
+    require(channel in ("preview", "stable"), "Unknown desktop release channel")
+    if channel == "stable":
+        require(version != VERSION and re.fullmatch(STABLE_VERSION, version),
+                "Stable desktop releases require a final edition version")
+    return version, targets, channel
+
+
 def require_installer_size(target, size):
     require(size > 0, f"{target.filename} is empty")
     if target.edition:
@@ -159,10 +170,26 @@ def require_unsigned_pe(path):
     require(size >= certificate_offset + 8 and struct.unpack_from("<I", optional, directory_count_offset)[0] >= 5,
             "The Windows installer has a missing PE certificate directory")
     require(struct.unpack_from("<II", optional, certificate_offset) == (0, 0),
-            "The Windows preview installer unexpectedly contains an embedded signature")
+            "The Windows installer unexpectedly contains an embedded signature")
 
 
-def verify_candidate(directory, target, identity, acceptance_path):
+def verify_windows_upgrade(acceptance):
+    evidence = acceptance.get("windows_11_upgrade")
+    require(isinstance(evidence, dict) and evidence.get("workspace_preserved") is True,
+            "Windows 11 upgrade must preserve the workspace")
+    for count in (evidence.get("extra_files"), evidence.get("extra_bytes", 0)):
+        require(type(count) is int and count == 0, "Windows 11 upgrade left obsolete interface files")
+    for field in ("versions", "migration_versions"):
+        path = evidence.get(field)
+        require(isinstance(path, list) and (len(path) >= 3 if field == "versions" else len(path) == 2)
+                and path[-1] == acceptance["version"]
+                and all(isinstance(v, str) and re.fullmatch(STABLE_VERSION, v) for v in path),
+                f"Invalid Windows 11 upgrade path: {field}")
+        versions = [tuple(map(int, v.split("."))) for v in path]
+        require(versions == sorted(set(versions)), f"Windows 11 upgrade path must increase: {field}")
+
+
+def verify_candidate(directory, target, identity, acceptance_path, *, channel="preview"):
     platform, filename = target.os, target.filename
     windows = platform == "windows"
     installer = directory / filename
@@ -190,14 +217,20 @@ def verify_candidate(directory, target, identity, acceptance_path):
         == (identity["source_commit"], identity["version"], platform, target.arch, sha256),
         f"{platform} installed acceptance is for a different installer",
     )
-    require(all(acceptance["checks"].get(check) == "PASS" for check in target.required_checks),
+    checks = acceptance.get("checks")
+    required = target.required_checks
+    if windows and channel == "stable":
+        required += ("windows_11_chained_upgrade", "previous_version_migration")
+    require(isinstance(checks, dict) and all(checks.get(check) == "PASS" for check in required),
             f"{filename} installed acceptance is incomplete")
     if target.edition == "lite":
-        require(acceptance["checks"].get("local_workspace") != "PASS",
+        require(checks.get("local_workspace") != "PASS",
                 f"{filename} reports an unexpected local workspace")
     if windows:
         require(acceptance.get("authenticode") == "NotSigned", "Windows native verification must report NotSigned")
         require_unsigned_pe(installer)
+        if channel == "stable":
+            verify_windows_upgrade(acceptance)
     else:
         for receipt in ("app-notarization.json", "dmg-notarization.json"):
             notarization = read_object(directory / receipt)
@@ -212,9 +245,11 @@ def checksums(file_hashes):
     return "".join(f"{file_hashes[name]}  {name}\n" for name in sorted(file_hashes) if name != CHECKSUMS)
 
 
-def release_notes(source, version=VERSION):
+def release_notes(source, version=VERSION, channel="preview"):
     if version != VERSION:
-        return f"""## PanWatch Desktop {version} Preview
+        qualifier = "preview " if channel == "preview" else ""
+        title = f"PanWatch Desktop {version}" + (" Preview" if channel == "preview" else "")
+        return f"""## {title}
 
 Choose a macOS arm64 or Windows x64 installer. Both editions use the same installed interface and support PanWatch Cloud 0.27.x over trusted HTTPS.
 
@@ -223,11 +258,11 @@ Choose a macOS arm64 or Windows x64 installer. Both editions use the same instal
 
 Install the other edition over the current app to switch editions. Lite keeps any existing local workspace data and prompts you to install Full to access it.
 
-On Apple Silicon with macOS 14 or later, use the Developer ID signed and Apple-notarized DMGs. Windows 11 x64 uses unsigned preview installers. SmartScreen may display a warning, and Windows security policy may block installation. Both installers reuse WebView2 and need internet access to install it if missing.
+On Apple Silicon with macOS 14 or later, use the Developer ID signed and Apple-notarized DMGs. Windows 11 x64 uses unsigned {qualifier}installers. SmartScreen may display a warning, and Windows security policy may block installation. Both installers reuse WebView2 and need internet access to install it if missing.
 
 Local schedules run while the desktop app is running. Choose a remote workspace to keep tasks running on an online server after you quit.
 
-Download preview updates manually from this release page. SHA-256 checksums are included.
+Download {qualifier}updates manually from this release page. SHA-256 checksums are included.
 
 Source commit: `{source}`
 """
@@ -244,8 +279,7 @@ Source commit: `{source}`
 
 
 def assemble(args):
-    version = getattr(args, "version", VERSION)
-    targets = release_installers(version)
+    version, targets, channel = release_settings(args)
     identity = shared_identity(read_object(args.shared_manifest), args.source_commit, version)
     candidates = getattr(args, "candidates", None)
     if version == VERSION:
@@ -265,12 +299,12 @@ def assemble(args):
         inputs = [(directories[item.directory_name], directories[item.directory_name] / "installed-acceptance.json")
                   for item in targets]
     installers = [
-        verify_candidate(directory, target, identity, receipt)
+        verify_candidate(directory, target, identity, receipt, channel=channel)
         for target, (directory, receipt) in zip(targets, inputs, strict=True)
     ]
     require(not args.out.exists() and not args.out.is_symlink(), "The output directory already exists")
     require(not args.notes.resolve().is_relative_to(args.out.resolve()), "Release notes must be outside the upload directory")
-    with TemporaryDirectory(prefix=".desktop-preview-", dir=args.out.parent) as temporary:
+    with TemporaryDirectory(prefix=".desktop-release-", dir=args.out.parent) as temporary:
         payload = Path(temporary) / "payload"
         payload.mkdir()
         for installer, _ in installers:
@@ -279,7 +313,7 @@ def assemble(args):
         file_hashes = {name: digest(payload / name) for name in assets}
         require(all(file_hashes[name] == details["sha256"] for name, details in assets.items()),
                 "An installer changed while it was staged")
-        release = {**identity, "tag": f"desktop/{version}", "channel": "preview",
+        release = {**identity, "tag": f"desktop/{version}", "channel": channel,
                    "install_mode": "manual_download", "assets": assets}
         if version != VERSION:
             require(len(set(file_hashes.values())) == len(targets), "Edition installers must have distinct bytes")
@@ -288,7 +322,7 @@ def assemble(args):
         file_hashes[MANIFEST] = digest(payload / MANIFEST)
         (payload / CHECKSUMS).write_text(checksums(file_hashes), encoding="ascii")
         with args.notes.open("x", encoding="utf-8") as notes:
-            notes.write(release_notes(args.source_commit, version))
+            notes.write(release_notes(args.source_commit, version, channel))
         try:
             payload.rename(args.out)
         except OSError:
@@ -298,8 +332,7 @@ def assemble(args):
 
 
 def verify(args):
-    version = getattr(args, "version", VERSION)
-    targets = release_installers(version)
+    version, targets, channel = release_settings(args)
     tag = f"desktop/{version}"
     content_types = {name: CONTENT_TYPES[name] for name in (MANIFEST, CHECKSUMS)}
     content_types.update({
@@ -310,9 +343,17 @@ def verify(args):
             "GitHub readback must belong to the expected release ID")
     require(
         snapshot.get("tag_name") == tag and args.tag_commit == args.source_commit
-        and snapshot.get("prerelease") is True and snapshot.get("draft") is (not args.published),
-        "GitHub tag, source commit or preview state differs",
+        and snapshot.get("prerelease") is (channel == "preview") and snapshot.get("draft") is (not args.published),
+        f"GitHub tag, source commit or {channel} state differs",
     )
+    if channel == "stable":
+        make_latest = snapshot.get("make_latest", False)
+        require(make_latest is False or make_latest == "false", "Desktop releases must not claim GitHub latest")
+        if args.published:
+            before = getattr(args, "docker_latest_before", None)
+            require(isinstance(before, str) and re.fullmatch(STABLE_VERSION, before)
+                    and getattr(args, "docker_latest_after", None) == before,
+                    "GitHub latest must remain on the same Docker release")
     files = {path.name: path for path in args.payload.iterdir()}
     require(
         files.keys() == content_types.keys()
@@ -332,7 +373,7 @@ def verify(args):
         require(len({file_hashes[item.filename] for item in targets}) == len(targets),
                 "Edition installers must have distinct bytes")
     require((manifest.get("tag"), manifest.get("channel"), manifest.get("install_mode"))
-            == (tag, "preview", "manual_download"), "The release manifest does not declare the expected manual preview")
+            == (tag, channel, "manual_download"), "Unexpected release channel, tag or install mode")
     require(manifest["assets"].keys() == {item.filename for item in targets},
             "The manifest must contain exactly the expected installers")
     for item in targets:
@@ -351,9 +392,9 @@ def verify(args):
                 and asset.get("digest") == "sha256:" + file_hashes[name],
                 f"GitHub readback does not match the type, size and SHA-256 for {name}")
         seen.add(name)
-    require(seen == files.keys(), "GitHub readback is missing a preview asset")
+    require(seen == files.keys(), f"GitHub readback is missing a {channel} asset")
     return {"tag": tag, "release_id": args.release_id, "source_commit": args.source_commit,
-            "prerelease": True, "draft": not args.published, "assets_verified": len(seen)}
+            "prerelease": channel == "preview", "draft": not args.published, "assets_verified": len(seen)}
 
 
 def main():
@@ -372,14 +413,18 @@ def main():
     check.add_argument("--tag-commit", required=True)
     check.add_argument("--published", action="store_true")
     check.add_argument("--shared-manifest", type=Path)
+    for when in ("before", "after"):
+        check.add_argument(f"--docker-latest-{when}", help=f"Tag from GitHub releases/latest {when} publication")
     for command in (build, check):
         command.add_argument("--source-commit", required=True)
         command.add_argument("--version", default=VERSION)
+        command.add_argument("--channel", choices=("preview", "stable"), default="preview",
+                             help="Publish stable releases with prerelease=false and make_latest=false")
     args = parser.parse_args()
     try:
         result = assemble(args) if args.command == "assemble" else verify(args)
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
-        parser.exit(1, f"Desktop preview validation failed: {error}\n")
+        parser.exit(1, f"Desktop release validation failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
 
 

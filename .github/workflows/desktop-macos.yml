@@ -10,7 +10,7 @@ on:
       version:
         description: PanWatch desktop app version
         type: string
-        default: 0.2.0
+        default: 0.3.0
       sign:
         description: Use the protected macOS signing environment
         type: boolean
@@ -26,7 +26,7 @@ concurrency:
 env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
   RUSTUP_TOOLCHAIN: '1.101.0'
-  DESKTOP_VERSION: ${{ inputs.version || '0.2.0' }}
+  DESKTOP_VERSION: ${{ inputs.version || '0.3.0' }}
   SERVER_COMPATIBILITY_VERSION: '0.27.0'
   SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -50,6 +50,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Test the desktop release checks
+        run: |
+          python -m pip install 'pytest>=7'
+          python -m pytest -q desktop/packaging/test_preview.py desktop/packaging/macos/test_release.py
       - name: Build and identify the shared frontend
         run: |
           [[ "$DESKTOP_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
@@ -388,7 +392,7 @@ jobs:
             uv run --no-project --python 3.11.16 python desktop/packaging/macos/release.py package \
               --app "$signing_root/$edition/PanWatch.app" --output "$RUNNER_TEMP/macos-signed/macos-$edition" \
               --edition "$edition" --version "$DESKTOP_VERSION" --source-commit "$SOURCE_COMMIT" \
-              --manual-preview --notary-profile panwatch-ci
+              --manual-download --notary-profile panwatch-ci
           done
       - uses: actions/upload-artifact@v4
         with:

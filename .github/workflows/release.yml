@@ -5,6 +5,7 @@ on:
     tags:
       # PanWatch tags are like 0.2.3 (no "v" prefix)
       - '*.*.*'
+      - '!desktop/**'  # Desktop tags must never publish Docker images.
   workflow_dispatch:
     inputs:
       version:
@@ -27,6 +28,7 @@ env:
 
 jobs:
   docker:
+    if: ${{ !startsWith(inputs.version, 'desktop/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -79,10 +81,12 @@ jobs:
             version_no_v="${version#v}"
           fi
 
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "version_no_v=$version_no_v" >> "$GITHUB_OUTPUT"
-          echo "push_latest=$push_latest" >> "$GITHUB_OUTPUT"
-          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "version_no_v=$version_no_v"
+            echo "push_latest=$push_latest"
+            echo "platforms=$platforms"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -126,6 +130,7 @@ jobs:
           cache-to: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache,mode=max
 
       - name: Generate release notes (tag push only)
+        id: notes
         if: ${{ github.event_name == 'push' }}
         shell: bash
         run: |
@@ -133,14 +138,15 @@ jobs:
           current="${{ steps.vars.outputs.version }}"
           repo="${{ github.repository }}"
 
-          # Find previous tag by semver sort (best effort).
+          # Only server releases belong in the Docker changelog and notification.
           prev=""
           while IFS= read -r t; do
-            if [[ "$t" != "$current" ]]; then
+            if [[ "$t" != "$current" && "$t" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               prev="$t"
               break
             fi
-          done < <(git tag --list --sort=-v:refname)
+          done < <(git tag --list --merged "$GITHUB_SHA" --sort=-v:refname)
+          echo "previous=$prev" >> "$GITHUB_OUTPUT"
 
           echo "Current tag: $current"
           if [[ -n "$prev" ]]; then
@@ -183,12 +189,12 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PREV_TAG: ${{ steps.notes.outputs.previous }}
         run: |
           TAG="${{ steps.vars.outputs.version }}"
           RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
 
           # 获取 commit 变更列表
-          PREV_TAG=$(git tag --list --sort=-version:refname | grep -v "^${TAG}$" | head -n1)
           if [ -n "$PREV_TAG" ]; then
             COMMITS=$(git log --no-merges --pretty=format:"- %s" "$PREV_TAG"..HEAD)
           else
@@ -196,6 +202,8 @@ jobs:
           fi
 
           # 转义 Markdown 特殊字符，然后进行 URL 编码
+          # The backticks in this single-quoted sed pattern are literal Markdown.
+          # shellcheck disable=SC2016
           COMMITS_ESCAPED=$(echo "$COMMITS" | sed 's/\*/\\*/g; s/_/\\_/g; s/\[/\\[/g; s/\]/\\]/g; s/`/\\`/g')
           COMMITS_ENCODED=$(echo "$COMMITS_ESCAPED" | sed 's/$/%0A/g' | tr -d '\n')
 

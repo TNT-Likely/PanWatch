@@ -154,21 +154,21 @@ def verify_update_archive(archive: Path) -> None:
 
 
 def package(
-    app: Path, output: Path, version: str, source: str, profile: str | None, *, manual_preview: bool = False,
+    app: Path, output: Path, version: str, source: str, profile: str | None, *, manual_download: bool = False,
     edition: str | None = None,
 ) -> None:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Package on an Apple Silicon Mac")
-    if manual_preview and not profile:
-        raise ValueError("A manual macOS preview requires Developer ID notarization")
-    if edition and profile and not manual_preview:
-        raise ValueError("Signed edition previews are distributed by manual download")
-    updater_enabled = bool(profile) and not manual_preview
+    if manual_download and not profile:
+        raise ValueError("Manual macOS downloads require Developer ID notarization")
+    if edition and profile and not manual_download:
+        raise ValueError("Signed Lite and Full builds require manual download")
+    updater_enabled = bool(profile) and not manual_download
     identity = verify_identity(app, version, source, signed=updater_enabled, edition=edition)
-    if manual_preview and (
+    if manual_download and (
         identity.get("candidate") != "macos-desktop" or "updater_public_key_sha256" in identity
     ):
-        raise ValueError("Use the exact macOS desktop candidate without updater configuration for a manual preview")
+        raise ValueError("Use the exact macOS desktop candidate without updater configuration for a manual download")
     minimums = verify_minimum(app)
     output.mkdir(parents=True, exist_ok=False)
     with TemporaryDirectory(prefix=".package-", dir=output) as temporary:
@@ -217,7 +217,7 @@ def package(
             verify_update_archive(output / UPDATE)
             run("npx", "--yes", "@tauri-apps/cli@2.13.1", "signer", "sign", "--app-version", version, output / UPDATE)
     run("/usr/bin/hdiutil", "verify", installer)
-    if manual_preview:
+    if manual_download:
         run("/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", installer)
     artifacts = [installer.name, UPDATE, SIGNATURE] if updater_enabled else [installer.name]
     write_json(output / "macos-candidate.json", {
@@ -283,7 +283,10 @@ def main() -> None:
     build.add_argument("--app", type=Path, required=True)
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--notary-profile")
-    build.add_argument("--manual-preview", action="store_true", help="Notarize only the manually installed preview")
+    build.add_argument(
+        "--manual-download", "--manual-preview", action="store_true",
+        help="Sign and notarize the app and DMG without generating updater artifacts",
+    )
     build.add_argument("--edition", choices=("lite", "full"))
     verify = commands.add_parser("verify-release")
     verify.add_argument("--output", type=Path, required=True)
@@ -297,7 +300,7 @@ def main() -> None:
         if args.command == "package":
             package(
                 args.app.resolve(), args.output.resolve(), args.version, args.source_commit, args.notary_profile,
-                manual_preview=args.manual_preview, edition=args.edition,
+                manual_download=args.manual_download, edition=args.edition,
             )
         else:
             verify_release(args.output.resolve(), args.evidence.resolve(), args.public_key.resolve(), args.version, args.source_commit)
