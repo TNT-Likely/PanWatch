@@ -49,7 +49,7 @@ test('only same-origin anonymous counters reach D1, with allowlisted dimensions'
     bind: (...args) => ({ run: async () => { writes.push(args); } }),
   }) } };
   const post = (action, extra = {}, body) => worker.fetch(new Request(origin + '/_events', {
-    method: 'POST', headers: { Origin: origin, 'X-PanWatch-Event': action, ...extra }, body,
+    method: 'POST', headers: { Origin: origin, 'X-PanWatch-Event': action, ...extra }, body, duplex: 'half',
   }), env);
   const action = 'docker_copy/home/zh/google';
   assert.equal((await post(action, { Origin: 'https://example.org' })).status, 403);
@@ -61,5 +61,25 @@ test('only same-origin anonymous counters reach D1, with allowlisted dimensions'
   for (const key of ['DNT', 'Sec-GPC']) assert.equal((await post(action, { [key]: '1' })).status, 204);
   assert.equal(writes.length, 0);
   assert.equal((await post(action)).status, 204);
-  assert.deepEqual(writes, [['docker_copy', 'home', 'zh', 'google']]);
+  const empty = new ReadableStream({ start(controller) { controller.close(); } });
+  assert.equal((await post(action, { 'Content-Length': '0' }, empty)).status, 204);
+  assert.deepEqual(writes, Array(2).fill(['docker_copy', 'home', 'zh', 'google']));
+});
+
+test('zone analytics cannot be auto-injected on excluded HTML responses', async () => {
+  for (const [path, status, headers] of [
+    ['/', 200, { DNT: '1' }], ['/zh/', 200, { 'Sec-GPC': '1' }],
+    ['/?embed=1', 200, {}], ['/missing/', 404, {}],
+  ]) {
+    const response = await worker.fetch(new Request(origin + path, { headers }), {
+      ASSETS: { fetch: () => new Response('<html></html>', {
+        status, headers: { 'Content-Type': 'text/html', ETag: '"asset"' },
+      }) },
+      CF_WEB_ANALYTICS: 'a'.repeat(32),
+    });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.has('ETag'), false);
+    assert.match(response.headers.get('Cache-Control'), /no-transform/);
+    assert.equal(await response.text(), '<html></html>');
+  }
 });

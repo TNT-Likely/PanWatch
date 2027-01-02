@@ -8,7 +8,10 @@ function optedOut(headers) {
 
 async function count(request, env) {
   const { headers } = request;
-  if (headers.get('Origin') !== 'https://' + hostname || request.body !== null) {
+  // Workers can expose a zero-byte POST as an empty stream. Reject any data
+  // without buffering an untrusted payload or relying on Content-Length.
+  if (headers.get('Origin') !== 'https://' + hostname ||
+      (request.body && !(await request.body.getReader().read()).done)) {
     return new Response(null, { status: 403 });
   }
   if (optedOut(headers)) return new Response(null, { status: 204 });
@@ -29,26 +32,21 @@ async function count(request, env) {
 // Keep the verification values and analytics site ID with this deployment.
 function instrument(response, url, request, env) {
   const tags = [];
-  if (url.pathname === '/') {
-    for (const [name, value] of [
-      ['google-site-verification', env.GOOGLE_SITE_VERIFICATION],
-      ['msvalidate.01', env.BING_SITE_VERIFICATION],
-    ]) {
-      if (/^[a-zA-Z0-9_-]{16,128}$/.test(value || '')) {
-        tags.push(`<meta name="${name}" content="${value}">`);
-      }
-    }
+  const verification = env.GOOGLE_SITE_VERIFICATION;
+  if (response.status === 200 && url.pathname === '/' && /^[a-zA-Z0-9_-]{16,128}$/.test(verification || '')) {
+    tags.push(`<meta name="google-site-verification" content="${verification}">`);
   }
   const token = env.CF_WEB_ANALYTICS;
-  if (!optedOut(request.headers) && url.searchParams.get('embed') !== '1' && /^[0-9a-f]{32}$/.test(token || '')) {
+  if (response.status === 200 && !optedOut(request.headers) &&
+      url.searchParams.get('embed') !== '1' && /^[0-9a-f]{32}$/.test(token || '')) {
     tags.push(`<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`);
   }
-  if (!tags.length) return response;
-  const html = new HTMLRewriter().on('head', {
+  const html = tags.length ? new HTMLRewriter().on('head', {
     element(head) { head.append(tags.join(''), { html: true }); },
-  }).transform(response);
+  }).transform(response) : new Response(response.body, response);
   html.headers.delete('ETag');
-  html.headers.set('Cache-Control', 'private, no-cache');
+  // Prevent zone-wide auto-injection, including on opted-out pages and 404s.
+  html.headers.set('Cache-Control', 'private, no-cache, no-transform');
   return html;
 }
 
@@ -67,7 +65,7 @@ export default {
     }
     // This hostname used to serve the app. Never fall through to its origin.
     const response = await env.ASSETS.fetch(request);
-    if (url.hostname === hostname && request.method === 'GET' && response.status === 200 &&
+    if (url.hostname === hostname && request.method === 'GET' &&
         response.headers.get('Content-Type')?.startsWith('text/html')) {
       return instrument(response, url, request, env);
     }

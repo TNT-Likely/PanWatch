@@ -34,8 +34,8 @@ good Worker version and keep the domain binding in place.
 
 ## Search and website analytics
 
-The production Worker reads the public verification values from the
-`GOOGLE_SITE_VERIFICATION` and `BING_SITE_VERIFICATION` bindings and the
+The production Worker reads the Google Search Console HTML verification
+value from `GOOGLE_SITE_VERIFICATION` and the
 Web Analytics snippet ID from `CF_WEB_ANALYTICS`. Use `wrangler secret put`
 with each name when configuring or rotating a value. These are the HTML tag
 contents and public beacon ID. Never supply an account API key. Local builds
