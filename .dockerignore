@@ -29,6 +29,7 @@ data/
 
 # Build
 frontend/dist/
+website/
 static/
 
 # Docs

@@ -1,0 +1,251 @@
+---
+import '~/styles/global.css';
+import {
+  SITE_ORIGIN,
+  GITHUB_REPO,
+  alternateUrl,
+  localePrefix,
+  type Lang,
+} from '~/site';
+
+interface Props {
+  lang: Lang;
+  title: string;
+  description: string;
+  keywords?: string;
+  canonicalPath: string;
+  ogType?: 'website' | 'article';
+  noindex?: boolean;
+  schemas?: Record<string, unknown>[];
+}
+
+const {
+  lang,
+  title,
+  description,
+  keywords,
+  canonicalPath,
+  ogType = 'website',
+  noindex = false,
+  schemas = [],
+} = Astro.props;
+
+const zh = lang === 'zh';
+const cleanPath = canonicalPath.endsWith('/') ? canonicalPath : `${canonicalPath}/`;
+const canonical = `${SITE_ORIGIN}${cleanPath}`;
+const { zhUrl, enUrl } = alternateUrl(cleanPath);
+const otherLang: Lang = zh ? 'en' : 'zh';
+const otherHref = zh ? enUrl.replace(SITE_ORIGIN, '') : zhUrl.replace(SITE_ORIGIN, '');
+const prefix = localePrefix(lang);
+const ogImage = `${SITE_ORIGIN}/_media/og-${lang}.png`;
+const logo = '/_media/icon.svg';
+
+const navItems = [
+  { label: zh ? '产品' : 'Product', href: `${prefix}/#workspace` },
+  { label: zh ? '研报示例' : 'Reports', href: `${prefix}/reports/` },
+  { label: 'MCP', href: `${prefix}/mcp/` },
+  { label: zh ? '文档' : 'Docs', href: `${prefix}/docs/` },
+  { label: zh ? '下载' : 'Download', href: `${prefix}/download/` },
+];
+
+const baseOrgSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'WebSite',
+  name: zh ? '盯盘侠 PanWatch' : 'PanWatch',
+  alternateName: ['PanWatch', '盯盘侠'],
+  url: `${SITE_ORIGIN}${prefix}/`,
+  inLanguage: zh ? 'zh-CN' : 'en-US',
+  publisher: {
+    '@type': 'Organization',
+    name: 'PanWatch Open Source Project (TNT-Likely)',
+    url: SITE_ORIGIN,
+    logo: `${SITE_ORIGIN}${logo}`,
+    sameAs: [GITHUB_REPO, 'https://hub.docker.com/r/sunxiao0721/panwatch'],
+  },
+};
+
+const allSchemas = [baseOrgSchema, ...schemas];
+---
+<!DOCTYPE html>
+<html lang={zh ? 'zh-CN' : 'en'} data-theme="dark" data-market={zh ? 'red-up' : 'green-up'}>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {keywords && <meta name="keywords" content={keywords} />}
+    <meta name="robots" content={noindex ? 'noindex' : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'} />
+    <meta name="theme-color" content="#10110f" />
+
+    <link rel="icon" type="image/svg+xml" href={logo} />
+    <link rel="apple-touch-icon" href="/_media/icon-192.png" />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="en" href={enUrl} />
+    <link rel="alternate" hreflang="zh-CN" href={zhUrl} />
+    <link rel="alternate" hreflang="x-default" href={enUrl} />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+
+    <meta property="og:type" content={ogType} />
+    <meta property="og:site_name" content={zh ? '盯盘侠 PanWatch' : 'PanWatch'} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content={zh ? 'zh_CN' : 'en_US'} />
+    <meta property="og:locale:alternate" content={zh ? 'en_US' : 'zh_CN'} />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImage} />
+
+    {allSchemas.map((schema) => (
+      <script type="application/ld+json" set:html={JSON.stringify(schema)} />
+    ))}
+
+    <script is:inline define:vars={{ pageLang: lang, noindex }}>
+      (function () {
+        const q = new URLSearchParams(location.search);
+        const root = document.documentElement;
+        if (q.get('embed') === '1') root.dataset.pwEmbed = '1';
+        const get = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+        const theme = q.get('theme') || get('pw-theme');
+        if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+        const market = get('pw-market');
+        if (market === 'green-up' || market === 'red-up') root.dataset.market = market;
+
+        if (noindex || /bot|crawler|spider|slurp|bingpreview|facebookexternalhit|headless/i.test(navigator.userAgent)) return;
+        const lang = q.get('lang');
+        const explicit = lang === 'en' || lang === 'zh';
+        if (explicit) {
+          try { localStorage.setItem('pw-lang', lang); } catch {}
+        }
+        // Preserve explicit links to articles and language-specific pages.
+        if (!explicit && location.pathname !== '/') return;
+        const saved = get('pw-lang');
+        const firstSupported = navigator.languages?.find((l) => /^(en|zh)\b/i.test(l)) || navigator.language;
+        const prefersZh = /^zh\b/i.test(firstSupported);
+        const target = explicit ? lang : (saved || (prefersZh ? 'zh' : 'en'));
+        if (target !== pageLang && (target === 'en' || target === 'zh')) {
+          const path = location.pathname.replace(/^\/zh(\/|$)/, '/');
+          location.replace((target === 'zh' ? '/zh' : '') + path + location.search + location.hash);
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="nav-bar">
+      <div class="container nav-inner">
+        <a href={`${prefix}/`} class="brand-link" aria-label={zh ? '盯盘侠 PanWatch' : 'PanWatch'}>
+          <img src={logo} width="32" height="32" alt="" />
+          PanWatch
+        </a>
+        <nav id="main-nav" aria-label={zh ? '主导航' : 'Primary'}>
+          {navItems.map((item) => (
+            <a href={item.href} aria-current={cleanPath.startsWith(item.href) ? 'page' : undefined}>{item.label}</a>
+          ))}
+        </nav>
+        <div class="nav-actions">
+          <button type="button" class="tool" id="pw-theme-toggle" aria-label={zh ? '切换明暗外观' : 'Toggle theme'}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" />
+            </svg>
+          </button>
+          <a href={otherHref} class="tool" id="pw-lang-switch" data-target-lang={otherLang} hreflang={zh ? 'en' : 'zh-CN'}>
+            {zh ? 'EN' : '中文'}
+          </a>
+          <a href={GITHUB_REPO} target="_blank" rel="noopener noreferrer" class="github" aria-label="GitHub">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.93.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.39-3.87-1.39-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11.05 11.05 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+            </svg>
+            <span>GitHub ↗</span>
+          </a>
+          <button type="button" class="tool" id="menu" aria-expanded="false" aria-controls="main-nav" aria-label={zh ? '导航菜单' : 'Navigation menu'}>
+            <svg width="21" height="18" viewBox="0 0 21 18" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 6h17M2 12h17" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main><slot /></main>
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div>
+            <a href={`${prefix}/`} class="brand-link">
+              <img src={logo} width="28" height="28" alt="" />{zh ? '盯盘侠 PanWatch' : 'PanWatch'}
+            </a>
+            <p>{zh ? '研报和行情均为功能演示，不构成投资建议。' : 'Sample charts and reports illustrate the software. They provide no investment advice.'}</p>
+          </div>
+          <div>
+            <h3>{zh ? '产品' : 'Product'}</h3>
+            <a href={`${prefix}/features/portfolio/`}>{zh ? '持仓管理' : 'Portfolios'}</a>
+            <a href={`${prefix}/features/alerts-and-paper-trading/`}>{zh ? '提醒与模拟盘' : 'Alerts & paper trading'}</a>
+            <a href={`${prefix}/features/tradingagents/`}>TradingAgents</a>
+            <a href={`${prefix}/features/panwatch-vs-ghostfolio/`}>PanWatch vs Ghostfolio</a>
+          </div>
+          <div>
+            <h3>{zh ? '指南' : 'Guides'}</h3>
+            <a href={`${prefix}/docs/desktop-macos/`}>{zh ? '桌面版安装' : 'Desktop setup'}</a>
+            <a href={`${prefix}/docs/portfolio-source-import/`}>{zh ? '导入持仓' : 'Broker imports'}</a>
+            <a href={`${prefix}/docs/mcp/`}>MCP Server</a>
+            <a href={`${prefix}/docs/nas-and-ai-setup/`}>{zh ? 'NAS 与模型配置' : 'NAS & AI setup'}</a>
+          </div>
+          <div>
+            <h3>{zh ? '项目' : 'Project'}</h3>
+            <a href={GITHUB_REPO}>GitHub</a>
+            <a href={`${GITHUB_REPO}/security`}>{zh ? '安全披露' : 'Security'}</a>
+            <a href={`${prefix}/privacy/`}>{zh ? '隐私政策' : 'Privacy'}</a>
+            <a href="https://beejz.com">beejz.com ↗</a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <span>© {new Date().getFullYear()} PanWatch · <a href={`${GITHUB_REPO}/blob/main/LICENSE`}>MIT License</a></span>
+          <div><a href="/llms.txt">llms.txt</a> <a href="/sitemap-index.xml">sitemap</a></div>
+        </div>
+      </div>
+    </footer>
+    <script is:inline>
+      const root = document.documentElement;
+      document.getElementById('pw-theme-toggle').addEventListener('click', () => {
+        const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+        root.dataset.theme = next;
+        try { localStorage.setItem('pw-theme', next); } catch {}
+      });
+
+      const langLink = document.getElementById('pw-lang-switch');
+      langLink.hash = location.hash;
+      langLink.addEventListener('click', () => {
+        langLink.hash = location.hash;
+        try { localStorage.setItem('pw-lang', langLink.dataset.targetLang); } catch {}
+      });
+
+      const menu = document.getElementById('menu');
+      const nav = document.getElementById('main-nav');
+      function toggleNav(open) {
+        menu.setAttribute('aria-expanded', String(open));
+        nav.classList.toggle('open', open);
+      }
+      menu.addEventListener('click', () => {
+        toggleNav(!nav.classList.contains('open'));
+        if (nav.classList.contains('open')) nav.querySelector('a').focus();
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && nav.classList.contains('open')) {
+          toggleNav(false);
+          menu.focus();
+        }
+      });
+      document.addEventListener('click', (event) => {
+        if (!menu.contains(event.target)) toggleNav(false);
+      });
+      document.addEventListener('focusin', (event) => {
+        if (!nav.contains(event.target) && event.target !== menu) toggleNav(false);
+      });
+    </script>
+  </body>
+</html>

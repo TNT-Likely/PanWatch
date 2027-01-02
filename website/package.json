@@ -1,0 +1,32 @@
+{
+  "name": "panwatch-website",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "PanWatch official marketing, SEO & documentation website (https://panwatch.beejz.com)",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20.9.0",
+    "pnpm": "9.15.9"
+  },
+  "scripts": {
+    "prepare:media": "node scripts/prepare-assets.mjs",
+    "predev": "node scripts/prepare-assets.mjs",
+    "dev": "astro dev --host 127.0.0.1 --port 4321",
+    "prebuild": "node scripts/prepare-assets.mjs",
+    "build": "astro build",
+    "preview": "astro preview --host 127.0.0.1 --port 4321",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@astrojs/sitemap": "^3.2.1",
+    "astro": "^5.1.1",
+    "gray-matter": "^4.0.3",
+    "marked": "^15.0.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "sharp": "^0.33.5",
+    "typescript": "^5.7.2"
+  }
+}

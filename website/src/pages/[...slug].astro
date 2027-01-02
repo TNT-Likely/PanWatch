@@ -1,0 +1,326 @@
+---
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import matter from 'gray-matter';
+import { marked } from 'marked';
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { SITE_ORIGIN, GITHUB_REPO, localePrefix, type Lang } from '~/site';
+
+export interface PageEntry {
+  slug: string;
+  lang: Lang;
+  canonicalPath: string;
+  title: string;
+  headline: string;
+  description: string;
+  keywords?: string;
+  kicker: string;
+  section: 'page' | 'features' | 'reports' | 'docs';
+  html: string;
+  cards?: Array<{ href: string; badge: string; title: string }>;
+  sidebar?: Array<{ href: string; label: string }>;
+}
+
+export async function getStaticPaths() {
+  const siteRoot = process.cwd();
+  const repoDocsDir = path.resolve(siteRoot, '..', 'docs');
+  const contentRoot = path.join(siteRoot, 'content');
+
+  async function walkMd(dir: string, base = ''): Promise<string[]> {
+    if (!existsSync(dir)) return [];
+    const items = await fs.readdir(dir, { withFileTypes: true });
+    const out: string[] = [];
+    for (const it of items) {
+      const rel = base ? `${base}/${it.name}` : it.name;
+      if (it.isDirectory()) {
+        out.push(...(await walkMd(path.join(dir, it.name), rel)));
+      } else if (it.name.endsWith('.md')) {
+        out.push(rel);
+      }
+    }
+    return out;
+  }
+
+  function rewriteDocLinks(md: string, lang: Lang): string {
+    const pfx = localePrefix(lang);
+    return md
+      .replace(/\]\((?:\.\/|\.\.\/docs\/)?([a-z0-9-]+)(?:\.zh-CN|\.en)?\.md(#[^)]+)?\)/gi, (_, name, hash = '') => {
+        if (name === 'mobile-app-privacy') return `](${pfx}/privacy/${hash})`;
+        return `](${pfx}/docs/${name}/${hash})`;
+      })
+      .replace(/\]\(\.\.\/([^\s)]+)\)/g, (_, file) => {
+        const kind = file.endsWith('/') ? 'tree' : 'blob';
+        return `](${GITHUB_REPO}/${kind}/main/${file})`;
+      });
+  }
+
+  function renderMarkdown(md: string, lang: Lang) {
+    const html = marked.parse(rewriteDocLinks(md, lang), { async: false });
+    return html
+      .replace(/<pre>/g, '<pre class="scrollbar">')
+      .replace(/<table>/g, '<div class="table-wrap scrollbar"><table>')
+      .replace(/<\/table>/g, '</table></div>');
+  }
+
+  const entries: PageEntry[] = [];
+  const reportCards: Record<Lang, NonNullable<PageEntry['cards']>> = { zh: [], en: [] };
+
+  for (const lang of ['en', 'zh'] as const) {
+    const pfx = localePrefix(lang);
+    const langDir = path.join(contentRoot, lang);
+    const files = await walkMd(langDir);
+
+    for (const rel of files) {
+      const raw = await fs.readFile(path.join(langDir, rel), 'utf8');
+      const parsed = matter(raw);
+      const routeKey = rel.replace(/\.md$/, '').replace(/\/index$/, '');
+      const slug = lang === 'zh' ? `zh/${routeKey}` : routeKey;
+      const canonicalPath = `/${slug}/`;
+      const topSeg = routeKey.split('/')[0];
+      const section: PageEntry['section'] =
+        topSeg === 'features' ? 'features' : topSeg === 'reports' ? 'reports' : topSeg === 'docs' ? 'docs' : 'page';
+
+      const html = renderMarkdown(parsed.content, lang);
+
+      if (routeKey.startsWith('reports/')) {
+        reportCards[lang].push({
+          href: canonicalPath,
+          badge: String(parsed.data.kicker),
+          title: String(parsed.data.headline || parsed.data.title),
+        });
+      }
+
+      entries.push({
+        slug,
+        lang,
+        canonicalPath,
+        title: String(parsed.data.title),
+        headline: String(parsed.data.headline || parsed.data.title),
+        description: String(parsed.data.description),
+        keywords: parsed.data.keywords ? String(parsed.data.keywords) : undefined,
+        kicker: String(parsed.data.kicker || 'PANWATCH'),
+        section,
+        html,
+      });
+    }
+
+    // Mount synchronized docs from main repository ../docs/*.md
+    const syncedDocs = [
+      {
+        key: 'mcp',
+        file: lang === 'zh' ? 'mcp.zh-CN.md' : 'mcp.md',
+        title: lang === 'zh' ? 'MCP Server 与官方 Skill 接入指南 — 盯盘侠文档' : 'MCP Server & Agent Skill Guide — PanWatch Docs',
+        desc: lang === 'zh' ? '配置 PanWatch Streamable HTTP /mcp 端点、pwmcp_ 权限令牌与官方 Agent Skill，接入 Claude Code、Cursor 与 Cherry Studio。' : 'Connect Claude Code, Cursor, OpenClaw, and Cherry Studio to your self-hosted PanWatch Streamable HTTP /mcp endpoint.',
+      },
+      {
+        key: 'desktop-macos',
+        file: lang === 'zh' ? 'desktop-macos.zh-CN.md' : 'desktop-macos.md',
+        title: lang === 'zh' ? '桌面版安装与本机免 Docker 工作区指南 — 盯盘侠文档' : 'Desktop Edition Installation & Workspace Guide — PanWatch Docs',
+        desc: lang === 'zh' ? '在 macOS 与 Windows 上安装 PanWatch 桌面版，使用 Full 免 Docker 本地服务或 Lite 连接远端 HTTPS 服务。' : 'Install PanWatch Desktop Full (local service without Docker) or Lite (remote HTTPS workspace).',
+      },
+      {
+        key: 'portfolio-source-import',
+        file: lang === 'zh' ? 'portfolio-source-import.zh-CN.md' : 'portfolio-source-import.md',
+        title: lang === 'zh' ? '富途、盈透 IBKR、TradingView 与 Ghostfolio 持仓导入指南' : 'Import IBKR, Futu, TradingView & Ghostfolio Portfolios — PanWatch Docs',
+        desc: lang === 'zh' ? '将 TradingView 自选股及盈透、富途、Ghostfolio 持仓导入盯盘侠 PanWatch，支持先预览差异再确认合并。' : 'Preview-first watchlist and holdings import from TradingView, Interactive Brokers, Futu, and Ghostfolio.',
+      },
+      {
+        key: 'assistant-capabilities',
+        file: lang === 'zh' ? 'assistant-capabilities.zh-CN.md' : 'assistant-capabilities.md',
+        title: lang === 'zh' ? 'AI 投研助手能力与对话工具集 — 盯盘侠文档' : 'AI Investment Assistant Capabilities — PanWatch Docs',
+        desc: lang === 'zh' ? '了解盯盘侠 AI 投研助手的数据读取、实时行情核验、回测查询与提醒编排能力。' : 'Explore grounded data tools, live quote verification, and alert orchestration inside the PanWatch AI Assistant.',
+      },
+      {
+        key: 'market-plugins',
+        file: lang === 'zh' ? 'market-plugins.zh-CN.md' : 'market-plugins.md',
+        title: lang === 'zh' ? '市场行情数据源与扩展插件架构 — 盯盘侠文档' : 'Market Data Plugins & Providers — PanWatch Docs',
+        desc: lang === 'zh' ? 'A 股、港股、美股多数据源主备容灾机制与自定义市场数据插件扩展说明。' : 'Multi-provider market data failover and plugin architecture across China A-share, HK, and US exchanges.',
+      },
+      {
+        key: 'timezones',
+        file: lang === 'zh' ? 'timezones.zh-CN.md' : 'timezones.md',
+        title: lang === 'zh' ? '跨市场交易日历、时区与定时调度规则 — 盯盘侠文档' : 'Exchange Calendars, Timezones & Scheduling Policy — PanWatch Docs',
+        desc: lang === 'zh' ? '容器 TZ 时区配置、静默免打扰时段与沪深港美跨时区交易日判断机制。' : 'Configure container TZ, quiet hours, and cross-exchange trading calendar filters accurately.',
+      },
+    ];
+
+    const docSidebar: Array<{ href: string; label: string }> = [
+      { href: `${pfx}/docs/`, label: lang === 'zh' ? '文档总览与快速开始' : 'Documentation Overview' },
+      { href: `${pfx}/docs/nas-and-ai-setup/`, label: lang === 'zh' ? 'NAS 部署与 DeepSeek/Ollama 配置' : 'NAS, DeepSeek & Ollama Setup' },
+      ...syncedDocs.map((d) => ({
+        href: `${pfx}/docs/${d.key}/`,
+        label: d.title.split(' — ')[0]!,
+      })),
+    ];
+
+    for (const d of syncedDocs) {
+      const fullPath = path.join(repoDocsDir, d.file);
+      if (!existsSync(fullPath)) continue;
+      const rawDoc = await fs.readFile(fullPath, 'utf8');
+      const stripped = rawDoc.replace(/^#\s+(.+)\n+/, '')
+        .replace(/^\[(?:English|简体中文)\]\([^\n]*\.md\)\n+/, '');
+      const headingMatch = rawDoc.match(/^#\s+(.+)$/m);
+      const slug = lang === 'zh' ? `zh/docs/${d.key}` : `docs/${d.key}`;
+      entries.push({
+        slug,
+        lang,
+        canonicalPath: `/${slug}/`,
+        title: d.title,
+        headline: headingMatch?.[1]?.trim() || d.title.split(' — ')[0]!,
+        description: d.desc,
+        kicker: 'DOCUMENTATION',
+        section: 'docs',
+        html: renderMarkdown(stripped, lang),
+        sidebar: docSidebar,
+      });
+    }
+
+    // Attach sidebar to all docs entries and cards to /reports/ index
+    for (const e of entries) {
+      if (e.lang === lang && e.section === 'docs' && e.canonicalPath !== `${pfx}/docs/`) {
+        e.sidebar = docSidebar;
+      }
+      if (e.lang === lang && (e.slug === 'reports' || e.slug === 'zh/reports')) {
+        e.cards = reportCards[lang];
+      }
+    }
+  }
+
+  return entries.map((entry) => ({
+    params: { slug: entry.slug },
+    props: { entry },
+  }));
+}
+
+interface Props {
+  entry: PageEntry;
+}
+
+const { entry } = Astro.props;
+const zh = entry.lang === 'zh';
+const pfx = localePrefix(entry.lang);
+
+const sectionLabel =
+  entry.section === 'reports'
+    ? (zh ? '研报示例' : 'Sample reports')
+    : entry.section === 'docs'
+      ? (zh ? '文档与部署教程' : 'Docs & Guides')
+      : entry.section === 'features'
+        ? (zh ? '核心能力专题' : 'Capabilities')
+        : null;
+
+const sectionHref =
+  entry.section === 'reports'
+    ? `${pfx}/reports/`
+    : entry.section === 'docs'
+      ? `${pfx}/docs/`
+      : entry.section === 'features'
+        ? `${pfx}/#workspace`
+        : null;
+
+const crumbItems = [
+  { name: zh ? '首页' : 'Home', item: `${SITE_ORIGIN}${pfx}/` },
+  ...(sectionLabel && sectionHref && entry.canonicalPath !== sectionHref
+    ? [{ name: sectionLabel, item: `${SITE_ORIGIN}${sectionHref}` }]
+    : []),
+  { name: entry.headline, item: `${SITE_ORIGIN}${entry.canonicalPath}` },
+];
+
+const breadcrumbSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: crumbItems.map((c, idx) => ({
+    '@type': 'ListItem',
+    position: idx + 1,
+    name: c.name,
+    item: c.item,
+  })),
+};
+
+const articleSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'TechArticle',
+  headline: entry.headline,
+  description: entry.description,
+  inLanguage: zh ? 'zh-CN' : 'en-US',
+  url: `${SITE_ORIGIN}${entry.canonicalPath}`,
+  author: {
+    '@type': 'Organization',
+    name: 'PanWatch Open Source Project',
+  },
+};
+---
+<BaseLayout
+  lang={entry.lang}
+  title={entry.title}
+  description={entry.description}
+  keywords={entry.keywords}
+  canonicalPath={entry.canonicalPath}
+  ogType={entry.section === 'page' ? 'website' : 'article'}
+  schemas={[breadcrumbSchema, articleSchema]}
+>
+  <section class="article-shell">
+    <div class="container">
+      <nav class="breadcrumb embed-hide" aria-label="Breadcrumb">
+        <a href={`${pfx}/`}>{zh ? '首页' : 'Home'}</a>
+        {sectionLabel && sectionHref && entry.canonicalPath !== sectionHref && (
+          <>
+            <span>/</span>
+            <a href={sectionHref}>{sectionLabel}</a>
+          </>
+        )}
+      </nav>
+
+      <header class="article-header">
+        <div class="section-label">{entry.kicker}</div>
+        <h1>{zh && entry.section === 'reports' && entry.headline.includes('，')
+          ? entry.headline.split('，').map((part, i) => <span class="phrase">{part}{i === 0 && '，'}</span>)
+          : entry.headline}</h1>
+        <p>{entry.description}</p>
+        {entry.section === 'reports' && (
+          <small>{zh ? '模拟示例，仅作功能演示，不构成投资建议。' : 'Illustrative scenarios for evaluating the software. No investment advice.'}</small>
+        )}
+      </header>
+
+      {entry.cards && entry.cards.length > 0 && (
+        <div class="report-list">
+          {entry.cards.map((card) => (
+            <a class="report-row" href={card.href}>
+              <div>
+                <div class="report-id">{card.badge}</div>
+                <strong>{card.title}</strong>
+              </div>
+              <span aria-hidden="true">↗</span>
+            </a>
+          ))}
+        </div>
+      )}
+
+      {entry.sidebar ? (
+        <div class="doc-grid">
+          <aside class="doc-sidebar scrollbar embed-hide" aria-label="Documentation navigation">
+            {entry.sidebar.map((link) => (
+              <a
+                href={link.href}
+                class={`doc-nav-link ${entry.canonicalPath === link.href ? 'is-active' : ''}`}
+              >
+                {link.label}
+              </a>
+            ))}
+          </aside>
+          <article class="prose" set:html={entry.html} />
+        </div>
+      ) : (
+        <article class="prose" set:html={entry.html} />
+      )}
+
+      {entry.section !== 'page' && (
+        <div class="article-links embed-hide">
+          <a href={`${pfx}/download/`} class="btn-primary">{zh ? '下载盯盘侠' : 'Download PanWatch'}</a>
+          <a href={`${pfx}/#deploy`} class="btn-secondary">{zh ? 'Docker 部署' : 'Self-host'}</a>
+        </div>
+      )}
+    </div>
+  </section>
+</BaseLayout>

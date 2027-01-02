@@ -1,0 +1,169 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import MarketFigure from './MarketFigure.astro';
+import Workspace from './Workspace.astro';
+import {
+  SITE_ORIGIN, DESKTOP_RELEASE, TESTFLIGHT_URL, ANDROID_BETA_URL,
+  HERO_SCENARIOS, FAQ_ITEMS, COMMANDS, localePrefix, type Lang,
+} from '~/site';
+
+interface Props { lang: Lang }
+
+const { lang } = Astro.props;
+const zh = lang === 'zh';
+const prefix = localePrefix(lang);
+const faqs = FAQ_ITEMS[lang];
+const title = zh
+  ? '盯盘侠 PanWatch — 开源自托管的 AI 盯盘与投研工作台'
+  : 'PanWatch — Open-Source Portfolio Tracker & AI Stock Research';
+const description = zh
+  ? '在自己的电脑或服务器上汇总 A 股、港股、美股和场内 ETF 持仓。用 TradingAgents 对照多空观点，设置价格和技术指标提醒，或通过 MCP 连接 AI 助手。'
+  : 'Track stocks and ETFs across mainland China, Hong Kong and the US. Run PanWatch on your own computer or server for AI research, custom price alerts and paper trading.';
+const softwareSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: zh ? '盯盘侠 PanWatch' : 'PanWatch',
+  applicationCategory: 'FinanceApplication',
+  operatingSystem: 'macOS, Windows, Linux, iOS, Android',
+  license: 'https://opensource.org/licenses/MIT',
+  url: `${SITE_ORIGIN}${prefix}/`,
+  downloadUrl: `${SITE_ORIGIN}${prefix}/download/`,
+  description,
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+};
+const faqSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: faqs.map(({ q, a }) => ({
+    '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a },
+  })),
+};
+---
+<BaseLayout lang={lang} title={title} description={description} canonicalPath={`${prefix}/`} schemas={[softwareSchema, faqSchema]}>
+  <section class="container hero">
+    <div class="intro">
+      <div class="eyebrow">{zh ? '开源 · 自托管投研工作台' : 'Open source · Self-hosted'}</div>
+      <h1>{zh ? '三地持仓，' : 'Three markets.'}<br /><em>{zh ? '一屏看清。' : 'One portfolio.'}</em></h1>
+      <p>{zh
+        ? <>跟踪 A 股、港股、美股和 ETF。<br />用 AI 梳理多空观点，设置价格和指标提醒。</>
+        : 'Track stocks and ETFs across China, Hong Kong and the US. Run AI research and custom alerts on your own machine.'}</p>
+      <div class="hero-actions">
+        <a href={`${prefix}/download/`} class="btn-primary">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+          </svg>
+          {zh ? '下载桌面版' : 'Download app'}
+        </a>
+        <a href="#deploy" class="btn-secondary">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m4 6 6 6-6 6m9 0h7" />
+          </svg>
+          {zh ? 'Docker 部署' : 'Self-host'}
+        </a>
+      </div>
+    </div>
+    <MarketFigure lang={lang} />
+  </section>
+
+  <Workspace lang={lang} />
+
+  <section id="research" class="container section split">
+    <div>
+      <div class="eyebrow">TradingAgents</div>
+      <h2>{zh ? '多空双方，怎么看？' : 'Hear both sides.'}</h2>
+      <p>{zh
+        ? '九个 AI 智能体从行情、新闻、情绪和基本面入手。你可以对照看多和看空的依据，查看风控团队的判断。'
+        : 'Follow nine AI agents from their first look at the market through the bull case, the bear case and the risk review.'}</p>
+      <a class="text-link" href={`${prefix}/features/tradingagents/`}>{zh ? '了解分析流程' : 'How research works'} <span>→</span></a>
+    </div>
+    <div>
+      {HERO_SCENARIOS.map((sample) => (
+        <a href={`${prefix}/reports/${sample.reportSlug}/`} class="report-row">
+          <div>
+            <div class="report-id">{sample.symbol}<span>{sample.name[lang]}</span></div>
+            <strong>{sample.topic[lang]}</strong>
+          </div>
+          <span aria-hidden="true">↗</span>
+        </a>
+      ))}
+      <a class="text-link" href={`${prefix}/reports/`}>{zh ? '查看全部研报示例' : 'All sample reports'} <span>→</span></a>
+    </div>
+  </section>
+
+  <section class="container section" id="deploy">
+    <div class="eyebrow">{zh ? '安装与连接' : 'Get started'}</div>
+    <h2>{zh ? '在自己的设备上运行' : 'Run it your way.'}</h2>
+    <div class="platforms">
+      <div>
+        <h3>{zh ? '桌面版' : 'Desktop'}</h3>
+        <p>{zh ? 'Full 版可在 Mac 和 Windows 上独立运行。' : 'Run the Full app on Mac or Windows.'}</p>
+        <a href={DESKTOP_RELEASE} class="text-link" target="_blank" rel="noopener noreferrer">{zh ? '获取安装包' : 'Get installers'} <span>↗</span></a>
+      </div>
+      <div>
+        <h3>{zh ? '服务器与 NAS' : 'Server & NAS'}</h3>
+        <p>{zh ? '通过 Docker 持续运行提醒和定时任务。' : 'Keep alerts and schedules running with Docker.'}</p>
+        <a href={`${prefix}/docs/nas-and-ai-setup/`} class="text-link">{zh ? '查看部署指南' : 'Setup guide'} <span>→</span></a>
+      </div>
+      <div>
+        <h3>{zh ? '手机端' : 'Mobile'}</h3>
+        <p>{zh ? '扫码连接已有服务，随时查看持仓。' : 'Pair your phone with an existing workspace.'}</p>
+        <a href={TESTFLIGHT_URL} class="text-link" target="_blank" rel="noopener noreferrer">iOS <span>↗</span></a>
+        <a href={ANDROID_BETA_URL} class="text-link" target="_blank" rel="noopener noreferrer">Android <span>↗</span></a>
+      </div>
+    </div>
+    <div class="commands">
+      <div class="cmd-switch" role="group" aria-label={zh ? '选择安装命令' : 'Choose an install command'}>
+        {Object.entries(COMMANDS).map(([name, command], i) => (
+          <button type="button" aria-pressed={i === 0} data-command={command}>{name}</button>
+        ))}
+      </div>
+      <div class="cmd-bar">
+        <code id="install-code">{COMMANDS.Docker}</code>
+        <button type="button" id="copy-command" aria-live="polite" data-success={zh ? '已复制' : 'Copied'} data-error={zh ? '请手动复制' : 'Copy manually'}>
+          {zh ? '复制' : 'Copy'}
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <section class="container section split">
+    <h2>{zh ? '常见问题' : 'Questions'}</h2>
+    <div class="faq">
+      {faqs.map((item) => (
+        <details>
+          <summary>{item.q}</summary>
+          <p>{item.a}</p>
+        </details>
+      ))}
+    </div>
+  </section>
+
+  <script>
+    const cmds = document.querySelectorAll<HTMLButtonElement>('[data-command]');
+    const code = document.querySelector<HTMLElement>('#install-code')!;
+    const copy = document.querySelector<HTMLButtonElement>('#copy-command')!;
+    const idle = copy.textContent;
+    let timer: number;
+    cmds.forEach((btn) => btn.addEventListener('click', () => {
+      cmds.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+      code.textContent = btn.dataset.command!;
+      copy.textContent = idle;
+    }));
+
+    copy.addEventListener('click', async () => {
+      const command = code.textContent!;
+      let result;
+      try {
+        await navigator.clipboard.writeText(command);
+        result = copy.dataset.success;
+      } catch {
+        result = copy.dataset.error;
+        window.getSelection()?.selectAllChildren(code);
+      }
+      if (code.textContent !== command) return;
+      copy.textContent = result!;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => { copy.textContent = idle; }, 1800);
+    });
+  </script>
+</BaseLayout>

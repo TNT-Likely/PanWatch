@@ -1,0 +1,119 @@
+---
+import { prices, plot } from '~/plot.mjs';
+import { HERO_SCENARIOS, localePrefix, type Lang } from '~/site';
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const zh = lang === 'zh';
+---
+<figure class="market" aria-label={zh ? '三地行情示意图' : 'Illustrative market charts'}>
+  <figcaption class="market-caption">
+    <span class="sample-label">{zh ? '示例行情' : 'Sample data'}</span>
+    <div class="symbols" role="group" aria-label={zh ? '切换标的' : 'Choose an instrument'}>
+      {HERO_SCENARIOS.map((item, i) => (
+        <button type="button" data-symbol aria-pressed={i === 0}>{item.symbol}</button>
+      ))}
+    </div>
+  </figcaption>
+  <div class="plots">
+    {HERO_SCENARIOS.map((item, i) => {
+      const series = prices[item.symbol];
+      const { last, line } = plot(series);
+      return (
+        <div class="plot" hidden={i !== 0}>
+          <div class:list={['quote', { 'quote-right': item.symbol === 'NVDA' }]}>
+            <span>{item.name[lang]}</span>
+            <div class="numbers">
+              <strong>{item.price}</strong>
+              <span class={item.change.startsWith('+') ? 'up' : 'down'}>{item.change}</span>
+            </div>
+          </div>
+          <svg class="trace" viewBox="0 0 600 312" aria-hidden="true"
+               data-values={JSON.stringify(series)} data-decimals={item.decimals}>
+            <g class="grid" fill="none">
+              {[38, 88, 138, 188, 238, 288].map((y) => (
+                <path d={`M0 ${y}H600`} />
+              ))}
+              {[18, 108, 198, 288, 378, 468, 558].map((x) => (
+                <path d={`M${x} 6V288`} stroke-dasharray="2 5" />
+              ))}
+            </g>
+            <path class="land" d={`${line}V310H0Z`} fill="url(#land-fill)" />
+            <path class="contours" stroke="url(#etching)" stroke-width=".85" fill="none"/>
+            <path class="ridge" d={line} stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none"/>
+            <g class="ticks" stroke="currentColor">
+              {Array.from({ length: 61 }, (_, j) => (
+                <path d={`M${j * 9 + 18} 288v${j % 10 === 0 ? 9 : 4}`} />
+              ))}
+            </g>
+            <g class="cursor" transform={`translate(${last.x} ${last.y})`}>
+              <path d={`M0 0V${288 - last.y}`} stroke="currentColor" stroke-dasharray="3 4" opacity="0.7" />
+              <circle r="14" fill="currentColor" opacity=".13" />
+              <circle r="6" fill="currentColor" stroke="var(--bg)" stroke-width="2" />
+            </g>
+          </svg>
+          <a class="report-link" href={`${localePrefix(lang)}/reports/${item.reportSlug}/`}>
+            {zh ? '阅读研报示例' : 'Read sample report'} <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+      );
+    })}
+  </div>
+  <svg width="0" height="0" class="defs" aria-hidden="true">
+    <defs>
+      <linearGradient id="land-fill" x1="0" x2="0" y1="0" y2="1">
+        <stop offset="0%" stop-color="currentColor" stop-opacity=".17"/>
+        <stop offset="95%" stop-color="currentColor" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="etching" x1="0" x2="0" y1="0" y2="1">
+        <stop offset="0%" stop-color="currentColor" stop-opacity=".9"/>
+        <stop offset="63%" stop-color="currentColor" stop-opacity=".46"/>
+        <stop offset="96%" stop-color="currentColor" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+  </svg>
+</figure>
+
+<script>
+  import { plot, contours } from '~/plot.mjs';
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-symbol]');
+  const plots = document.querySelectorAll<HTMLElement>('.plot');
+  buttons.forEach((button, i) => {
+    button.addEventListener('click', () => {
+      buttons.forEach((item, j) => item.setAttribute('aria-pressed', String(i === j)));
+      plots.forEach((plot, j) => { plot.hidden = i !== j; });
+    });
+  });
+
+  plots.forEach((panel) => {
+    const svg = panel.querySelector<SVGSVGElement>('.trace')!;
+    const cursor = panel.querySelector<SVGGElement>('.cursor')!;
+    const price = panel.querySelector('strong')!;
+    const originalPrice = price.textContent!;
+    const prefix = originalPrice.replace(/[\d.]/g, '');
+    const values: number[] = JSON.parse(svg.dataset.values!);
+    const guide = cursor.querySelector('path')!;
+    const originalGuide = guide.getAttribute('d')!;
+    const originalCursor = cursor.getAttribute('transform')!;
+    const { points } = plot(values);
+    panel.querySelector('.contours')!.setAttribute('d', contours(points));
+    const reset = () => {
+      cursor.setAttribute('transform', originalCursor);
+      guide.setAttribute('d', originalGuide);
+      price.textContent = originalPrice;
+      panel.classList.remove('scrubbing');
+    };
+    svg.addEventListener('pointermove', (event) => {
+      const rect = svg.getBoundingClientRect();
+      const fraction = (event.clientX - rect.left) / rect.width * 600 / 558;
+      const index = Math.round(Math.min(1, Math.max(0, fraction)) * (values.length - 1));
+      const { x, y } = points[index];
+      cursor.setAttribute('transform', `translate(${x} ${y})`);
+      guide.setAttribute('d', `M0 0V${288 - y}`);
+      price.textContent = prefix + values[index].toFixed(Number(svg.dataset.decimals));
+      panel.classList.toggle('scrubbing', index < values.length - 1);
+    });
+    svg.addEventListener('pointerleave', reset);
+    svg.addEventListener('pointercancel', reset);
+  });
+</script>
