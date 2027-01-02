@@ -3,6 +3,8 @@
 mod backend;
 mod backup;
 mod edition;
+#[cfg(target_os = "windows")]
+mod legacy_cleanup;
 mod notifications;
 mod remote_gateway;
 #[cfg(target_os = "macos")]
@@ -814,6 +816,14 @@ fn menus(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prune-legacy-files")) {
+        if option_env!("PANWATCH_DESKTOP_EDITION") == Some("full") {
+            let _ = legacy_cleanup::prune();
+        }
+        return;
+    }
+
     let builder = tauri::Builder::default();
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(

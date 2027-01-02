@@ -37,6 +37,22 @@ def stage_bootstrap_theme(repository: Path, bootstrap: Path) -> None:
     shutil.copyfile(repository / "frontend/public/icon-192.png", bootstrap / "panwatch-mark.png")
 
 
+def filter_retired_files(launcher: Path, internal: Path) -> None:
+    """Protect paths reintroduced by a future Full package, including case-only renames."""
+    current = {path.relative_to(internal).as_posix().casefold() for path in internal.rglob("*")}
+    manifest = launcher / "retired-0.1.0.txt"
+    retired = []
+    for line in manifest.read_text(encoding="ascii").splitlines():
+        digest, size, name = line.split(" ", 2)
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest) or not size.isdecimal()
+                or any(part in ("", ".", "..") for part in name.split("/"))
+                or "\\" in name or ":" in name):
+            raise ValueError("Invalid retired Windows resource")
+        if name.casefold() not in current:
+            retired.append(line + "\n")
+    manifest.write_text("".join(retired), encoding="ascii")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", type=Path)
@@ -166,6 +182,8 @@ def main() -> None:
             if duplicate_frontend.is_dir():
                 shutil.rmtree(duplicate_frontend)
         if platform == "windows":
+            if backend:
+                filter_retired_files(output, stage / "panwatch-m0/_internal")
             windows_config = output / "tauri.windows.conf.json"
             windows = json.loads(windows_config.read_bytes())
             windows["bundle"]["windows"]["nsis"]["installerHooks"] = f"{options.edition}-install.nsh"

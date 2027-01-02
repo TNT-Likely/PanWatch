@@ -2376,6 +2376,7 @@ version = "0.27.0"
 dependencies = [
  "form_urlencoded",
  "futures-util",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2387,6 +2388,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "subtle",
  "tauri",
  "tauri-build",

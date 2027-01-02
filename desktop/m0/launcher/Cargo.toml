@@ -42,10 +42,13 @@ tauri-plugin-single-instance = "2"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+hex = "0.4"
+sha2 = "0.11"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_JobObjects",
     "Win32_System_SystemServices",

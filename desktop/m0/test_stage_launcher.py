@@ -76,3 +76,35 @@ def test_stage_rejects_lite_with_backend(tmp_path, shared_frontend):
     )
     assert result.returncode and "Only the Full edition takes a frozen backend" in result.stderr
     assert not output.exists()
+
+
+def test_full_cleanup_protects_reintroduced_files_even_with_different_case(tmp_path, shared_frontend):
+    frontend, identity = shared_frontend
+    backend = tmp_path / "frozen"
+    current = backend / "_internal/Native/EDIT.DLL"
+    current.parent.mkdir(parents=True)
+    current.touch()
+    (backend / "panwatch-m0.exe").touch()
+    output = tmp_path / "launcher"
+    stage(
+        "--platform", "windows", "--edition", "full", "--frontend-dist", frontend,
+        "--frontend-manifest", identity, "--backend", backend, "--output", output,
+    )
+    manifest = "retired-0.1.0.txt"
+    original = (STAGE.parent / "launcher" / manifest).read_text().splitlines()
+    paths = {line.split(" ", 2)[2].casefold() for line in original}
+    assert len(original) == len(paths) == 522
+    assert sum(int(line.split(" ", 2)[1]) for line in original) == 406_983_290
+    assert "native/edit.dll" in paths
+    staged = (output / manifest).read_text().splitlines()
+    assert staged == [line for line in original if not line.endswith(" native/edit.dll")]
+    assert (output / "stage/panwatch-m0/_internal/Native/EDIT.DLL").is_file()
+
+
+@pytest.mark.parametrize("name", ["../settings", "/outside", r"..\outside", "C:/outside", "file:stream"])
+def test_cleanup_rejects_unsafe_manifest_paths(tmp_path, name):
+    from desktop.m0.stage_launcher import filter_retired_files
+
+    (tmp_path / "retired-0.1.0.txt").write_text(f"{'0' * 64} 0 {name}\n")
+    with pytest.raises(ValueError, match="Invalid retired"):
+        filter_retired_files(tmp_path, tmp_path / "internal")
