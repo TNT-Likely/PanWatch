@@ -376,6 +376,7 @@ export const configuration = {
     moveUp: 'Move up (higher priority)',
     moveDown: 'Move down',
     testConnection: 'Test connection',
+    localChartSetup: 'Testing chart capture. The first run downloads and caches about 130–145 MiB. Stay connected while it finishes.',
     settings: 'Settings',
     form: {
       title: 'Data-source settings — {{name}}',

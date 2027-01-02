@@ -12,17 +12,6 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from openai import (
-    APIConnectionError,
-    APITimeoutError,
-    AuthenticationError,
-    BadRequestError,
-    InternalServerError,
-    NotFoundError,
-    PermissionDeniedError,
-    RateLimitError,
-)
-
 
 @dataclass(frozen=True)
 class AIErrorDescriptor:
@@ -141,6 +130,17 @@ def _matches(text: str, *markers: str) -> bool:
 
 def classify_ai_service_error(error: BaseException) -> AIErrorDescriptor:
     """Classify an exception without returning its untrusted provider text."""
+    from openai import (
+        APIConnectionError,
+        APITimeoutError,
+        AuthenticationError,
+        BadRequestError,
+        InternalServerError,
+        NotFoundError,
+        PermissionDeniedError,
+        RateLimitError,
+    )
+
     if isinstance(error, AIServiceError):
         return descriptor_for_code(error.code)
 

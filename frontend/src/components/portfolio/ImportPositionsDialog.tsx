@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Camera, Download, FileSpreadsheet, Loader2, Sparkles, Trash2, Upload, AlertCircle } from 'lucide-react'
 import { portfolioApi, type ImportSource, type PositionImportPreview, type PositionImportPreviewItem, type SourceImportResult } from '@panwatch/api'
+import { downloadBlob } from '@panwatch/api/download'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@panwatch/base-ui/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@panwatch/base-ui/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@panwatch/base-ui/components/ui/select'
@@ -99,10 +100,8 @@ export function ImportPositionsDialog({ open, onOpenChange, accounts, onImported
   const handleDownloadTemplate = async () => {
     try {
       const tpl = await portfolioApi.importTemplate()
-      const url = URL.createObjectURL(new Blob([`\ufeff${tpl.content}`], { type: 'text/csv;charset=utf-8' }))
-      const a = document.createElement('a')
-      a.href = url; a.download = tpl.filename || 'panwatch-positions-template.csv'; a.click()
-      URL.revokeObjectURL(url)
+      const blob = new Blob([`\ufeff${tpl.content}`], { type: 'text/csv;charset=utf-8' })
+      downloadBlob(blob, tpl.filename || 'panwatch-positions-template.csv')
     } catch (e) { toast((e as Error).message, 'error') }
   }
 

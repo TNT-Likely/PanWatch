@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "targets": {
+    "darwin-aarch64": {"minimum_system": "14.0"},
+    "windows-x86_64": {"minimum_system": "11"}
+  },
+  "checks": {
+    "D01": "Install a signed candidate on a clean OS and complete first launch without developer runtimes.",
+    "D02": "Read and update holdings across markets and use the bundled UI with market data offline.",
+    "D03": "Preview, cancel, confirm and repeat supported file imports with native file handling.",
+    "D04": "Use the assistant and research task lifecycle, including streaming and historical reports.",
+    "D05": "Create strategy, paper trading and evaluation records and read them after restart.",
+    "D06": "Verify scheduling, time zones, sleep/recovery behavior and delivery through a configured channel.",
+    "D07": "Receive native notifications with the main window closed and retain the inbox and its read state.",
+    "D08": "Open generated reports, select Chinese text and save supported report exports.",
+    "D09": "Reconnect a local MCP client after restart and enforce the mobile pairing boundary.",
+    "D10": "Verify isolation, portable backup and recovery after an upgrade or failure.",
+    "D11": "Use desktop window, theme, scaling, clipboard, file and external-link interactions.",
+    "D12": "Reject an incomplete or changed release and verify an upgrade from the previous candidate.",
+    "D13": "Keep the installed UI and use the selected compatible HTTPS service with isolated sessions.",
+    "D14": "Execute a remote task once after the desktop exits and read the result on reconnect."
+  }
+}

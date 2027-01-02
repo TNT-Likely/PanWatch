@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PanWatch Workspace</title>
+    <link rel="stylesheet" href="panwatch-theme.css">
+    <link rel="stylesheet" href="workspace.css">
+    <script src="workspace.js" defer></script>
+  </head>
+  <body class="scrollbar">
+    <main>
+      <header>
+        <img src="panwatch-mark.png" alt="" width="44" height="44">
+        <h1>PanWatch</h1>
+        <span id="edition" hidden>Lite</span>
+        <svg class="trend" viewBox="0 0 164 52" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="fill" x1="0" x2="0" y1="0" y2="1">
+              <stop stop-color="currentColor" stop-opacity=".18"/>
+              <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+            </linearGradient>
+            <path id="trace" d="m2 41 16-7 12 4 18-13 12 5 16-11 16 10 13-5 9 3 12-13 11 4 18-12"/>
+          </defs>
+          <path fill="url(#fill)" d="m2 41 16-7 12 4 18-13 12 5 16-11 16 10 13-5 9 3 12-13 11 4 18-12 V52 H2 Z"/>
+          <use href="#trace" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          <circle cx="155" cy="6" r="6" fill="currentColor" opacity=".15"/>
+          <circle cx="155" cy="6" r="3" fill="currentColor"/>
+        </svg>
+      </header>
+      <p id="opening" role="status" hidden></p>
+      <form id="workspace-form" hidden>
+        <fieldset id="workspace-modes">
+          <legend data-copy="workspace">Choose a workspace</legend>
+          <div class="options">
+            <label class="option">
+              <input type="radio" name="mode" value="local" checked>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></svg>
+              <strong data-copy="local">Use this computer</strong>
+              <span data-copy="localHint"></span>
+            </label>
+            <label class="option">
+              <input type="radio" name="mode" value="remote">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18.5a5 5 0 0 1-.7-9.9 7 7 0 0 1 13.5 1.1A4.5 4.5 0 0 1 18 18.5Z"/></svg>
+              <strong data-copy="remote">Connect to a server</strong>
+              <span data-copy="remoteHint"></span>
+            </label>
+          </div>
+        </fieldset>
+        <section id="lite-intro" aria-labelledby="lite-heading" hidden>
+          <h2 id="lite-heading" data-copy="remote">Connect to a server</h2>
+          <p data-copy="remoteHint"></p>
+        </section>
+        <label id="remote-field" hidden>
+          <span data-copy="address">PanWatch HTTPS address</span>
+          <input id="remote-address" type="url" placeholder="https://panwatch.example.com" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+        </label>
+        <p id="workspace-status" role="status" aria-live="polite" hidden></p>
+        <div class="actions">
+          <button id="new-port" type="button" hidden data-copy="changePort">Choose a new port</button>
+          <button id="continue" type="submit">
+            <span data-copy="open">Open workspace</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </button>
+        </div>
+        <p id="lite-help" hidden>
+          <span id="lite-hint" data-copy="liteHint"></span>
+          <button id="download-full" type="button" data-copy="downloadFull">Get Full</button>
+        </p>
+      </form>
+    </main>
+  </body>
+</html>

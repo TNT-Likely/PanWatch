@@ -1,6 +1,7 @@
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react'
-import { toBlob, toPng } from 'html-to-image'
+import { toBlob } from 'html-to-image'
+import { downloadBlob } from '@panwatch/api/download'
 import { Copy, EyeOff, ImageDown, Loader2, ShieldCheck } from 'lucide-react'
 import {
   Dialog,
@@ -80,11 +81,9 @@ export default function ShareCardDialog({
     if (busy || !cardRef.current) return
     setBusy(true)
     try {
-      const dataUrl = await toPng(cardRef.current, { pixelRatio: 2, cacheBust: true })
-      const link = document.createElement('a')
-      link.download = `${filename}${privacyMode ? '-privacy' : ''}.png`
-      link.href = dataUrl
-      link.click()
+      const blob = await toBlob(cardRef.current, { pixelRatio: 2, cacheBust: true })
+      if (!blob) throw new Error(tr('imageFailedRetry'))
+      downloadBlob(blob, `${filename}${privacyMode ? '-privacy' : ''}.png`)
     } catch (e) {
       toast(e instanceof Error ? tr('imageFailed', { message: e.message }) : tr('imageFailedRetry'), 'error')
     } finally {

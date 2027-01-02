@@ -2,6 +2,7 @@ import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useState, useEffect } from 'react'
 import { Pencil, Play, Database, Newspaper, LineChart, TrendingUp, DollarSign, Image, Layers, Zap, Check, X, Clock, Trash2, ChevronUp, ChevronDown, ChevronRight, Eye, EyeOff, RotateCcw, AlertTriangle, BarChart3, Trophy, Landmark, Users, Gift, ArrowLeftRight } from 'lucide-react'
 import { fetchAPI, resetDataSourcesToSeed, type DataSource } from '@panwatch/api'
+import { getDesktopRuntime } from '@panwatch/api/desktop'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Label } from '@panwatch/base-ui/components/ui/label'
 import { Button } from '@panwatch/base-ui/components/ui/button'
@@ -213,15 +214,24 @@ export default function DataSourcesPage() {
     }
   }
 
-  const testSource = async (id: number) => {
+  const testSource = async ({ id, type }: DataSource) => {
+    const localChart = type === 'chart' && getDesktopRuntime()?.mode === 'local'
     setTesting(id)
+    const hint = localChart ? window.setTimeout(() => {
+      toast(t('configuration:dataSources.localChartSetup'), 'info')
+    }, 5000) : undefined
     try {
-      const result = await fetchAPI<TestResult>(`/datasources/${id}/test`, { method: 'POST' })
+      const result = await fetchAPI<TestResult>(`/datasources/${id}/test`, {
+        method: 'POST',
+        // Allow one cold provision and retry before launching the screenshot browser.
+        timeoutMs: localChart ? 450_000 : undefined,
+      })
       setTestResult(result)
       setTestResultOpen(true)
     } catch (e) {
       toast(e instanceof Error ? e.message : t('configuration:dataSources.messages.testFailed'), 'error')
     } finally {
+      window.clearTimeout(hint)
       setTesting(null)
     }
   }
@@ -347,7 +357,7 @@ export default function DataSourcesPage() {
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
-                      data-tour="source-test" onClick={() => testSource(source.id)}
+                      data-tour="source-test" onClick={() => testSource(source)}
                       disabled={testing === source.id || !source.enabled}
                       title={t('configuration:dataSources.testConnection')}
                     >

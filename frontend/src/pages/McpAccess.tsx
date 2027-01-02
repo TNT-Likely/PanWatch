@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, Cable, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, ShieldAlert, Terminal, Trash2 } from 'lucide-react'
 import { patsApi, type McpCallLogItem, type McpCapabilities, type McpSelfTestResult, type PatItem } from '@panwatch/api'
+import { serviceOrigin } from '@panwatch/api/desktop'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Switch } from '@panwatch/base-ui/components/ui/switch'
@@ -46,10 +47,7 @@ export default function McpAccessPage() {
   const [testing, setTesting] = useState(false)
   const [selfTest, setSelfTest] = useState<McpSelfTestResult | null>(null)
 
-  const endpointUrl = useMemo(
-    () => (typeof window === 'undefined' || !window.location?.origin ? '/mcp' : `${window.location.origin}/mcp`),
-    [],
-  )
+  const endpointUrl = `${serviceOrigin()}/mcp`
   const snippets = useMemo(() => (newToken ? buildMcpSnippets(endpointUrl, newToken) : null), [endpointUrl, newToken])
   const activeCount = useMemo(() => items.filter(it => !it.revoked).length, [items])
 

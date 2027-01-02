@@ -3,9 +3,12 @@ import { MarketSettingsSection } from '@/components/MarketSettingsSection'
 import { useState, useEffect, useRef } from 'react'
 import { Check, Eye, EyeOff, Plus, Pencil, Trash2, Star, Send, Cpu, Play, Download, Upload, Radar, AlertTriangle, Palette } from 'lucide-react'
 import { fetchAPI, type AIService, type AIModel, type NotifyChannel, type AIProxyMode, type AIModelType, type AIThinkingMode, type AIThinkingProtocol, type FailoverChainItem } from '@panwatch/api'
+import { getDesktopRuntime } from '@panwatch/api/desktop'
+import { downloadBlob } from '@panwatch/api/download'
 import { useAvatar, saveAvatar, fileToAvatarDataUrl } from '@/hooks/use-avatar'
 import { buildTemplateImportFeedback, type TemplateImportSummary } from '@/lib/template-import-feedback'
 import MobileConnectionSection from '@/components/MobileConnectionSection'
+import { DesktopWorkspaceDetails } from '@/components/DesktopWorkspace'
 import { useGuidedTour } from '@/components/onboarding/GuidedTour'
 import { UserAvatar } from '@/components/UserAvatar'
 import { Input } from '@panwatch/base-ui/components/ui/input'
@@ -292,14 +295,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
   const downloadJson = (name: string, obj: any) => {
     try {
       const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = name
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, name)
     } catch {
       // ignore
     }
@@ -739,6 +735,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
 
   // 按“重要性”排序：常用优先，低频靠后
   const jumpItems: Array<{ id: string; label: string; hint?: string }> = [
+    ...(getDesktopRuntime() ? [{ id: 'sec-desktop', label: configT('common:desktop.workspace') }] : []),
     { id: 'sec-mobile', label: configT('configuration:mobile.title') },
     { id: 'sec-ai', label: configT('configuration:settingsPage.nav.ai'), hint: `${services.length} ${configT('configuration:settingsPage.hero.providers')} / ${allModels.length} ${configT('configuration:settingsPage.hero.models')}` },
     { id: 'sec-notify', label: configT('configuration:settingsPage.nav.notifications'), hint: `${enabledChannels.length}/${channels.length} ${configT('configuration:settingsPage.hero.channelsEnabled')}` },
@@ -1166,6 +1163,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
           </div>
         </section>
 
+        <DesktopWorkspaceDetails version={version} />
         <MobileConnectionSection onOpen={onConnectPhone} />
 
       </div>
@@ -1603,7 +1601,7 @@ export default function SettingsPage({ onConnectPhone }: { onConnectPhone: () =>
       </Dialog>
 
       {/* Version Footer */}
-      {version && (
+      {version && !getDesktopRuntime() && (
         <div className="mt-8 text-center text-[11px] text-muted-foreground/60">
           PanWatch v{version}
         </div>

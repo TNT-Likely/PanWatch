@@ -1,0 +1,4 @@
+-r ../macos/requirements-resolved.txt
+colorama==0.4.6
+pefile==2024.8.26
+pywin32-ctypes==0.2.3

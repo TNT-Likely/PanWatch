@@ -33,6 +33,7 @@
     "date-fn": "^0.0.2",
     "html-to-image": "^1.11.13",
     "i18next": "^26.4.2",
+    "lightweight-charts": "5.4.0",
     "lucide-react": "^0.300.0",
     "qrcode.react": "4.2.0",
     "react": "^18.3.0",

@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,13 @@ class ChartScreenshot:
 
 
 _PLAYWRIGHT_INSTALL_LOCK = threading.Lock()
+_browser_preparer: Callable[[], Path] | None = None
+
+
+def set_browser_preparer(prepare: Callable[[], Path]) -> None:
+    """Allow the desktop service to supply verified executables on first use."""
+    global _browser_preparer
+    _browser_preparer = prepare
 
 
 def _install_chromium_on_demand() -> bool:
@@ -97,6 +105,7 @@ class ScreenshotCollector:
 
         try:
             from playwright.async_api import async_playwright
+            executable = await asyncio.to_thread(_browser_preparer) if _browser_preparer else None
             self._playwright = await async_playwright().start()
 
             # 使用反检测设置启动浏览器；若首启跳过了下载则按需安装后重试一次
@@ -105,13 +114,20 @@ class ScreenshotCollector:
                 '--disable-dev-shm-usage',
                 '--no-sandbox',
             ]
+            if os.environ.get("PANWATCH_CHROMIUM_SOFTWARE_RENDERING") == "1":
+                # Headless macOS can lose the Canvas backing store during capture.
+                launch_args.append("--disable-gpu")
             try:
                 self._browser = await self._playwright.chromium.launch(
                     headless=True,
+                    executable_path=executable,
                     args=launch_args,
                 )
             except Exception as launch_exc:
-                if _looks_like_missing_browser(launch_exc) and await asyncio.to_thread(_install_chromium_on_demand):
+                if (
+                    executable is None and _looks_like_missing_browser(launch_exc)
+                    and await asyncio.to_thread(_install_chromium_on_demand)
+                ):
                     self._browser = await self._playwright.chromium.launch(
                         headless=True,
                         args=launch_args,
