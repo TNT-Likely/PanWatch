@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -59,12 +60,52 @@ def test_stage_keeps_one_frontend_and_edition_specific_resources(tmp_path, share
     assert json.loads((staged / "identity.json").read_bytes()) == {
         **json.loads(identity.read_bytes()), "candidate": f"{platform}-desktop", "edition": edition,
     }
+    resources = json.loads((output / "tauri.conf.json").read_bytes())["bundle"]["resources"]
+    inventories = staged / "ui-manifests"
     if platform == "windows":
         config = json.loads((output / "tauri.windows.conf.json").read_bytes())
         windows = config["bundle"]["windows"]
         assert windows["webviewInstallMode"]["type"] == "downloadBootstrapper"
         assert windows["nsis"]["installerHooks"] == f"{edition}-install.nsh"
-        assert (output / windows["nsis"]["installerHooks"]).is_file()
+        hook = (output / windows["nsis"]["installerHooks"]).read_text(encoding="utf-8")
+        assert "--prune-legacy-files" in hook.split("!macro NSIS_HOOK_POSTINSTALL")[1]
+        assert resources["stage/ui-manifests/"] == "ui-manifests/"
+        digest = json.loads(identity.read_bytes())["frontend_sha256"]
+        assert list(inventories.iterdir()) == [inventories / f"{digest}.sha256"]
+        contents = (inventories / f"{digest}.sha256").read_bytes()
+        checksum = hashlib.sha256((frontend / "index.html").read_bytes()).hexdigest()
+        assert contents == f"{checksum}  index.html\n".encode()
+        assert hashlib.sha256(contents).hexdigest() == digest
+    else:
+        assert "stage/ui-manifests/" not in resources
+        assert not inventories.exists()
+
+
+def test_pre_inventory_frontends_match_the_published_release_identities():
+    snapshots = {}
+    for version, expected in {
+        "0.2.0": "45aaa05f774e6b44283ba39250ee1c310f735a6354481c9fd7377293cc412308",
+        "0.2.1": "4c24b9607a9ae7b7a9c4898055d95b167395815f1c056539aba64958784ead81",
+    }.items():
+        inventory = (STAGE.parent / "launcher" / f"frontend-{version}.sha256").read_bytes()
+        assert hashlib.sha256(inventory).hexdigest() == expected
+        snapshots[version] = {line.split("  ", 1)[1] for line in inventory.decode().splitlines()}
+    obsolete = snapshots["0.2.0"] - snapshots["0.2.1"]
+    assert len(obsolete) == 73
+    assert sum(path.endswith(".js") for path in obsolete) == 72
+    assert sum(path.endswith(".css") for path in obsolete) == 1
+
+
+def test_windows_rejects_names_the_cleanup_cannot_safely_match(tmp_path, shared_frontend):
+    frontend, _ = shared_frontend
+    (frontend / "ALIAS~1.js").write_bytes(b"unsafe alias")
+    identity = tmp_path / "changed.json"
+    stage("--frontend-dist", frontend, "--output", identity)
+    result = stage(
+        "--platform", "windows", "--edition", "lite", "--frontend-dist", frontend,
+        "--frontend-manifest", identity, "--output", tmp_path / "launcher", check=False,
+    )
+    assert result.returncode and "Invalid Windows frontend resource" in result.stderr
 
 
 def test_stage_rejects_lite_with_backend(tmp_path, shared_frontend):

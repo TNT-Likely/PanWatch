@@ -271,8 +271,11 @@ jobs:
           foreach ($edition in @('full', 'lite', 'full')) {
             $candidate = "$work/candidate/windows-$edition"
             $installer = Get-ChildItem "$candidate/*.exe"
+            $upgrade = Test-Path -LiteralPath "$installDir/identity.json"
+            if ($upgrade) { & $python desktop/packaging/windows/test_upgrade.py $installDir prepare }
             $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -PassThru -Wait
             if ($process.ExitCode) { throw "NSIS $edition install failed with exit $($process.ExitCode)" }
+            if ($upgrade) { & $python desktop/packaging/windows/test_upgrade.py $installDir check }
             $registration = Get-ItemProperty -LiteralPath $installKey
             if ($registration.InstallLocation.Trim('"') -ne $installDir -or $registration.MainBinaryName -ne 'PanWatch.exe') {
               throw "Unexpected current-user NSIS registration: $($registration.InstallLocation), $($registration.MainBinaryName)"

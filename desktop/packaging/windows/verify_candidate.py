@@ -45,6 +45,11 @@ def main() -> None:
         or identity["frontend_sha256"] != digest_frontend(frontend)
     ):
         raise ValueError("The installed Windows identity differs from the shared frontend manifest")
+    if options.edition:
+        digest = identity["frontend_sha256"]
+        inventory = options.installed / "ui-manifests" / f"{digest}.sha256"
+        if hashlib.sha256(inventory.read_bytes()).hexdigest() != digest:
+            raise ValueError("The upgrade inventory differs from the installed frontend")
 
     with options.installer.open("rb") as installer:
         digest = hashlib.file_digest(installer, "sha256").hexdigest()
