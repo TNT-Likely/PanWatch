@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import sys
 import tarfile
 
 import pytest
@@ -64,3 +65,17 @@ def test_release_rejects_unsigned_and_incomplete_evidence(candidate):
     with pytest.raises(ValueError, match="incomplete on macOS 14.0"):
         release.verify_release(*candidate, SOURCE)
     assert not (directory / "macos-update.json").exists()
+
+
+@pytest.mark.parametrize("flag", ["--manual-download", "--manual-preview"])
+def test_manual_distribution_requires_notarization(monkeypatch, tmp_path, capsys, flag):
+    monkeypatch.setattr(release.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(release.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(sys, "argv", [
+        "release.py", "package", "--app", str(tmp_path / "PanWatch.app"), "--output", str(tmp_path),
+        "--version", "0.3.0", "--source-commit", SOURCE, "--edition", "lite", flag,
+    ])
+    with pytest.raises(SystemExit) as exc:
+        release.main()
+    assert exc.value.code == 1
+    assert "require Developer ID notarization" in capsys.readouterr().err
