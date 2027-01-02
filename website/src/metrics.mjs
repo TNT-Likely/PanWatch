@@ -11,7 +11,8 @@ export function linkEvent(url, origin) {
   const path = url.pathname.replace(/\/$/, '').toLowerCase();
   if (path === '/tnt-likely/panwatch') return 'github';
   if (path === '/tnt-likely/panwatch/issues/307') return 'android';
-  if (path.startsWith('/tnt-likely/panwatch/releases/')) return 'desktop';
+  if (path.startsWith('/tnt-likely/panwatch/releases/tag/desktop/') ||
+      (path.startsWith('/tnt-likely/panwatch/releases/download/desktop/') && /\.(dmg|exe)$/.test(path))) return 'desktop';
 }
 
 export function startMetrics() {

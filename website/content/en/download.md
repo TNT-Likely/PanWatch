@@ -1,22 +1,9 @@
 ---
 title: "Download & Self-Host PanWatch — macOS / Windows Desktop, Docker & Mobile App"
 headline: "Download PanWatch"
-description: "Get PanWatch for Apple Silicon macOS & Windows 11 Desktop app (no Docker required), 1-command Docker Compose image, iOS TestFlight, Android beta, and PWA."
+description: "Download PanWatch for Mac or Windows, run your own server with Docker, or connect from your phone."
 keywords: "download PanWatch,self-hosted stock tracker Docker,macOS AI stock app,Windows local AI portfolio app"
 kicker: "DOWNLOAD & SELF-HOST"
----
-
-## 1. PanWatch Desktop (macOS Apple Silicon & Windows 11 x64)
-
-Run PanWatch natively without installing Docker using **PanWatch Desktop 0.2.0 Preview**:
-
-- **Full Edition (Recommended for standalone computers)**: Bundles the local service and SQLite storage right on your Mac or PC—zero Docker setup required.
-- **Lite Edition**: Connects securely over HTTPS to an existing self-hosted PanWatch server.
-
-**[Download Desktop Installers from GitHub Releases](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0)**
-
-Setup, workspace switching & backup details: [Desktop Guide](/docs/desktop-macos/)
-
 ---
 
 ## 2. Docker & Docker Compose (Recommended for 24/7 Scheduled Agents)

@@ -12,7 +12,12 @@ test('repository, download page, desktop and mobile actions are distinct', () =>
   assert.equal(classify('/zh/download/?lang=zh'), 'download_page');
   assert.equal(classify('/download/'), 'download_page');
   assert.equal(classify('https://github.com/TNT-Likely/PanWatch/'), 'github');
-  assert.equal(classify('https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0'), 'desktop');
+  assert.equal(classify('https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.3.0'), 'desktop');
+  const desktop = 'https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/';
+  assert.equal(classify(desktop + 'PanWatch-Full-macOS-arm64.dmg'), 'desktop');
+  assert.equal(classify(desktop + 'PanWatch-Lite-Windows-x64-setup.exe'), 'desktop');
+  assert.equal(classify(desktop + 'SHA256SUMS.txt'), undefined);
+  assert.equal(classify('https://github.com/TNT-Likely/PanWatch/releases/tag/0.27.0'), undefined);
   assert.equal(classify('https://github.com/TNT-Likely/PanWatch/issues/307'), 'android');
   assert.equal(classify('https://testflight.apple.com/join/demo'), 'ios');
   assert.equal(classify('https://example.org/download/'), undefined);

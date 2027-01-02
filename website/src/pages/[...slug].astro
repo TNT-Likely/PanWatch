@@ -5,6 +5,7 @@ import path from 'node:path';
 import matter from 'gray-matter';
 import { marked } from 'marked';
 import BaseLayout from '~/layouts/BaseLayout.astro';
+import DesktopDownloads from '~/components/DesktopDownloads.astro';
 import { SITE_ORIGIN, GITHUB_REPO, localePrefix, type Lang } from '~/site';
 
 export interface PageEntry {
@@ -312,7 +313,10 @@ const articleSchema = {
           <article class="prose" set:html={entry.html} />
         </div>
       ) : (
-        <article class="prose" set:html={entry.html} />
+        <article class="prose">
+          {entry.canonicalPath === `${pfx}/download/` && <DesktopDownloads lang={entry.lang} />}
+          <Fragment set:html={entry.html} />
+        </article>
       )}
 
       {entry.section !== 'page' && (

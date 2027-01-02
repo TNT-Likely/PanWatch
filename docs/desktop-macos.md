@@ -1,35 +1,42 @@
-# PanWatch desktop for macOS
+# PanWatch Desktop for macOS and Windows
 
 [简体中文](desktop-macos.zh-CN.md)
 
-PanWatch desktop runs on Apple Silicon Macs with macOS 14 or later. Both desktop editions open the interface from their installed files.
-
 ## Choose an installer
 
-Download [Desktop 0.2.0 Preview](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0). Choose **Lite** for a PanWatch Cloud 0.27.x server over HTTPS. Choose **Full** to run a local service on your Mac without Docker or Python, or switch between local and remote workspaces. The single 0.1.0 installer also supports both workspace modes.
+[PanWatch Desktop 0.3.0](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.3.0) loads the interface from your computer in both editions. Choose **Full** for a local workspace without Docker or Python, or to switch between local and remote workspaces. Choose **Lite** if you only need an existing PanWatch Cloud 0.27.x server over HTTPS.
 
-Full starts locally and exports PDFs with system fonts without downloading additional tools. The first local K-line screenshot downloads about 129 MiB from the Python package host and Playwright CDN, verifies the files and caches them in the workspace. If the download fails, check connectivity and retry the screenshot. Portable backups omit this cache. After a restore, the next capture downloads it again.
-
-In development builds of Full, open a local workspace and go to **Settings → Workspace → Chart capture tools**. Select **Download now** to prepare the files before the first capture. You can leave Settings while the app verifies the download. If it fails, retry there. The published 0.2.0 preview downloads the tools on first capture only.
-
-To switch editions, quit PanWatch and replace the copy in **Applications** with the other edition. PanWatch keeps your workspaces, sign-in sessions, and local data. If your last workspace was local and you install Lite, the app prompts you to install Full or choose a remote workspace. Reinstalling Full lets you open your saved local workspace.
+- **macOS 14+ · Apple silicon** · [Full](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Full-macOS-arm64.dmg) · [Lite](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Lite-macOS-arm64.dmg)
+- **Windows 11 x64** · [Full](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Full-Windows-x64-setup.exe) · [Lite](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Lite-Windows-x64-setup.exe)
 
 ## Install and choose a workspace
 
-1. Open the macOS arm64 DMG for your edition, drag **PanWatch** into **Applications**, and start it.
-2. In Full, select **Local** to create an account and store data on this Mac. Either edition can use **Remote** to connect to an existing PanWatch server. Enter its HTTPS origin, such as `https://panwatch.example.com`, and sign in using the account on that server. Use a trusted TLS certificate and a server compatible with the PanWatch version listed in the desktop release.
-3. Use **PanWatch → Workspace…** to change the connection. The app shows the current workspace and its versions in **Settings**.
+1. Compare your installer with the [SHA-256 checksums](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/SHA256SUMS.txt). On a Mac, open the signed and notarized DMG and drag **PanWatch** to **Applications**. On Windows, run the installer as your current user. **Windows installers are unsigned.** SmartScreen may show a warning or your device policy may block installation. If WebView2 is missing, the installer needs internet access to download it.
+2. To use Full locally, select **This computer** and create an account. For a remote workspace, choose **Remote server** in Full or open Lite. Enter your server address, such as `https://panwatch.example.com`, and sign in with your server account. The server needs a trusted TLS certificate.
+3. Use **PanWatch → Workspace…** to switch connections. **Settings → Workspace** shows the current connection and version.
 
-In Remote mode, the selected server handles data, reports, and alerts. Its scheduled tasks can keep running while the Mac is offline or PanWatch is closed. Phone pairing and MCP connection details use the HTTPS server address in this mode.
+In a local workspace, closing the window keeps the service running. Reopen it from the menu bar on macOS or the system tray on Windows. **Quit PanWatch** stops the local service and scheduled tasks.
 
-Local mode keeps the service running while the window is closed. Reopen the window from the PanWatch menu bar icon. Choose **Quit PanWatch** to stop the local service and its scheduled tasks.
+In a remote workspace, your server stores data, generates reports, and runs alerts. Scheduled tasks continue while your computer is off as long as the server stays online. Phone pairing and MCP connections use the server's HTTPS address.
+
+## Prepare chart capture tools
+
+Full can start a local workspace and export PDFs without downloading chart tools. The first local chart capture downloads about 129 MiB on macOS or 142 MiB on Windows. PanWatch verifies the files and caches them in that workspace.
+
+To prepare ahead of time, open **Settings → Workspace → Chart capture tools → Download now**. You can leave Settings while the download runs. Keep PanWatch running. If the download fails, check free space and connectivity to `files.pythonhosted.org` and `cdn.playwright.dev`, then retry on the same page. Remote workspaces use the server's capture tools.
+
+## Upgrade or switch editions
+
+Both editions require a manual upgrade. If you have a local workspace, export a backup in Full first. Choose **Quit PanWatch** and install the new version in the same location. On macOS, replace the copy in **Applications**. On Windows, run the installer under the same user account. Setup automatically cleans up obsolete interface files it can verify against earlier versions.
+
+Changing editions preserves workspaces, sessions and local data. Lite can only open remote workspaces. If you switch back to Full, you can open the saved local workspace again.
 
 ## Back up local data
 
-Choose **PanWatch → Export Backup…** in the local workspace to save a portable ZIP. To import it, choose **PanWatch → Restore Backup…**, select the archive, and confirm the replacement. PanWatch saves the previous local data as a recovery point. Review the restored accounts, holdings, rules, and histories before you re-enable schedules and reconnect external services. Portable backups omit sign-in credentials, AI keys and notification destinations, so configure them again where needed.
+In Full's local workspace, choose **PanWatch → Export Backup…** to save a portable ZIP. Choose **PanWatch → Restore Backup…**, select the archive, and confirm the replacement. PanWatch keeps the previous local data as a recovery point. Review accounts, holdings, rules and history before re-enabling schedules.
 
-Remote workspace data and backups are managed on the server.
+Portable backups omit sign-in credentials, AI keys, notification destinations and the chart cache. Reconfigure external services as needed. After a restore, download the chart tools again or let the first capture do it. Manage remote workspace backups on the server.
 
-## Internal test builds
+## Internal Mac builds
 
-Internal DMGs are for maintainer-provided testing. An ad hoc signature verifies bundle integrity on the test machine. A distribution build requires Developer ID signing and Apple notarization. Use the candidate checksum supplied with an internal build. Keep Gatekeeper enabled.
+If a maintainer gives you a test DMG, compare it with the SHA-256 checksum supplied for that build. An ad hoc signature on a test build only verifies bundle integrity. Keep Gatekeeper enabled.
