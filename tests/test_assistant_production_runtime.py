@@ -155,3 +155,73 @@ def test_diagnosis_virtual_tool_survives_later_active_research_exposure():
     asyncio.run(service.build_runtime(client).run(req,DurableRuntimeEventSink(service,task.id)))
     assert 'portfolio_diagnosis' in client.exposures[0]
     db.close();engine.dispose()
+
+
+def test_partial_cn_watchlist_with_hk_us_entries_and_skipped_portfolio_marks_unchecked():
+    from src.modules.assistant.result_builder import build_deterministic_assistant_result
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    # CN watchlist is empty; HK and US have saved entries.
+    db.add_all([
+        Stock(symbol="00700", name="腾讯控股", market="HK"),
+        Stock(symbol="AAPL", name="Apple", market="US"),
+    ])
+    db.commit()
+    repository = AssistantRepository(db)
+    conversation = repository.create_conversation(stock_symbol=None, stock_market=None, initial_context=None)
+    task = repository.create_task(conversation_id=conversation.id, user_message_id=None, context={})
+    repository.claim_task(task.id)
+    service = AssistantService(repository)
+
+    seen_schemas = {}
+
+    class WatchlistProvider(ScriptedProvider):
+        async def chat_stream(self, messages, **kwargs):
+            for tool in kwargs.get("tools", []):
+                fn = tool.get("function", {})
+                if fn.get("name") == "get_watchlist":
+                    seen_schemas["get_watchlist"] = fn
+            async for item in super().chat_stream(messages, **kwargs):
+                yield item
+
+    client = WatchlistProvider([
+        ("tool_search", {"query": "get_watchlist"}),
+        ("get_watchlist", {"market": "CN"}),
+        (None, {}),
+    ])
+    req = RunRequest(
+        run_id=str(task.id),
+        messages=[ModelMessage(role="user", content="Give me separate counts for my watchlist and portfolio, with unqueried markets marked unchecked.")],
+        limits=RunLimits(max_steps=8),
+    )
+    sink = DurableRuntimeEventSink(service, task.id)
+
+    async def execute():
+        finished = await service.build_runtime(client).run(req, sink)
+        await sink.flush()
+        return finished
+
+    finished = asyncio.run(execute())
+    assert finished.status is RunStatus.COMPLETED
+    assert "get_watchlist" in seen_schemas
+    assert "default" not in seen_schemas["get_watchlist"]["parameters"]["properties"]["market"]
+
+    invocations = repository.list_task_tool_invocations(task.id)
+    wl_call = next(row for row in invocations if row.tool_name == "get_watchlist")
+    assert wl_call.result_data["total"] == 0
+    assert wl_call.result_data["checked_markets"] == ["CN"]
+    assert wl_call.result_data["unchecked_markets"] == ["HK", "US"]
+    assert not any(row.tool_name == "get_portfolio" for row in invocations)
+
+    structured = build_deterministic_assistant_result(
+        task_id=task.id,
+        answer="CN watchlist: 0. HK/US and portfolio: unchecked.",
+        invocations=invocations,
+        language="en-US",
+    )
+    assert any("CN watchlist: 0" in fact.text for fact in structured.facts)
+    assert any("HK/US and portfolio: unchecked" in item for item in structured.missing_data)
+    db.close()
+    engine.dispose()

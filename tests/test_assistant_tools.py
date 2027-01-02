@@ -713,3 +713,91 @@ def test_delete_price_alert_removes_rule_and_its_hits():
     assert session.query(PriceAlertHit).count() == 0
     session.close()
     engine.dispose()
+
+
+def test_watchlist_tool_schema_omits_cn_default_and_documents_all_markets():
+    from src.modules.assistant.prompt import ASSISTANT_SYSTEM_PROMPT
+    from src.modules.assistant.tool_descriptors import localized_tool_descriptors
+    from src.platform.persistence.models import AppSettings
+
+    engine, session = _session()
+    zh_spec = assistant_tools.build_panwatch_tool_registry(session).get("get_watchlist").spec
+    zh_market = zh_spec.input_schema["properties"]["market"]
+    assert "default" not in zh_market
+    assert zh_market["enum"] == ["CN", "HK", "US"]
+    assert "省略" in zh_spec.description and "全部市场" in zh_spec.description
+
+    zh_descriptor = next(
+        item for item in localized_tool_descriptors("zh-CN") if item.tool_name == "get_watchlist"
+    )
+    assert "省略" in zh_descriptor.summary and "全部市场" in zh_descriptor.summary
+
+    session.add(AppSettings(key="ui_language", value="en-US"))
+    session.commit()
+    en_spec = assistant_tools.build_panwatch_tool_registry(session).get("get_watchlist").spec
+    en_market = en_spec.input_schema["properties"]["market"]
+    assert "default" not in en_market
+    assert "omit" in en_spec.description.lower() and "all markets" in en_spec.description.lower()
+
+    en_descriptor = next(
+        item for item in localized_tool_descriptors("en-US") if item.tool_name == "get_watchlist"
+    )
+    assert "omit" in en_descriptor.summary.lower() and "all markets" in en_descriptor.summary.lower()
+
+    assert "get_watchlist" in ASSISTANT_SYSTEM_PROMPT
+    assert "get_portfolio" in ASSISTANT_SYSTEM_PROMPT
+    assert "total" in ASSISTANT_SYSTEM_PROMPT
+    assert "未检查" in ASSISTANT_SYSTEM_PROMPT
+    session.close()
+    engine.dispose()
+
+
+def test_watchlist_tool_reports_checked_and_unchecked_markets_and_uses_total():
+    engine, session = _session()
+    session.add_all(
+        [
+            Stock(symbol="00700", name="腾讯控股", market="HK", sort_order=1),
+            Stock(symbol="09988", name="阿里巴巴", market="HK", sort_order=2),
+            Stock(symbol="AAPL", name="Apple", market="US", sort_order=3),
+        ]
+    )
+    session.commit()
+    registry = assistant_tools.build_panwatch_tool_registry(session)
+
+    all_limited = asyncio.run(registry.execute("get_watchlist", _request(), {"limit": 2}))
+    assert all_limited.ok is True
+    assert all_limited.data["market"] is None
+    assert all_limited.data["checked_markets"] == ["CN", "HK", "US"]
+    assert all_limited.data["unchecked_markets"] == []
+    assert all_limited.data["total"] == 3
+    assert all_limited.data["count"] == 2
+    assert all_limited.data["truncated"] is True
+    assert "3" in all_limited.summary and "CN/HK/US" in all_limited.summary
+
+    cn_only = asyncio.run(registry.execute("get_watchlist", _request(), {"market": "CN"}))
+    assert cn_only.ok is True
+    assert cn_only.data["market"] == "CN"
+    assert cn_only.data["checked_markets"] == ["CN"]
+    assert cn_only.data["unchecked_markets"] == ["HK", "US"]
+    assert cn_only.data["total"] == 0
+    assert cn_only.data["count"] == 0
+    assert cn_only.data["items"] == []
+    assert "CN" in cn_only.summary and "HK/US" in cn_only.summary and "未检查" in cn_only.summary
+
+    hk_limited = asyncio.run(
+        registry.execute("get_watchlist", _request(), {"market": "HK", "limit": 1})
+    )
+    assert hk_limited.ok is True
+    assert hk_limited.data["checked_markets"] == ["HK"]
+    assert hk_limited.data["unchecked_markets"] == ["CN", "US"]
+    assert hk_limited.data["total"] == 2
+    assert hk_limited.data["count"] == 1
+    assert hk_limited.data["truncated"] is True
+    assert "HK" in hk_limited.summary and "2" in hk_limited.summary and "CN/US" in hk_limited.summary
+
+    invalid = asyncio.run(registry.execute("get_watchlist", _request(), {"market": "JP"}))
+    assert invalid.ok is False
+    assert invalid.error_code == "market_invalid"
+
+    session.close()
+    engine.dispose()
