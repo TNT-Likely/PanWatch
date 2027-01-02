@@ -39,13 +39,17 @@ Acceptance evidence 包含 `Steps:`、`Expected:`、`Observed:`、`Evidence:`。
 
 每个 PR 不必都跑完整项目测试或提交浏览器报告，检查范围与变更匹配即可。材料必须移除个人持仓、密钥与凭据。
 
-## 隔离验收测试报告附件
+## 发布隔离验收证据
 
-凡是修改生产代码（生产文件数 `> 0`）的**外部贡献者 PR**，必须使用仓库技能 `.agents/skills/panwatch-local-delivery` 执行隔离验收，将脱敏后的离线报告 ZIP 上传为当前 PR 附件（`https://github.com/user-attachments/files/.../*.zip`），并在 `Validation` 或 `Acceptance evidence` 中附上下载链接与 `ZIP SHA256: <64位哈希>`。
+试运行期间，修改生产代码（生产文件数 `> 0`）的**外部贡献者 PR** 必须使用仓库技能 `.agents/skills/panwatch-local-delivery` 执行隔离验收，并在 `Validation` 或 `Acceptance evidence` 中附上离线报告 ZIP 下载链接与 `ZIP SHA256: <64位哈希>`。
 
-`PR policy` 机器人会对附件 ZIP 执行**纯只读校验**（不执行包内任何代码）：
+所有作者均通过[命令行发布工具](../.agents/skills/panwatch-local-delivery/references/github-pr-attachments.md)发布新报告、截图和录屏。每个 PR 使用一个未公开列出的 Gist。任何知道链接的人都能读取其历史版本，所有文件必须先脱敏。发布或验证失败时标记待处理，复用同一 Gist 重试，不使用浏览器上传。
 
-- 链接必须为 GitHub PR 附件 `.zip`（上限 20 MB），且实际字节 SHA256 必须与正文 `ZIP SHA256` 一致；
+使用可匿名直接下载的固定链接 `https://gist.githubusercontent.com/<owner>/<32-hex-gist-id>/raw/<40-hex-gist-commit>/<report>.zip`。Gist 的完整提交哈希用于固定文件版本，PR head 用于标识被测源码。为兼容已有 PR，原有 GitHub 附件链接仍可校验。
+
+`PR policy` 机器人只读校验 ZIP，不执行包内代码。
+
+- Gist 链接须直接返回文件，不允许重定向。ZIP 上限为 20 MiB，实际字节 SHA256 必须与正文 `ZIP SHA256` 一致。
 - 包内必须包含非空 `index.html`、`manifest.json` 和 `SHA256SUMS`，且 `SHA256SUMS` 覆盖 `index.html` 与 `manifest.json` 并全部校验通过；
 - `manifest.json` 必须包含匹配当前 PR head 的 `base_sha`、非空 `run_id`、`skill_version >= 1.3.0`，且不存在失败项（`summary.failed == 0`）；
 - 自动拒绝夹带私密文件（`credentials.json`、`.env*`、`*.db`、`*.sqlite*`、`*.pem`、`*.key`、浏览器 storage state）或明显未脱敏密钥的压缩包。

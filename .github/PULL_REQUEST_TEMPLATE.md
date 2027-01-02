@@ -35,9 +35,10 @@ Explain why any otherwise relevant check is not applicable. -->
 <!-- During audit, required for external pull requests touching production code (exempt for docs/tests-only PRs,
 repository owner PRs, or when a maintainer applies `pr:qa-exempt`).
 After promotion, required only for high-risk paths for all authors unless exempted for this head.
-Run isolated QA with `.agents/skills/panwatch-local-delivery`, upload the sanitized offline ZIP
-report to this PR, and paste the GitHub attachment link and SHA256 below:
-[Download the test report (ZIP)](https://github.com/user-attachments/files/<id>/<report>.zip)
+Use .agents/skills/panwatch-local-delivery/scripts/publish-gist.cjs to publish sanitized
+evidence to one unlisted Gist per PR. Anyone with the link can read it. Use verified raw
+links pinned to the full Gist commit. The ZIP manifest must identify the tested PR head.
+[Download the test report (ZIP)](https://gist.githubusercontent.com/<owner>/<gist-id>/raw/<40-hex-revision>/<report>.zip)
 ZIP SHA256: <64-hex>
 -->
 
@@ -53,7 +54,7 @@ Observed:
 <!-- Actual result at the tested commit. -->
 
 Evidence:
-<!-- Accessible CI/log/screenshot/recording links or concise sanitized output.
+<!-- Link CI runs, verified Gist images or recordings, or include concise sanitized output.
 UI: relevant screenshots. Markets/auth/sync: affected boundaries and real flow.
 Docs/tooling: focused checks and why business/UI checks do not apply. -->
 

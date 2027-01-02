@@ -2,7 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const zlib = require('node:zlib');
+const {publish} = require('../../.agents/skills/panwatch-local-delivery/scripts/publish-gist.cjs');
 const {
   config,
   MARKER,
@@ -13,6 +17,7 @@ const {
   isExemptAuthor,
   isQaReportRequired,
   isAllowedAttachmentUrl,
+  downloadAttachmentZip,
   extractQaReport,
   verifyQaReportZip,
   AttachmentDownloadError,
@@ -24,6 +29,8 @@ const {
 
 const SHA = 'a'.repeat(40);
 const ATTACHMENT_URL = 'https://github.com/user-attachments/files/12345678/panwatch-qa-report.zip';
+const GIST_URL = 'https://gist.githubusercontent.com/qa-owner/' + 'b'.repeat(32) +
+  '/raw/' + 'c'.repeat(40) + '/panwatch-qa-aaaaaaa.zip';
 const BODY = `## Background
 A report action loses its selected symbol.
 ## Changes
@@ -225,6 +232,148 @@ test('external production PR with non-GitHub ZIP URL is rejected (SSRF guard)', 
   assert.match(result.problems.join('\n'), /rejected external link/);
 });
 
+test('only canonical, revision-pinned Gist ZIPs are eligible for QA', () => {
+  assert.equal(isAllowedAttachmentUrl(GIST_URL), true);
+  for (const url of [
+    GIST_URL.replace('https:', 'http:'),
+    GIST_URL.replace('gist.githubusercontent.com', 'gist.github.com'),
+    GIST_URL.replace('.com/', '.com.example.org/'),
+    GIST_URL.replace('.com/', '.com:444/'),
+    GIST_URL.replace('https://', 'https://user@'),
+    GIST_URL.replace('b'.repeat(32), 'unrecognized'),
+    GIST_URL.replace('c'.repeat(40) + '/', ''),
+    GIST_URL.replace('c'.repeat(40), 'HEAD'),
+    GIST_URL.replace('c'.repeat(40), 'c'.repeat(7)),
+    GIST_URL.replace('/raw/', '/temp/../raw/'),
+    GIST_URL.replace('/panwatch-', '/nested%2Fpanwatch-'),
+    GIST_URL.replace('.zip', '.png'), GIST_URL + '?download=1', GIST_URL + '#fragment',
+  ]) {
+    assert.equal(isAllowedAttachmentUrl(url), false, url);
+    assert.equal(extractQaReport(bodyWithQaReport('f'.repeat(64), url)).url, null, url);
+  }
+  const migrated = bodyWithQaReport('f'.repeat(64), GIST_URL).replace('### Test report', ATTACHMENT_URL);
+  assert.equal(extractQaReport(migrated).url, GIST_URL);
+  assert.equal(extractQaReport(migrated.replace('## Validation', '## Testing')).url, GIST_URL);
+});
+
+test('Gist downloads stay on the pinned URL and retain byte limits', async t => {
+  const {zip} = makeValidQaZip();
+  const request = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, GIST_URL);
+    assert.equal(init.redirect, 'manual');
+    return new Response(zip, {headers: {'content-type': 'application/octet-stream'}});
+  });
+  assert.deepEqual(await downloadAttachmentZip(GIST_URL), zip);
+  await assert.rejects(downloadAttachmentZip(GIST_URL, {maxZipBytes: 5}), /maximum size/);
+  request.mock.mockImplementation(async () => new Response(zip, {status: 206}));
+  await assert.rejects(downloadAttachmentZip(GIST_URL), /HTTP 206/);
+  request.mock.mockImplementation(async () => Response.redirect(ATTACHMENT_URL));
+  await assert.rejects(downloadAttachmentZip(GIST_URL), /redirect/i);
+  await assert.rejects(downloadAttachmentZip(GIST_URL.replace('c'.repeat(40), 'main')), /Gist/);
+  assert.equal(request.mock.callCount(), 4);
+});
+
+function deliveryRun(t) {
+  const run = fs.mkdtempSync(path.join(os.tmpdir(), 'panwatch-publish-'));
+  t.after(() => fs.rmSync(run, {recursive: true, force: true}));
+  const meta = {owner: 'panwatch-isolated-qa-v1', base_sha: SHA, run_id: 'run-1234'};
+  fs.writeFileSync(path.join(run, 'manifest.json'), JSON.stringify(meta));
+  fs.writeFileSync(path.join(run, '.panwatch-qa-run'), meta.run_id);
+  const dir = path.join(run, 'publish');
+  fs.mkdirSync(dir);
+  return {run, dir, options: {run, pr: '77'}};
+}
+
+test('publisher rejects unsafe files, stale reports and mismatched runs before GitHub access', async t => {
+  const {dir, options} = deliveryRun(t);
+  const exec = (program, args) => {
+    assert.equal(program, 'git');
+    assert.deepEqual(args, ['rev-parse', 'HEAD']);
+    return SHA;
+  };
+  fs.symlinkSync('../manifest.json', path.join(dir, 'linked.png'));
+  for (const names of [[], ['../secret.png'], ['private.json'], ['a.zip', 'b.zip'], ['linked.png']]) {
+    await assert.rejects(publish(options, names, exec), /report|regular file/i);
+  }
+  for (const [changes, error] of [
+    [{headSha: 'c'.repeat(40)}, /base_sha/],
+    [{manifestOverrides: {run_id: 'other'}}, /run_id/],
+    [{extraFiles: {'report/credentials.json': '{}'}}, /private file/],
+  ]) {
+    fs.writeFileSync(path.join(dir, 'qa.zip'), makeValidQaZip(changes).zip);
+    await assert.rejects(publish(options, ['qa.zip'], exec), error);
+  }
+});
+
+test('publisher refuses another owner, public Gist or unrelated PR before cloning', async t => {
+  const {dir, options} = deliveryRun(t);
+  fs.writeFileSync(path.join(dir, 'qa.zip'), makeValidQaZip().zip);
+  for (const identity of ['other\tfalse\t77', 'qa-owner\ttrue\t77', 'qa-owner\tfalse\t88']) {
+    const [owner, visibility, pr] = identity.split('\t');
+    const exec = (program, args) => {
+      if (program === 'git') {
+        assert.deepEqual(args, ['rev-parse', 'HEAD']);
+        return SHA;
+      }
+      assert.equal(args[0], 'api');
+      if (args[1] === 'user') return 'qa-owner';
+      return [owner, visibility, 'PanWatch PR #' + pr + ' test materials'].join('\t');
+    };
+    await assert.rejects(publish({...options, gist: 'b'.repeat(32)}, ['qa.zip'], exec), /secret Gist/);
+  }
+});
+
+test('publisher retries in place, verifies every file and only stages explicit names', async t => {
+  const {run, dir, options} = deliveryRun(t);
+  const {zip, zipSha256} = makeValidQaZip();
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const names = ['panwatch-qa-aaaaaaa.zip', 'after.png'];
+  fs.writeFileSync(path.join(dir, names[0]), zip);
+  fs.writeFileSync(path.join(dir, names[1]), png);
+  fs.writeFileSync(path.join(dir, 'unlisted.png'), png);
+  const delivery = path.join(run, 'delivery');
+  const id = 'b'.repeat(32);
+  let creates = 0, pushes = 0;
+  const exec = (program, args, {cwd} = {}) => {
+    if (program === 'gh') {
+      if (args[1] === 'user') return 'qa-owner';
+      if (args[1] === 'gists/' + id) return 'qa-owner\tfalse\tPanWatch PR #77 test materials';
+      assert.deepEqual(args.slice(0, 2), ['gist', 'create']);
+      assert.ok(!args.includes('--public') && !args.includes('--web'));
+      creates++;
+      return 'https://gist.github.com/qa-owner/' + id;
+    }
+    if (!cwd) return SHA;
+    if (args.includes('clone') && pushes) {
+      fs.writeFileSync(path.join(cwd, names[0]), zip);
+      fs.writeFileSync(path.join(cwd, names[1]), png);
+    }
+    if (args.includes('add')) assert.deepEqual(args.slice(args.indexOf('--') + 1), names);
+    if (args.includes('diff')) return pushes ? '' : names.join('\n');
+    if (args.includes('push')) pushes++;
+    if (args.includes('rev-parse')) return 'c'.repeat(40);
+  };
+  let valid = false;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.headers, undefined);
+    if (url === GIST_URL) return new Response(zip);
+    assert.equal(url, GIST_URL.replace(names[0], names[1]));
+    return new Response(valid ? png : Buffer.alloc(png.length), {headers: {'Content-Type': 'image/png'}});
+  });
+  await assert.rejects(publish(options, names, exec), /differs/);
+  assert.deepEqual(fs.readdirSync(delivery), ['gist_id']);
+  valid = true;
+  const receipt = await publish(options, names, exec);
+  assert.equal(receipt.artifacts[0].url, GIST_URL);
+  assert.deepEqual(receipt.artifacts.map(a => a.sha256), [zipSha256, sha256(png)]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(delivery, 'gist.json'))), receipt);
+  fs.writeFileSync(path.join(dir, names[1]), Buffer.concat([png, png]));
+  await assert.rejects(publish(options, names, exec), /new filename/);
+  assert.equal(creates, 1);
+  assert.equal(pushes, 1);
+});
+
 test('extractQaReport parses both panwatch-local-delivery and explicit QA report field styles', () => {
   const sha = 'f'.repeat(64);
   const a = extractQaReport(bodyWithQaReport(sha));
@@ -396,6 +545,24 @@ test('external production PR passes end-to-end when a valid QA ZIP is attached',
   const h = harness({pr, fetchZip: async () => zip});
   await execute(h);
   assert.equal(h.writes.find(write => write.method === 'status').args.state, 'success');
+});
+
+test('both gates verify the report against the PR head, independently of the Gist revision', async () => {
+  for (const lintMode of ['audit', 'enforce']) {
+    for (const bad of ['none', 'head', 'checksum']) {
+      const {zip, zipSha256} = makeValidQaZip({headSha: bad === 'head' ? 'c'.repeat(40) : SHA});
+      const body = bodyWithQaReport(bad === 'checksum' ? '0'.repeat(64) : zipSha256, GIST_URL);
+      const pr = makePr({user: {login: 'external-dev'}, body});
+      const files = [{...FILES[0], filename: '.github/scripts/pr-policy.cjs'}];
+      const h = harness({pr, files, fetchZip: async url => {
+        assert.equal(url, GIST_URL);
+        return zip;
+      }});
+      h.lintMode = lintMode;
+      await execute(h);
+      assert.equal(h.writes.find(w => w.method === 'status').args.state, bad === 'none' ? 'success' : 'failure');
+    }
+  }
 });
 
 test('external production PR fails when downloaded QA ZIP has a stale head SHA', async () => {

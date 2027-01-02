@@ -39,13 +39,17 @@ Evidence should match the change:
 
 Full-project tests and a browser report are not mandatory for every PR. Required checks depend on the affected behavior. Private positions, secrets and credentials must be removed from evidence.
 
-## Isolated QA report attachment
+## Publishing isolated QA evidence
 
-External pull requests that modify production files (`productionFiles > 0`) must run isolated local acceptance using the repository skill `.agents/skills/panwatch-local-delivery` and attach the sanitized offline ZIP report directly to the PR (`https://github.com/user-attachments/files/.../*.zip`), along with `ZIP SHA256: <64-hex>` in `Validation` or `Acceptance evidence`.
+During the trial, external pull requests that modify production files (`productionFiles > 0`) must run isolated local acceptance with the repository skill `.agents/skills/panwatch-local-delivery`. Include the offline ZIP link and `ZIP SHA256: <64-hex>` in `Validation` or `Acceptance evidence`.
 
-The `PR policy` bot performs a read-only verification of the uploaded ZIP (without executing any code inside the archive):
+All authors should use the [command-line publisher](../.agents/skills/panwatch-local-delivery/references/github-pr-attachments.md) for new reports, screenshots and recordings. Use one unlisted Gist per PR. Anyone with the link can read its history, so redact all files before publishing. If publication or verification fails, mark the evidence pending and retry with the same Gist. Do not upload through the browser.
 
-- The attachment link must be a GitHub PR file attachment `.zip` URL (max 20 MB), and its SHA256 must match `ZIP SHA256`.
+Use a direct, anonymously downloadable URL of the form `https://gist.githubusercontent.com/<owner>/<32-hex-gist-id>/raw/<40-hex-gist-commit>/<report>.zip`. The Gist commit pins the file version. The PR head identifies the tested code. Existing GitHub PR file attachments remain valid for compatibility.
+
+The `PR policy` bot checks the report without executing archive contents.
+
+- The Gist URL must resolve without redirects. The ZIP must be at most 20 MiB and match `ZIP SHA256`.
 - The archive must contain `index.html`, `manifest.json`, and `SHA256SUMS` with valid checksums covering `index.html` and `manifest.json`.
 - `manifest.json` must record `base_sha` matching the current PR head, a non-empty `run_id`, `skill_version >= 1.3.0`, and no recorded failing acceptance checks (`summary.failed == 0`).
 - Private files (`credentials.json`, `.env*`, `*.db`, `*.sqlite*`, `*.pem`, `*.key`, browser storage state) and obvious unredacted secrets are rejected.

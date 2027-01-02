@@ -9,7 +9,7 @@
 - index.html：离线可打开，先展示需求、操作、截图、业务数据对照、逐项状态和限制。
 - OPEN.md：解压打开说明、版本、自动验收时间和当前人工验收环境状态。
 - evidence/：脱敏截图和 JSON；引用使用包内相对路径。
-- manifest.json：文件大小/hash、业务 SHA/内容 hash、构建 hash、run ID、技能版本/hash。为满足 `PR policy` 机械校验，至少包含顶层字段 `base_sha`（当前 PR head SHA）、`run_id`、`skill_version`（例如 `"1.3.0"`）以及 `summary`（含 `failed` 计数）。
+- manifest.json：文件大小/hash、业务 SHA/内容 hash、构建 hash、run ID、技能版本/hash。从本次隔离清单选取 `base_sha`（当前 PR head SHA）、`run_id` 和 `skill_version` 作为顶层字段，另附 `summary`（含实际 `failed` 计数）。
 - SHA256SUMS：文件校验表。先完成其他内容，再生成 manifest 的文件清单（不包含 manifest 自身和 SHA256SUMS）；最后校验表包含 manifest，排除校验表自身。ZIP 自身 hash 留在包外。
 
 技术信息置于折叠附录。HTML 图片/样式/脚本均来自包内，不依赖 CDN、运行服务、file:// 或本机绝对路径。检查桌面和窄屏、长路径/JSON 换行及证据引用。
@@ -20,7 +20,7 @@ ZIP 仅包含 report/ 公开内容。若本次需求有带编号的设计验收�
 
 ## PR
 
-完整功能交付默认自动提交本次源码、测试和可复用工具，推送本次用途分支，创建或更新 PR 并上传脱敏测试报告；用户已明确约定，无需重复询问。用户明确限制为仅本地、不推送、不建 PR 或不上传时遵循限制。先查询当前分支是否已有目标 PR，已有则更新，避免重复创建。检查提交范围及 git diff --check，不提交 .docs/、AGENTS.md 或他人改动，不直接推送 main。
+完整功能交付默认自动提交本次源码、测试和可复用工具，推送本次用途分支，创建或更新 PR 并通过命令行将脱敏证据发布到本 PR 专用的 Gist；用户已明确约定，无需重复询问。用户明确限制为仅本地、不推送、不建 PR 或不上传时遵循限制。先查询当前分支是否已有目标 PR，已有则更新，避免重复创建。检查提交范围及 git diff --check，不提交 .docs/、AGENTS.md 或他人改动，不直接推送 main。
 
 PR 关联本次实际验证的源码 SHA／内容 hash 和构建 hash。提交前后核对内容一致，提交产生的新 SHA 与原验收快照的关系写入交付回执；不能只修改报告里的 SHA 来声称新版已验收。失败或未完成项必须显式说明，必要时用 draft PR 保留可审查结果。
 
@@ -32,7 +32,7 @@ PR 关联本次实际验证的源码 SHA／内容 hash 和构建 hash。提交�
 | Changes | 模块对应的最终行为 |
 | Scope | audited head SHA、生产改动规模（排除测试、Markdown 与已知 lockfile 的文件数与增删行数）、纳入与排除范围，以及超预算时的拆分依据或规模豁免说明 |
 | Validation | 独立行 `Tested commit:`（当前 head SHA 7–40 位）与 `Commands and results:`（已执行命令/结果、架构边界检查、实服 UI/API/runtime 覆盖、报告 ZIP 下载链接及 `ZIP SHA256:`） |
-| Acceptance evidence | 独立行 `Steps:`、`Expected:`、`Observed:`、`Evidence:`，含**功能前后对比截图**（UI/可见功能必填，通过 GitHub Gist 或 PR 图片附件直接渲染）与证据链接 |
+| Acceptance evidence | 独立行 `Steps:`、`Expected:`、`Observed:`、`Evidence:`，含**功能前后对比截图**（UI/可见功能必填，用固定到 Gist 提交的 raw 链接渲染）与证据链接 |
 | Boundaries and risks | 失败、未执行、模拟边界、兼容性与依赖 |
 | Follow-up | 确实延期的事项；没有则 `None.` |
 
@@ -45,22 +45,18 @@ PR 关联本次实际验证的源码 SHA／内容 hash 和构建 hash。提交�
 - **Before**：基于目标基线分支（如 `main`）同场景截取；全新功能页面可展示变更前的原入口位置或空白/缺失状态并注明 `N/A (new page)`。
 - **After**：基于本次最终隔离 QA 实服截取，覆盖核心状态（必要时含亮/暗色或窄屏）。
 - **脱敏**：所有截图仅包含合成 QA 数据，严禁暴露真实持仓、密码、明文 PAT Token、API Key 或私密地址。
-- **托管与直链方式**（不把截图提交到业务仓库）：
-  1. 维护者账号提交的 PR 默认把 `.png` 推送到本 PR 专用的 Gist（与报告 ZIP 同一个，流程见 [GitHub PR 附件交付](github-pr-attachments.md)），用带固定 commit SHA 的 raw 图片地址（`https://gist.githubusercontent.com/<owner>/<gist_id>/raw/<commit>/<file>.png`）嵌入 Markdown；Gist 核验不过时回退 GitHub PR 编辑器图片附件；
-  2. 嵌入前逐张核验链接：HTTP HEAD 返回 `200`、`image/png` 且 `content-length` 等于本地文件大小，下载一次对比 SHA256，防止断图；
-  3. 仅纯后端/纯文档/无可见界面改动时，在 `Acceptance evidence` 明确写明不适用原因并附脱敏命令行/JSON 前后对照。
+- **发布** 参照 [Gist 证据发布](github-pr-attachments.md)，将 PNG 与报告 ZIP 一并上传，逐张匿名下载，核对 HTTP 200、`image/png`、字节数和 SHA256。使用核验通过的固定链接嵌入正文。
+- **无可见改动** 在 `Acceptance evidence` 说明截图不适用的原因，附脱敏的命令行或 JSON 前后对照，详细输出放入报告。
 
 失败后独立复核成功仍保留原执行失败说明及必要精简证据，不要求长期保留失败 run 的全部依赖、数据和缓存；归档后按[资源清理](cleanup.md)回收。跨仓依赖仅列实际存在的版本。CI pending 与通过分开。合并方式默认 squash，合并/部署/发版依当前授权执行。
 
 PR 创建后，若工具提供 attach_artifact，将新 PR 附到当前对话；更新/继续目标 PR 时也附上。参考 PR 不作为本任务产物。
 
-## 独立附件
+## 报告发布
 
-测试报告是 PR 的标准附件，采用包含离线 HTML、脱敏截图、逐项结果、版本身份和校验表的独立 ZIP，不以正文摘要替代完整报告，也不将报告加入源码提交。
+所有 PR 都按 [Gist 证据发布](github-pr-attachments.md) 处理新证据。先核对离线 ZIP 的版本、清单、隐私和哈希，再通过命令行发布。把核验过的下载链接、打开说明及 `ZIP SHA256:` 写入最新 PR 正文。报告保留完整离线 HTML、脱敏截图、逐项结果、版本身份和校验表，正文仅作摘要。不要把证据提交到源码仓库。
 
-执行 [GitHub PR 附件交付](github-pr-attachments.md)：固定包，核对身份、隐私和 hash。维护者账号提交的 PR 默认发布到本 PR 专用的 GitHub Gist，用带 commit 的 raw 固定链接；逐个链接核验 `200`、类型、大小和 SHA256 后，把真实下载链接、打开说明及 SHA256 写入最新 PR 正文。Gist 核验不过时改走 PR 网页文件选择器上传；外部 PR 按 `PR policy` 必须用 PR 网页附件。网页路线需要已登录的浏览器，不据此改为用户手动上传。
-
-仅本地交付或两条路线都受阻时给 HTML/ZIP 绝对文件链接、hash 和打开说明。受阻不影响其他已获授权的 PR 步骤；正文注明 `Report attachment pending` 及具体原因。已发布但下载校验未完成时注明该阶段，不能写成全部交付完成。没有外部链接时不制造下载入口，除本 PR 专用 Gist 外不为报告新建 Release、仓库或托管。
+仅本地交付或 Gist 受阻时给用户本地 HTML/ZIP 链接、哈希和打开说明。受阻时继续其他已授权的 PR 步骤，正文注明 `Gist evidence pending` 及原因。区分上传未完成与回下载未通过，不发布未核验的链接。禁止转用浏览器附件或另建 Release、仓库及其他托管。
 
 ## 人工交接
 
