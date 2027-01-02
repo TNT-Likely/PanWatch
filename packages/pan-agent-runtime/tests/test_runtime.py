@@ -924,3 +924,44 @@ def test_extension_can_search_virtual_tool_and_load_deferred_registry_tool():
     assert result.status is RunStatus.COMPLETED
     assert model.received_tools[0] == ["tool_search"]
     assert all(set(names) == {"tool_search", "lookup"} for names in model.received_tools[1:])
+
+
+
+def test_runtime_suppresses_pre_tool_planning_tokens_when_turn_calls_a_tool():
+    class StreamingPlanningModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def run_turn(self, _messages, _tools, emit_token, tool_choice=None):
+            self.calls += 1
+            if self.calls == 1:
+                await emit_token("Wait — I should check the portfolio tool first.")
+                return ModelTurn(
+                    content="Wait — I should check the portfolio tool first.",
+                    tool_calls=[ToolCall(id="call-1", name="lookup", arguments={})],
+                )
+            await emit_token("400 shares for each half.")
+            return ModelTurn(content="400 shares for each half.")
+
+    async def lookup_tool(_args, _ctx):
+        return ToolResult(
+            ok=True,
+            summary="ok",
+            data={"lots": 4},
+            sources=[],
+            observed_at=__import__("datetime").datetime.now(__import__("datetime").UTC),
+        )
+
+    sink = CollectingSink()
+    result = asyncio.run(
+        AgentRuntime(StreamingPlanningModel(), registry(lookup_tool)).run(request(), sink)
+    )
+
+    assert result.status is RunStatus.COMPLETED
+    assert result.answer == "400 shares for each half."
+    emitted_tokens = [
+        event.data["token"]
+        for event in sink.events
+        if event.type is EventType.ANSWER_TOKEN
+    ]
+    assert "".join(emitted_tokens) == "400 shares for each half."
