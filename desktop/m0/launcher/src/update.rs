@@ -120,11 +120,16 @@ pub(crate) fn configured(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn manual(app: &AppHandle) {
-    show(
+    let message = crate::localized(
         app,
-        "This candidate uses manual updates.",
-        MessageDialogKind::Info,
+        "请下载并安装最新版 PanWatch，完成手动更新。\nhttps://panwatch.beejz.com/zh/download/",
+        "To update PanWatch manually, download and install the latest version.\nhttps://panwatch.beejz.com/download/",
     );
+    app.dialog()
+        .message(message)
+        .title(crate::localized(app, "更新 PanWatch", "PanWatch updates"))
+        .kind(MessageDialogKind::Info)
+        .show(|_| {});
 }
 
 pub(crate) fn check(
