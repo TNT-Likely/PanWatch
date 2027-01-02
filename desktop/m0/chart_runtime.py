@@ -159,17 +159,24 @@ def _checked_stat(path: Path) -> os.stat_result:
     return info
 
 
-def _tree_sha256(root: Path) -> str:
-    """Bind every relative path and file hash, including the browser's native libraries."""
+def _tree_sha256(root: Path, *, allow_windows_log: bool = False) -> str:
+    """Bind all component paths and contents, including native libraries."""
     pending = [root]
     files = []
     while pending:
         item = pending.pop()
-        mode = _checked_stat(item).st_mode
-        if stat.S_ISDIR(mode):
+        info = _checked_stat(item)
+        name = item.relative_to(root).as_posix()
+        # On some Windows hosts Chromium writes this file beside the running
+        # headless shell. It must never mask links, other files or archive entries.
+        if allow_windows_log and name == "browser/debug.log":
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Invalid browser debug log")
+            continue
+        if stat.S_ISDIR(info.st_mode):
             pending.extend(item.iterdir())
-        elif stat.S_ISREG(mode):
-            files.append(item.relative_to(root).as_posix())
+        elif stat.S_ISREG(info.st_mode):
+            files.append(name)
         else:
             raise ValueError("Invalid chart component entry")
     digest = hashlib.sha256()
@@ -179,9 +186,10 @@ def _tree_sha256(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _verified(root: Path, runtime: Runtime) -> bool:
+def _verified(root: Path, runtime: Runtime, *, installed: bool = False) -> bool:
+    allow_log = installed and runtime.platform == "win64"
     return (
-        root.exists() and _tree_sha256(root) == runtime.tree_sha256
+        root.exists() and _tree_sha256(root, allow_windows_log=allow_log) == runtime.tree_sha256
         and all(os.access(root / name, os.X_OK) for name in (runtime.node, runtime.browser))
     )
 
@@ -197,7 +205,7 @@ def ensure_chart_runtime(cache: Path, *, offline: bool = False) -> Path:
     with _INSTALL_LOCK:
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         _checked_stat(cache)
-        if not _verified(target, runtime):
+        if not _verified(target, runtime, installed=True):
             if offline:
                 raise RuntimeError("Verified chart components are unavailable offline")
             LOGGER.info("首次使用 K 线截图或缓存已损坏，正在安装截图组件")

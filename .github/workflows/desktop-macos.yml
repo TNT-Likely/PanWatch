@@ -294,6 +294,12 @@ jobs:
 
           $backend = "$installDir/backend/panwatch-m0.exe"
           & $backend --data-dir "$work/probe-data" --self-test "$work/evidence/native"
+          # Exercise offline replay even when this host did not produce Chromium's debug log.
+          $browser = Get-Item "$work/probe-data/chart-cache/pw-*-win64/browser" -ErrorAction Stop
+          $log = Join-Path $browser.FullName 'debug.log'
+          if (-not (Test-Path -LiteralPath $log)) {
+            Set-Content -LiteralPath $log -Value 'Windows chart replay fixture'
+          }
           $env:PANWATCH_CHART_OFFLINE = '1'
           & $backend --data-dir "$work/probe-data" --self-test "$work/evidence/cached"
           if ((Get-FileHash "$work/evidence/native/chart.png").Hash -ne (Get-FileHash "$work/evidence/cached/chart.png").Hash) {

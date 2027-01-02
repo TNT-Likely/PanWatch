@@ -32,19 +32,22 @@ def component(url, data):
 
 
 @pytest.fixture
-def runtime(monkeypatch):
-    wheel = archive({"playwright/driver/node": b"node", "ignore.py": b"irrelevant"})
+def runtime(monkeypatch, request):
+    target = getattr(request, "param", "test")
+    ext = ".exe" if target == "win64" else ""
+    wheel = archive({f"playwright/driver/node{ext}": b"node", "ignore.py": b"irrelevant"})
     shell = archive({
-        "chrome-headless-shell-test/chrome-headless-shell": b"browser",
-        "chrome-headless-shell-test/lib/dependency": b"library",
+        f"chrome-headless-shell-{target}/chrome-headless-shell{ext}": b"browser",
+        f"chrome-headless-shell-{target}/lib/dependency": b"library",
     })
     tree = hashlib.sha256()
     for name, contents in (
-        ("browser/chrome-headless-shell", b"browser"), ("browser/lib/dependency", b"library"), ("node", b"node"),
+        (f"browser/chrome-headless-shell{ext}", b"browser"), ("browser/lib/dependency", b"library"),
+        (f"node{ext}", b"node"),
     ):
         tree.update(name.encode() + b"\0" + hashlib.sha256(contents).digest())
     spec = charts.Runtime(
-        "test", "", component("https://example.test/node", wheel),
+        target, ext, component("https://example.test/node", wheel),
         component("https://example.test/browser", shell), tree.hexdigest(),
     )
     monkeypatch.setitem(charts.RUNTIMES, (sys.platform, platform.machine().lower()), spec)
@@ -112,6 +115,73 @@ def test_offline_refuses_changed_dependencies_then_recovers(runtime, tmp_path):
     assert charts.ensure_chart_runtime(tmp_path) == browser
     assert sibling.read_bytes() == b"library"
     assert sorted(calls) == sorted([spec.wheel.url, spec.shell.url] * 2)
+
+
+@pytest.mark.parametrize("runtime", ["win64"], indirect=True)
+def test_windows_reuses_cache_after_chromium_writes_debug_log(runtime, tmp_path):
+    _, _, calls = runtime
+    browser = charts.ensure_chart_runtime(tmp_path)
+    log = browser.parent / "debug.log"
+    log.write_bytes(b"first launch")
+    assert charts.ensure_chart_runtime(tmp_path, offline=True) == browser
+    log.write_bytes(b"second launch")
+    assert charts.ensure_chart_runtime(tmp_path) == browser
+    assert log.read_bytes() == b"second launch"
+    assert len(calls) == 2
+
+    for extra in ("debug.log.dll", "other.log", "lib/debug.log", "../debug.log"):
+        path = browser.parent / extra
+        path.write_bytes(b"unexpected")
+        with pytest.raises(RuntimeError, match="offline"):
+            charts.ensure_chart_runtime(tmp_path, offline=True)
+        path.unlink()
+    (browser.parent / "lib/dependency").write_bytes(b"modified")
+    with pytest.raises(RuntimeError, match="offline"):
+        charts.ensure_chart_runtime(tmp_path, offline=True)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("runtime", ["win64"], indirect=True)
+def test_windows_rejects_linked_debug_log(runtime, tmp_path):
+    browser = charts.ensure_chart_runtime(tmp_path)
+    log = browser.parent / "debug.log"
+    log.mkdir()
+    with pytest.raises(ValueError, match="log"):
+        charts.ensure_chart_runtime(tmp_path, offline=True)
+    log.rmdir()
+    other = tmp_path / "other"
+    other.write_bytes(b"unrelated")
+    log.hardlink_to(other)
+    with pytest.raises(ValueError, match="log"):
+        charts.ensure_chart_runtime(tmp_path, offline=True)
+    log.unlink()
+    try:
+        log.symlink_to(other)
+    except OSError:
+        pytest.skip("This account cannot create file symlinks")
+    with pytest.raises(ValueError, match="links"):
+        charts.ensure_chart_runtime(tmp_path, offline=True)
+
+
+@pytest.mark.parametrize("runtime", ["win64"], indirect=True)
+def test_windows_rejects_debug_log_in_fresh_extraction(runtime, tmp_path, monkeypatch):
+    extract = charts._extract
+
+    def inject_log(spec, staging, ready):
+        extract(spec, staging, ready)
+        (ready / "browser/debug.log").write_bytes(b"unexpected archive content")
+
+    monkeypatch.setattr(charts, "_extract", inject_log)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        charts.ensure_chart_runtime(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_other_platforms_still_verify_every_file(runtime, tmp_path):
+    browser = charts.ensure_chart_runtime(tmp_path)
+    (browser.parent / "debug.log").touch()
+    with pytest.raises(RuntimeError, match="offline"):
+        charts.ensure_chart_runtime(tmp_path, offline=True)
 
 
 def test_invalid_archives_are_never_promoted_and_retry_works(runtime, tmp_path):
