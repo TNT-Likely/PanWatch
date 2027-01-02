@@ -10,19 +10,30 @@ import shutil
 import subprocess
 
 
-def digest_frontend(directory: Path) -> str:
+def frontend_manifest(directory: Path, *, windows: bool = False) -> bytes:
+    """The exact input to frontend_sha256, also used for Windows upgrade cleanup."""
     files = sorted(
         (path for path in directory.rglob("*") if path.is_file()),
         key=lambda path: path.relative_to(directory).as_posix(),
     )
     if not files or not (directory / "index.html").is_file():
         raise ValueError("A compiled frontend is required")
-    checksums = hashlib.sha256()
+    checksums = bytearray()
     for path in files:
+        name = path.relative_to(directory).as_posix()
+        if windows and (re.search(r'[\\:~<>"|?*\x00-\x1f\x7f-\x9f]', name)
+                        or any(part.endswith((".", " ")) for part in name.split("/"))):
+            raise ValueError("Invalid Windows frontend resource")
         with path.open("rb") as contents:
             digest = hashlib.file_digest(contents, "sha256").hexdigest()
-        checksums.update(f"{digest}  {path.relative_to(directory).as_posix()}\n".encode("utf-8"))
-    return checksums.hexdigest()
+        checksums.extend(f"{digest}  {name}\n".encode("utf-8"))
+    if windows and len(checksums) > 4 * 1024 * 1024:
+        raise ValueError("Windows frontend inventory exceeds the launcher limit")
+    return bytes(checksums)
+
+
+def digest_frontend(directory: Path) -> str:
+    return hashlib.sha256(frontend_manifest(directory)).hexdigest()
 
 
 def stage_bootstrap_theme(repository: Path, bootstrap: Path) -> None:
@@ -112,7 +123,8 @@ def main() -> None:
         if not options.version or options.snapshot_sha256 or options.updater_public_key or options.frontend_manifest:
             parser.error("Record the shared frontend with a committed source and version")
     frontend = options.frontend_dist or backend / "_internal" / "static"
-    identity = {"source_commit": commit, "frontend_sha256": digest_frontend(frontend)}
+    inventory = frontend_manifest(frontend, windows=platform == "windows" and bool(options.edition))
+    identity = {"source_commit": commit, "frontend_sha256": hashlib.sha256(inventory).hexdigest()}
     if options.version:
         contract = repository / "desktop/capability-contract.json"
         identity.update(version=options.version,
@@ -161,6 +173,8 @@ def main() -> None:
         launcher["version"] = options.version.partition("-")[0]
         if options.edition:
             resources = {"stage/static/": "static/", "stage/identity.json": "identity.json"}
+            if platform == "windows":
+                resources["stage/ui-manifests/"] = "ui-manifests/"
             if backend:
                 resources["stage/panwatch-m0/"] = "backend/"
             launcher["bundle"]["resources"] = resources
@@ -182,6 +196,11 @@ def main() -> None:
             if duplicate_frontend.is_dir():
                 shutil.rmtree(duplicate_frontend)
         if platform == "windows":
+            # A silent upgrade overlays the old tree. Keep both inventories until
+            # the new launcher has removed the old files, even across editions.
+            manifests = stage / "ui-manifests"
+            manifests.mkdir()
+            (manifests / f"{identity['frontend_sha256']}.sha256").write_bytes(inventory)
             if backend:
                 filter_retired_files(output, stage / "panwatch-m0/_internal")
             windows_config = output / "tauri.windows.conf.json"

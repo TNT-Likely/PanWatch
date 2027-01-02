@@ -848,9 +848,7 @@ fn menus(app: &AppHandle) -> tauri::Result<()> {
 fn main() {
     #[cfg(target_os = "windows")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prune-legacy-files")) {
-        if option_env!("PANWATCH_DESKTOP_EDITION") == Some("full") {
-            let _ = legacy_cleanup::prune();
-        }
+        let _ = legacy_cleanup::prune();
         return;
     }
 
