@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
 import logging
 import os
@@ -91,6 +92,16 @@ RUNTIMES = {
         "f1bf36265ea5465fea0ed1aea03e85d39ccb2a828c4a8e636292fa80d8082ee7",
     ),
 }
+
+
+def _runtime_key() -> tuple[str, str]:
+    if sys.platform == "win32":
+        # platform.machine() can be empty in an isolated Windows environment.
+        # Match the packaged interpreter's build target, even under emulation.
+        import sysconfig
+
+        return sys.platform, sysconfig.get_platform().removeprefix("win-")
+    return sys.platform, platform.machine().lower()
 
 
 class _HTTPSOnly(HTTPRedirectHandler):
@@ -208,7 +219,7 @@ def _verified(root: Path, runtime: Runtime, *, installed: bool = False) -> bool:
 
 def ensure_chart_runtime(cache: Path, *, offline: bool = False, progress: Progress | None = None) -> Path:
     """Verify before every launch. A cold cache is populated only when requested."""
-    runtime = RUNTIMES.get((sys.platform, platform.machine().lower()))
+    runtime = RUNTIMES.get(_runtime_key())
     if runtime is None:
         raise RuntimeError("Unsupported desktop chart platform")
     target = cache / f"pw-{PLAYWRIGHT_VERSION}-{runtime.platform}"
@@ -240,12 +251,16 @@ class ChartComponents:
 
     def __init__(self, cache: Path) -> None:
         self.cache = cache
-        runtime = RUNTIMES[(sys.platform, platform.machine().lower())]
-        self.total = runtime.wheel.size + runtime.shell.size
         self._lock = Lock()
         self._received: dict[Archive, int] = {}
         self._state = "unchecked"
         self._job: Future[Path | None] | None = None
+
+    @cached_property
+    def total(self) -> int:
+        # An unavailable optional component must not block workspace startup.
+        runtime = RUNTIMES.get(_runtime_key())
+        return runtime.wheel.size + runtime.shell.size if runtime else 0
 
     def _progress(self, archive: Archive, received: int) -> None:
         with self._lock:

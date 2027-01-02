@@ -5,9 +5,9 @@ import hashlib
 import io
 import os
 from pathlib import Path
-import platform
 import ssl
 import sys
+import sysconfig
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.error import URLError
@@ -50,7 +50,7 @@ def runtime(monkeypatch, request):
         target, ext, component("https://example.test/node", wheel),
         component("https://example.test/browser", shell), tree.hexdigest(),
     )
-    monkeypatch.setitem(charts.RUNTIMES, (sys.platform, platform.machine().lower()), spec)
+    monkeypatch.setitem(charts.RUNTIMES, charts._runtime_key(), spec)
     files = {spec.wheel.url: wheel, spec.shell.url: shell}
     calls = []
 
@@ -200,7 +200,7 @@ def test_rejects_unexpected_paths_even_in_a_verified_archive(runtime, tmp_path, 
     spec, files, _ = runtime
     files[spec.shell.url] = archive({"chrome-headless-shell-test/../../outside": b"invalid"})
     spec = replace(spec, shell=component(spec.shell.url, files[spec.shell.url]))
-    monkeypatch.setitem(charts.RUNTIMES, (sys.platform, platform.machine().lower()), spec)
+    monkeypatch.setitem(charts.RUNTIMES, charts._runtime_key(), spec)
     with pytest.raises(ValueError, match="path"):
         charts.ensure_chart_runtime(tmp_path)
     assert not list(tmp_path.iterdir())
@@ -247,6 +247,40 @@ def wait_for_component_state(components, *states):
             return snapshot
         Event().wait(.01)
     pytest.fail(f"Last snapshot {snapshot}")
+
+
+@pytest.mark.parametrize("runtime", ["win64"], indirect=True)
+def test_windows_chart_runtime_without_processor_environment(runtime, tmp_path, monkeypatch):
+    spec, _, calls = runtime
+    monkeypatch.setattr(charts, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(charts, "platform", SimpleNamespace(machine=lambda: ""))
+    target = Mock(return_value="win-amd64")
+    monkeypatch.setattr(sysconfig, "get_platform", target)
+    monkeypatch.setitem(charts.RUNTIMES, ("win32", "amd64"), spec)
+
+    components = charts.configure_chart_runtime(tmp_path)
+    target.assert_not_called()
+    assert not calls and not components.cache.exists()
+    assert wait_for_component_state(components, "missing")["total"] == spec.wheel.size + spec.shell.size
+    assert not calls
+    components.status(install=True)
+    wait_for_component_state(components, "ready")
+    monkeypatch.setenv("PANWATCH_CHART_OFFLINE", "1")
+    assert collector._browser_preparer().name == "chrome-headless-shell.exe"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("target", ["win32", "win-arm64"])
+def test_unsupported_windows_build_only_disables_charts(target, runtime, tmp_path, monkeypatch):
+    _, _, calls = runtime
+    monkeypatch.setattr(charts, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(charts, "platform", SimpleNamespace(machine=lambda: "AMD64"))
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: target)
+    components = charts.configure_chart_runtime(tmp_path)
+    assert wait_for_component_state(components, "failed")["total"] == 0
+    with pytest.raises(RuntimeError, match="Unsupported desktop chart platform"):
+        collector._browser_preparer()
+    assert not calls and not components.cache.exists()
 
 
 def test_settings_only_downloads_on_request_and_reports_verified_cache(runtime, tmp_path):
