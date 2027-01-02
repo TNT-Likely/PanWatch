@@ -10,12 +10,15 @@ from pan_agent_token_meter import normalize_provider_usage
 
 from src.platform.ai.errors import as_ai_service_error
 
+from .list_counts import count_answer, is_list_count_question
+
 
 class FailoverModelAdapter:
     """Adapt the existing failover client without leaking it into PanAgent."""
 
-    def __init__(self, client: Any, *, temperature: float = 0.5) -> None:
+    def __init__(self, client: Any, *, temperature: float = 0.5, language: str = "zh-CN") -> None:
         self._client = client
+        self._language = language
         self._temperature = temperature
 
     @staticmethod
@@ -53,7 +56,7 @@ class FailoverModelAdapter:
         emit_token,
         tool_choice: str | None = None,
     ) -> ModelTurn:
-        """Run one model turn and forward every model delta immediately.
+        """Stream ordinary replies and defer list counts until tools finish.
 
         The HTTP layer is already an SSE endpoint.  Its perceived streaming
         speed therefore depends on this adapter consuming the model client's
@@ -64,6 +67,7 @@ class FailoverModelAdapter:
         final_content = ""
         raw_tool_calls: list[dict[str, Any]] = []
         provider_usage = None
+        count_request = is_list_count_question(messages)
 
         stream_kwargs = {
             "tools": [tool.openai_schema() for tool in tools],
@@ -83,7 +87,7 @@ class FailoverModelAdapter:
                         # A required-tool turn is an internal proposal.  The
                         # runtime will expose the final answer after the tool
                         # result, not the model's pre-tool narration.
-                        if tool_choice != "required":
+                        if tool_choice != "required" and not count_request:
                             await emit_token(token)
                 elif event_type == "message" and isinstance(payload, dict):
                     final_content = str(payload.get("content") or "")
@@ -109,8 +113,13 @@ class FailoverModelAdapter:
                     arguments=arguments,
                 )
             )
+        content = final_content or "".join(content_parts)
+        if count_request:
+            # PanAgent emits turn.content when there were no deltas. Suppress
+            # tool preambles too, so neither transport can persist a guess.
+            content = "" if tool_calls else count_answer(messages, self._language)
         return ModelTurn(
-            content=final_content or "".join(content_parts),
+            content=content,
             tool_calls=tool_calls,
             usage=provider_usage,
         )

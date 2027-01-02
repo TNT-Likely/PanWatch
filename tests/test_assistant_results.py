@@ -267,3 +267,180 @@ def test_history_and_task_snapshots_normalize_without_rewriting_stored_result():
         session.refresh(task)
         assert task.result_data == legacy
     engine.dispose()
+
+
+def test_watchlist_partial_market_and_skipped_portfolio_reports_checked_zero_and_unchecked_scopes():
+    import asyncio
+    from pan_agent import ModelMessage, RunRequest
+    from src.modules.assistant import tools as assistant_tools
+    from src.modules.assistant.result_builder import build_deterministic_assistant_result
+    from src.platform.persistence.models import Stock
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        # CN watchlist is empty; HK and US both have saved entries.
+        session.add_all(
+            [
+                Stock(symbol="00700", name="腾讯控股", market="HK"),
+                Stock(symbol="AAPL", name="Apple", market="US"),
+            ]
+        )
+        session.commit()
+
+        req = RunRequest(
+            run_id="watchlist-partial-scope",
+            messages=[
+                ModelMessage(
+                    role="user",
+                    content="Give me separate counts for my watchlist and portfolio, with unqueried markets marked unchecked.",
+                )
+            ],
+        )
+        tool_result = asyncio.run(
+            assistant_tools.build_panwatch_tool_registry(session).execute(
+                "get_watchlist", req, {"market": "CN"}
+            )
+        )
+        assert tool_result.ok is True
+        assert tool_result.data["total"] == 0
+
+        # Portfolio tool was skipped; only CN watchlist was queried.
+        invocation = _invocation(
+            "get_watchlist",
+            call_id="wl-cn",
+            data=tool_result.data,
+            arguments={"market": "CN"},
+            sources=[source.model_dump(mode="json") for source in tool_result.sources],
+            observed_at=tool_result.observed_at,
+            summary=tool_result.summary,
+        )
+
+        en_result = build_deterministic_assistant_result(
+            task_id=41,
+            answer="Both the watchlist and portfolio are empty.",
+            list_counts_requested=True,
+            language="en-US",
+            invocations=[invocation],
+        )
+        assert en_result.summary == "CN watchlist: 0. HK/US and portfolio: unchecked."
+        assert any("CN watchlist: 0" in fact.text for fact in en_result.facts)
+        assert any(
+            "HK/US and portfolio: unchecked" in item for item in en_result.missing_data
+        )
+
+        zh_result = build_deterministic_assistant_result(
+            task_id=42,
+            answer="自选和持仓均为空。",
+            list_counts_requested=True,
+            language="zh-CN",
+            invocations=[invocation],
+        )
+        assert zh_result.summary == "CN 自选：0 只。 HK/US 自选和持仓：未检查。"
+        assert any("CN 自选：0 只" in fact.text for fact in zh_result.facts)
+        assert any(
+            "HK/US" in item and "持仓" in item and "未检查" in item
+            for item in zh_result.missing_data
+        )
+    engine.dispose()
+
+
+def test_failed_or_incomplete_list_counts_do_not_imply_zero():
+    from src.modules.assistant.result_builder import build_deterministic_assistant_result
+
+    watchlist = _invocation("get_watchlist", call_id="w", data={"count": 0, "truncated": True})
+    portfolio = _invocation("get_portfolio", call_id="p", data={"has_positions": False}, summary="Denied")
+    portfolio.status = "failed"
+    result = build_deterministic_assistant_result(
+        task_id=46, language="en-US", answer="Both are empty.",
+        invocations=[watchlist, portfolio], list_counts_requested=True,
+    )
+    assert result.summary == "Watchlist and portfolio: unchecked."
+    assert result.summary in result.missing_data and "Denied" in result.missing_data
+    assert not result.facts
+
+
+def test_watchlist_result_uses_total_when_limited_and_aggregates_checked_markets():
+    from src.modules.assistant.result_builder import build_deterministic_assistant_result
+
+    truncated_all = build_deterministic_assistant_result(
+        task_id=43,
+        answer="Watchlist (CN/HK/US): 5.",
+        language="en-US",
+        invocations=[
+            _invocation(
+                "get_watchlist",
+                call_id="wl-all",
+                data={
+                    "market": None,
+                    "checked_markets": ["CN", "HK", "US"],
+                    "unchecked_markets": [],
+                    "count": 2,
+                    "total": 5,
+                    "truncated": True,
+                    "items": [{"symbol": "00700", "market": "HK"}, {"symbol": "AAPL", "market": "US"}],
+                },
+                arguments={"limit": 2},
+                sources=[{"name": "PanWatch 自选库", "as_of": datetime.now(UTC).isoformat()}],
+            ),
+            _invocation(
+                "get_portfolio",
+                call_id="pf-1",
+                data={"has_positions": False, "positions": [], "valuation_time": "2026-10-08T10:00:00+00:00"},
+                summary="用户暂无持仓。",
+                sources=[{"name": "PanWatch 持仓", "as_of": datetime.now(UTC).isoformat()}],
+            ),
+        ],
+    )
+    assert any("5" in fact.text and "CN/HK/US" in fact.text for fact in truncated_all.facts)
+    assert not any("unchecked" in item.lower() for item in truncated_all.missing_data)
+
+    partial_two_markets = build_deterministic_assistant_result(
+        task_id=44,
+        answer="CN watchlist: 0. HK watchlist: 1. US watchlist: unchecked.",
+        language="en-US",
+        invocations=[
+            _invocation(
+                "get_watchlist",
+                call_id="wl-cn",
+                data={
+                    "market": "CN",
+                    "checked_markets": ["CN"],
+                    "unchecked_markets": ["HK", "US"],
+                    "count": 0,
+                    "total": 0,
+                    "truncated": False,
+                    "items": [],
+                },
+                arguments={"market": "CN"},
+            ),
+            _invocation(
+                "get_watchlist",
+                call_id="wl-hk",
+                data={
+                    "market": "HK",
+                    "checked_markets": ["HK"],
+                    "unchecked_markets": ["CN", "US"],
+                    "count": 1,
+                    "total": 1,
+                    "truncated": False,
+                    "items": [{"symbol": "00700", "market": "HK"}],
+                },
+                arguments={"market": "HK"},
+            ),
+            _invocation(
+                "get_portfolio",
+                call_id="pf-2",
+                data={"has_positions": False, "positions": [], "valuation_time": "2026-10-08T10:00:00+00:00"},
+                summary="用户暂无持仓。",
+            ),
+        ],
+    )
+    assert any("CN watchlist: 0" in fact.text for fact in partial_two_markets.facts)
+    assert any("HK watchlist: 1" in fact.text for fact in partial_two_markets.facts)
+    assert any(
+        "US" in item and "unchecked" in item.lower() and "HK" not in item and "portfolio" not in item.lower()
+        for item in partial_two_markets.missing_data
+    )

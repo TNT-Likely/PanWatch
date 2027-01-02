@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from pydantic import BaseModel, Field
 
+from .list_counts import ListCounts
 from .result_schemas import (
     AssistantEvidence,
     AssistantFact,
@@ -151,6 +152,7 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
 def _evidence_and_facts(
     invocations: list[Any],
     language: str,
+    counts: ListCounts,
 ) -> tuple[list[AssistantEvidence], list[AssistantFact], list[str], list[str]]:
     evidence: list[AssistantEvidence] = []
     facts: list[AssistantFact] = []
@@ -335,7 +337,10 @@ def _evidence_and_facts(
             )
             if not snapshot_date:
                 missing_data.append(_localized(language, "机会筛选结果缺少快照日期。", "The opportunity screening result lacks a snapshot date."))
+        elif tool_name == "get_watchlist":
+            fact_text = counts.add_watchlist(data, arguments.get("market"))
         elif tool_name == "get_portfolio":
+            counts.add_portfolio(data)
             fact_text = summary
             if data.get("valuation_time") == "unknown":
                 missing_data.append(_localized(language, "持仓快照时间已记录；估值行情来源时间未知，应逐个标的核对。", "The portfolio snapshot time is recorded; valuation quote times are unknown and need instrument-level verification."))
@@ -536,7 +541,9 @@ async def _compose_sections(
         "summary, inferences, risks, missing_data. The supplied evidence facts are immutable "
         "and must not be rewritten or expanded. Inferences are analytical conclusions. "
         "If supplied facts conflict, describe the conflict in risks instead of silently "
-        "choosing one. Do not add sources, prices, dates, or claims that are absent from the input."
+        "choosing one. Do not report an unchecked market or unqueried list as empty or zero; "
+        "preserve checked versus unchecked scope from evidence_facts and known_missing_data. "
+        "Do not add sources, prices, dates, or claims that are absent from the input."
     )
     user_content = json.dumps(
         {
@@ -574,6 +581,7 @@ async def build_assistant_result(
     invocations: list[Any],
     language: str,
     client: Any = None,
+    list_counts_requested: bool = False,
 ) -> AssistantResult:
     """Combine trusted evidence with model-organized, validation-bounded sections."""
     deterministic = build_deterministic_assistant_result(
@@ -581,7 +589,12 @@ async def build_assistant_result(
         answer=answer,
         invocations=invocations,
         language=language,
+        list_counts_requested=list_counts_requested,
     )
+    if list_counts_requested:
+        # The scoped answer is already complete. A second model pass could
+        # reintroduce guesses about lists that the tools did not check.
+        return deterministic
     deterministic_facts = deterministic.facts
     missing_data = deterministic.missing_data
     evidence = deterministic.evidence
@@ -619,12 +632,19 @@ def build_deterministic_assistant_result(
     answer: str,
     invocations: list[Any],
     language: str,
+    list_counts_requested: bool = False,
 ) -> AssistantResult:
     """Build a stable result without an extra model call, including legacy tasks."""
+    counts = ListCounts(language)
     evidence, deterministic_facts, missing_data, deterministic_risks = _evidence_and_facts(
         invocations,
         language,
+        counts,
     )
+    if list_counts_requested or counts.watchlists:
+        unchecked = counts.unchecked()
+        if unchecked:
+            missing_data.insert(0, unchecked)
     evidence = evidence[:60]
     retained_ids = {item.id for item in evidence}
     deterministic_facts = [
@@ -653,7 +673,7 @@ def build_deterministic_assistant_result(
         if warning not in risks:
             risks.append(warning)
     return AssistantResult(
-        summary=_first_paragraph(answer),
+        summary=counts.answer() if list_counts_requested else _first_paragraph(answer),
         facts=deterministic_facts[:8],
         inferences=[],
         judgments=judgments,

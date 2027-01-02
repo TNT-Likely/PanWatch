@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+from src.platform.persistence.models import Position, Stock
+
 from .quantity import format_quantity
 from .repository import PortfolioRepository
+
+
+@dataclass(frozen=True)
+class AssistantPortfolio:
+    summary: str
+    real_positions: list[tuple[Position, Stock]]
+    paper_count: int
 
 
 class PortfolioService:
@@ -11,11 +22,16 @@ class PortfolioService:
         self._repository = repository
 
     def build_assistant_summary(self) -> str:
+        return self.build_assistant_snapshot().summary
+
+    def build_assistant_snapshot(self) -> AssistantPortfolio:
+        """Use the same enabled accounts and markets for text, rows and counts."""
+        real_positions = self._repository.list_real_positions_with_stocks()
         sections: list[str] = []
         real_lines = [
             f"- {stock.name}({stock.market}:{stock.symbol}) {format_quantity(position.quantity)}股 "
             f"成本{position.cost_price} 风格{position.trading_style or '波段'}"
-            for position, stock in self._repository.list_real_positions_with_stocks()
+            for position, stock in real_positions
         ]
         if real_lines:
             sections.append("实盘持仓：\n" + "\n".join(real_lines))
@@ -31,5 +47,5 @@ class PortfolioService:
             )
         if paper_lines:
             sections.append("模拟盘持仓：\n" + "\n".join(paper_lines))
-        return "\n\n".join(sections)
+        return AssistantPortfolio("\n\n".join(sections), real_positions, len(paper_lines))
 

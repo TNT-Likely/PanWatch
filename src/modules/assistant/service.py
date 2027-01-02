@@ -510,7 +510,7 @@ class AssistantService:
         """Compose host adapters into the business-agnostic PanAgent runtime."""
         tools = build_panwatch_tool_registry(self._repository.session)
         return AgentRuntime(
-            FailoverModelAdapter(failover_client),
+            FailoverModelAdapter(failover_client, language=self._report_language()),
             tools,
             policy=self.build_tool_policy(),
             extensions=(

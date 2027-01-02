@@ -3,6 +3,8 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from pan_agent import ModelMessage, RunRequest, RunStatus, RunLimits
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -14,7 +16,7 @@ from src.modules.assistant.service import AssistantService
 from src.modules.assistant.task_runner import DurableRuntimeEventSink
 from src.modules.assistant.watch_request import inspect_watch_request
 from src.platform.persistence.database import Base
-from src.platform.persistence.models import NotifyChannel, PriceAlertRule, Stock
+from src.platform.persistence.models import AppSettings, NotifyChannel, PriceAlertRule, Stock
 
 
 class ScriptedProvider:
@@ -155,3 +157,75 @@ def test_diagnosis_virtual_tool_survives_later_active_research_exposure():
     asyncio.run(service.build_runtime(client).run(req,DurableRuntimeEventSink(service,task.id)))
     assert 'portfolio_diagnosis' in client.exposures[0]
     db.close();engine.dispose()
+
+
+@pytest.mark.parametrize(("question", "lookups", "expected", "missing"), [
+    (
+        "Give me separate counts for my watchlist and portfolio, with unqueried markets marked unchecked.",
+        [("get_watchlist", {"market": "CN"})],
+        "CN watchlist: 0.",
+        "HK/US and portfolio: unchecked.",
+    ),
+    ("自选股和持仓各有多少只？", [("get_portfolio", {})], "实盘 0 笔", "CN/HK/US 自选：未检查。"),
+    (
+        "分别查询自选股和持仓数量。",
+        [("get_watchlist", {"limit": 1}), ("get_portfolio", {})],
+        "CN/HK/US 自选：2 只（已返回 1 只）。",
+        None,
+    ),
+    ("自选股和持仓各有几只？", [], "自选和持仓：未检查。", "自选和持仓：未检查。"),
+])
+def test_list_counts_stream_and_restore_only_checked_scopes(monkeypatch, question, lookups, expected, missing):
+    from src.modules.assistant.task_runner import AssistantTaskRunner
+
+    class WatchlistProvider(ScriptedProvider):
+        async def chat_stream(self, messages, **kwargs):
+            # Simulate an unsupported claim both before tool calls and on the
+            # final turn. Neither the live stream nor history should repeat it.
+            yield "token", "Both lists are empty."
+            async for kind, item in super().chat_stream(messages, **kwargs):
+                item["content"] = "Both lists are empty."
+                yield kind, item
+
+    turns = []
+    for name, args in lookups:
+        turns.extend([("tool_search", {"query": name}), (name, args)])
+    client = WatchlistProvider([*turns, (None, {})])
+    monkeypatch.setattr(AssistantService, "build_failover_client", lambda self: client)
+    monkeypatch.setattr(AssistantService, "build_context_compression_client", lambda self: client)
+    monkeypatch.setattr(AssistantTaskRunner, "_schedule_title", lambda *args: None)
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as db:
+        if question.startswith("Give"):
+            db.add(AppSettings(key="ui_language", value="en-US"))
+        db.add_all([Stock(symbol="00700", name="腾讯控股", market="HK"),
+                    Stock(symbol="AAPL", name="Apple", market="US")])
+        db.commit()
+        repo = AssistantRepository(db)
+        service = AssistantService(repo)
+        cid = repo.create_conversation(stock_symbol=None, stock_market=None, initial_context=None).id
+        msg = service.record_user_message(cid, question)
+        tid = service.create_task(cid, msg.id).id
+    asyncio.run(AssistantTaskRunner(factory)._run_message(tid, cid))
+
+    with factory() as db:
+        repo = AssistantRepository(db)
+        calls = [c for c in repo.list_task_tool_invocations(tid) if c.tool_name != "tool_search"]
+        assert [(c.tool_name, c.status) for c in calls] == [(name, "completed") for name, _ in lookups]
+        if lookups == [("get_watchlist", {"market": "CN"})]:
+            assert calls[0].result_data["checked_markets"] == ["CN"]
+            assert calls[0].result_data["unchecked_markets"] == ["HK", "US"]
+        stream = "".join(e.data["text"] for e in repo.list_task_events(tid) if e.event_type == "answer_token")
+        messages = AssistantService(repo).get_conversation(cid).messages
+        answer = next(row for row in messages if row.role == "assistant")
+        assert stream == answer.content == answer.result.summary
+        assert expected in stream and "Both lists are empty." not in stream
+        if missing:
+            assert missing in stream and missing in answer.result.missing_data
+        else:
+            assert "实盘 0 笔" in stream
+            assert not any("未检查" in item for item in answer.result.missing_data)
+    engine.dispose()
