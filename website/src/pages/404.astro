@@ -1,0 +1,25 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+---
+<BaseLayout
+  lang="en"
+  title="404 Not Found — PanWatch"
+  description="The page you requested could not be found. Return to the PanWatch homepage or browse documentation."
+  canonicalPath="/"
+  noindex
+>
+  <section class="intro" style="padding: 136px 0;">
+    <div class="container">
+      <div class="eyebrow">
+        <span class="mono">404 · NOT FOUND</span>
+      </div>
+      <h1 class="hero-h1" style="font-size: clamp(32px, 5vw, 52px);">Page not found</h1>
+      <p class="hero-sub">The link may have moved. Head back home or explore the docs.</p>
+      <div class="hero-actions">
+        <a href="/?lang=en" class="btn-primary">English Home</a>
+        <a href="/zh/" class="btn-secondary">中文首页</a>
+        <a href="/docs/" class="btn-secondary">Documentation</a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

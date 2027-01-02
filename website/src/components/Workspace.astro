@@ -1,0 +1,82 @@
+---
+import { existsSync } from 'node:fs';
+import { localePrefix, type Lang } from '~/site';
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const zh = lang === 'zh';
+const prefix = localePrefix(lang);
+const media = `/_media/${lang}`;
+const video = `${media}/tradingagents-demo.mp4`;
+const hasVideo = existsSync(`public${video}`);
+const views = [
+  {
+    id: 'portfolio', label: zh ? '持仓' : 'Holdings', href: 'features/portfolio',
+    caption: zh ? '把多家券商的股票和 ETF 放在一起，分账户查看持仓和盈亏。' : 'Compare stocks, ETFs and returns across brokerage accounts.',
+  },
+  {
+    id: 'opportunities', label: zh ? '机会' : 'Ideas', href: 'docs/assistant-capabilities',
+    caption: zh ? '查看 AI 筛选的标的，逐一核对评分依据和风险。' : 'Review the evidence and risks behind each AI-ranked idea.',
+  },
+  {
+    id: 'alerts', label: zh ? '提醒' : 'Alerts', href: 'features/alerts-and-paper-trading',
+    caption: zh ? '组合价格、成交量和技术指标，条件满足时收到通知。' : 'Combine price, volume and technical signals in one alert.',
+  },
+  {
+    id: 'papertrading', label: zh ? '模拟盘' : 'Paper', href: 'features/alerts-and-paper-trading',
+    caption: zh ? '用模拟资金跟踪信号表现，复盘每笔交易和净值变化。' : 'Test signals with virtual funds and review each trade against your equity curve.',
+  },
+  {
+    id: 'demo', label: zh ? '投研演示' : 'Demo', href: 'features/tradingagents',
+    caption: zh ? '从一只股票出发，跟随 AI 研究员的讨论读完一份研报。' : 'Watch AI analysts debate a stock and produce a research memo.',
+  },
+];
+---
+<section id="workspace" class="container section workspace">
+  <div class="workspace-head">
+    <h2>{zh ? '工作台实览' : 'Inside PanWatch'}</h2>
+    <div class="views" role="group" aria-label={zh ? '选择产品界面' : 'Choose a workspace view'}>
+      {views.map((view, i) => (
+        <button type="button" data-view aria-pressed={i === 0}>
+          {view.id === 'demo' && <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><path d="M1 1l8 5-8 5z"/></svg>}
+          {view.label}
+        </button>
+      ))}
+    </div>
+  </div>
+  {views.map((view, i) => (
+    <figure class="workspace-view" hidden={i !== 0}>
+      <div class="screen">
+        {view.id === 'demo' ? (
+          hasVideo
+            ? <video src={video} aria-label={view.caption} preload="none" controls muted playsinline />
+            : <img src={`${media}/tradingagents-demo.gif`} alt={view.caption} loading="lazy" />
+        ) : (
+          <a href={`${media}/${view.id}.webp`} target="_blank" rel="noopener noreferrer"
+             aria-label={zh ? `放大查看${view.label}截图` : `Enlarge ${view.label} screenshot`}>
+            <img src={`${media}/${view.id}.webp`} alt={view.caption} width="1600" height="900" loading="lazy" />
+          </a>
+        )}
+      </div>
+      <figcaption>
+        <span>{view.caption}</span>
+        <a class="text-link" href={`${prefix}/${view.href}/`}>{zh ? '了解详情' : 'Learn more'} <span>→</span></a>
+      </figcaption>
+    </figure>
+  ))}
+</section>
+
+<script>
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-view]');
+  const views = document.querySelectorAll<HTMLElement>('.workspace-view');
+  const video = document.querySelector<HTMLVideoElement>('.workspace video');
+  buttons.forEach((button, i) => {
+    button.addEventListener('click', () => {
+      buttons.forEach((other, j) => other.setAttribute('aria-pressed', String(i === j)));
+      views.forEach((view, j) => { view.hidden = i !== j; });
+      if (!video) return;
+      if (video.closest('[hidden]')) video.pause();
+      else video.play().catch(() => { /* Native controls remain available. */ });
+    });
+  });
+</script>

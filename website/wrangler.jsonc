@@ -1,0 +1,18 @@
+{
+  "name": "panwatch-website",
+  "compatibility_date": "2026-12-31",
+  "main": "./worker.mjs",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "panwatch.beejz.com/*", "zone_name": "beejz.com" }
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "./dist",
+    "run_worker_first": true,
+    "html_handling": "force-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "observability": { "enabled": false }
+}

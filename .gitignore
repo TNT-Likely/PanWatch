@@ -16,10 +16,14 @@ build/
 static/
 data/
 
-# Frontend
+# Frontend & Website
 node_modules/
 frontend/dist/
 frontend/.vite/
+website/dist/
+website/.astro/
+website/.wrangler/
+website/public/_media/
 pnpm-debug.log*
 
 # Claude
