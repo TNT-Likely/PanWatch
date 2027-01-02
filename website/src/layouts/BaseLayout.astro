@@ -117,6 +117,22 @@ const allSchemas = [baseOrgSchema, ...schemas];
         if (market === 'green-up' || market === 'red-up') root.dataset.market = market;
 
         if (noindex || /bot|crawler|spider|slurp|bingpreview|facebookexternalhit|headless/i.test(navigator.userAgent)) return;
+        // Save the channel before a language redirect can replace the original referrer.
+        if (location.hostname === 'panwatch.beejz.com' && !root.dataset.pwEmbed &&
+            navigator.doNotTrack !== '1' && !navigator.globalPrivacyControl) {
+          try {
+            const ref = document.referrer ? new URL(document.referrer) : null;
+            const host = ref?.hostname || '';
+            let source = host ? 'other' : 'direct';
+            if (ref?.origin === location.origin) source = sessionStorage.getItem('pw-source') || 'direct';
+            else if (/^(www\.)?google\.(com|[a-z]{2}|(com|co)\.[a-z]{2})$/.test(host)) source = 'google';
+            else if (/(^|\.)bing\.com$/.test(host)) source = 'bing';
+            else if (/(^|\.)baidu\.com$/.test(host)) source = 'baidu';
+            else if (host === 'github.com') source = 'github';
+            root.dataset.pwSource = source;
+            sessionStorage.setItem('pw-source', source);
+          } catch { /* Storage can be blocked. */ }
+        }
         const lang = q.get('lang');
         const explicit = lang === 'en' || lang === 'zh';
         if (explicit) {
@@ -209,6 +225,10 @@ const allSchemas = [baseOrgSchema, ...schemas];
         </div>
       </div>
     </footer>
+    <script>
+      import { startMetrics } from '../metrics.mjs';
+      if (!document.querySelector('meta[name="robots"][content="noindex"]')) startMetrics();
+    </script>
     <script is:inline>
       const root = document.documentElement;
       document.getElementById('pw-theme-toggle').addEventListener('click', () => {

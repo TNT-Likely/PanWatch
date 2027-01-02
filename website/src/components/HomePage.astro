@@ -114,7 +114,7 @@ const faqSchema = {
     <div class="commands">
       <div class="cmd-switch" role="group" aria-label={zh ? '选择安装命令' : 'Choose an install command'}>
         {Object.entries(COMMANDS).map(([name, command], i) => (
-          <button type="button" aria-pressed={i === 0} data-command={command}>{name}</button>
+          <button type="button" aria-pressed={i === 0} data-command={command} data-tool={name}>{name}</button>
         ))}
       </div>
       <div class="cmd-bar">
@@ -152,9 +152,11 @@ const faqSchema = {
 
     copy.addEventListener('click', async () => {
       const command = code.textContent!;
+      const isDocker = command === document.querySelector<HTMLButtonElement>('[data-tool="Docker"]')?.dataset.command;
       let result;
       try {
         await navigator.clipboard.writeText(command);
+        if (isDocker) document.dispatchEvent(new Event('panwatch:docker-copy'));
         result = copy.dataset.success;
       } catch {
         result = copy.dataset.error;

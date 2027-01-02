@@ -7,6 +7,13 @@
   "routes": [
     { "pattern": "panwatch.beejz.com", "custom_domain": true }
   ],
+  "d1_databases": [
+    {
+      "binding": "METRICS",
+      "database_name": "panwatch-website-metrics",
+      "database_id": "2666f0d4-19ee-4f67-9e5e-814dd993640b"
+    }
+  ],
   "assets": {
     "binding": "ASSETS",
     "directory": "./dist",
