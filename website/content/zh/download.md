@@ -1,22 +1,9 @@
 ---
 title: "下载与自托管部署盯盘侠 PanWatch — macOS / Windows 免 Docker 桌面版、Docker 与移动 App"
 headline: "下载与部署"
-description: "免费获取 开源的盯盘侠 PanWatch：支持 Apple Silicon Mac 与 Windows 11 免 Docker 本地桌面版、Docker / 群晖 / 飞牛 NAS 一键容器部署，以及 iOS TestFlight、Android 与 PWA。"
+description: "下载 macOS 或 Windows 桌面版，用 Docker 部署服务器，或在手机上连接已有工作区。"
 keywords: "盯盘侠下载,PanWatch下载,PanWatch桌面版,Docker股票盯盘部署,Mac开源看盘AI软件,Windows本地AI炒股软件"
 kicker: "DOWNLOAD & SELF-HOST"
----
-
-## 1. 桌面客户端（macOS / Windows · 支持免 Docker 本地运行）
-
-**PanWatch Desktop 0.2.0 预览版** 支持 **Apple 芯片 Mac（M1/M2/M3/M4）** 与 **Windows 11 x64**：
-
-- **Full 全功能版（推荐个人单机）**：自带本地后端运行时，**无需安装 Docker**，双击即可在本机创建私有账号与 SQLite 数据库；首次截取 K 线图时按需下载缓存截图组件。
-- **Lite 轻量版**：适合已在云服务器或 NAS 部署了 PanWatch 服务端（0.27.x+）的用户，通过 HTTPS 连接远端工作区。
-
-**[前往 GitHub Releases 下载最新安装包 (macOS `.dmg` / Windows `.exe`)](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0)**
-
-阅读完整安装、工作区切换与数据备份说明：[macOS / Windows 桌面版使用指南](/zh/docs/desktop-macos/)
-
 ---
 
 ## 2. Docker & Docker Compose 自托管（推荐 7×24 自动盯盘推送）

@@ -8,7 +8,9 @@
   管理 A 股、港股和美股持仓，监控行情与提醒，并通过 <a href="https://github.com/TauricResearch/TradingAgents">TradingAgents</a> 进行深度分析。自托管部署，可接入你选择的 OpenAI 兼容服务商或 Ollama 本地模型。
 </p>
 
-> **PanWatch App 测试招募** · [iOS 加入 TestFlight](https://testflight.apple.com/join/9Dn9fx7A) · [Android 封闭测试报名](https://github.com/TNT-Likely/PanWatch/issues/307)
+> **[下载桌面版](#快速开始)** · macOS / Windows
+>
+> **移动端测试招募** · [iOS 加入 TestFlight](https://testflight.apple.com/join/9Dn9fx7A) · [Android 封闭测试报名](https://github.com/TNT-Likely/PanWatch/issues/307)
 
 <p align="center">
   <a href="#-功能一览">功能一览</a> · <a href="#核心功能">核心功能</a> · <a href="#快速开始">快速开始</a> · <a href="#详细说明">详细说明</a> · <a href="#支持项目">支持项目</a> · <a href="#贡献">参与贡献</a>
@@ -118,9 +120,22 @@ npx skills add TNT-Likely/PanWatch --skill panwatch
 
 ## 快速开始
 
-使用 Apple 芯片的 Mac 和 Windows 11 x64 电脑可下载 [PanWatch 桌面版 0.2.0 预览版](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0)。已有 PanWatch Cloud 0.27.x 的用户可选 **Lite**，用 HTTPS 连接。**Full** 还可以在本机运行服务，无需 Docker。本机首次截取 K 线图时会下载并缓存截图组件。Windows 安装包未签名，仅在缺少 WebView2 时联网补装。Mac 用户可参考 [macOS 桌面版指南](docs/desktop-macos.zh-CN.md)，了解安装、工作区和备份。
+### [PanWatch 桌面版 0.3.0](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.3.0)
 
-在 Full 开发版的本机工作区，也可从**设置 → 工作区 → K 线截图组件**提前下载并查看进度。远端工作区由服务器处理截图。
+选择 **Full** 可在电脑上直接运行服务，无需 Docker，也能切换到远端。只需通过 HTTPS 连接已有的 PanWatch Cloud 0.27.x 服务，选 **Lite**。
+
+| 系统 | Full 完整版 | Lite 轻量版 |
+| --- | --- | --- |
+| macOS 14+ · Apple 芯片 | [Full DMG](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Full-macOS-arm64.dmg) | [Lite DMG](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Lite-macOS-arm64.dmg) |
+| Windows 11 x64 | [Full EXE](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Full-Windows-x64-setup.exe) | [Lite EXE](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Lite-Windows-x64-setup.exe) |
+
+Mac 安装包已签名并通过 Apple 公证。**Windows 安装包未签名**，SmartScreen 可能提示风险。缺少 WebView2 时需要联网补装。两个版本均需手动升级，建议先备份本机数据。
+
+Full 首次在本机截取 K 线图时会下载并缓存截图组件，也可在**设置 → 工作区 → K 线截图组件**中提前下载。远端工作区由服务器处理截图。
+
+[安装、升级与备份指南](docs/desktop-macos.zh-CN.md) · [SHA-256](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/SHA256SUMS.txt)
+
+### 在服务器或 NAS 上运行 Docker
 
 ```bash
 docker run -d \

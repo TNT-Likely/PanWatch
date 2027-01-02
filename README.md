@@ -8,7 +8,9 @@
   Monitor A-shares, Hong Kong, and U.S. stocks, manage your portfolios, and research ideas with <a href="https://github.com/TauricResearch/TradingAgents">TradingAgents</a>. Self-host PanWatch with your preferred OpenAI-compatible provider or local models through Ollama.
 </p>
 
-> **PanWatch App beta** · [Join on iOS with TestFlight](https://testflight.apple.com/join/9Dn9fx7A) · [Sign up for Android closed testing](https://github.com/TNT-Likely/PanWatch/issues/307)
+> **[Download Desktop](#quick-start)** · macOS / Windows
+>
+> **Mobile beta** · [Join on iOS with TestFlight](https://testflight.apple.com/join/9Dn9fx7A) · [Sign up for Android closed testing](https://github.com/TNT-Likely/PanWatch/issues/307)
 
 <p align="center">
   <a href="#-feature-overview">Feature overview</a> · <a href="#core-features">Core features</a> · <a href="#quick-start">Quick start</a> · <a href="#reference">Reference</a> · <a href="#support-the-project">Support</a> · <a href="#contributing">Contributing</a>
@@ -120,9 +122,22 @@ See the full [MCP & Agent Skill guide](docs/mcp.md) (24 read tools, 10 opt-in wr
 
 ## Quick Start
 
-Try [PanWatch Desktop 0.2.0 Preview](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.2.0) on Apple Silicon Macs or Windows 11 x64. **Lite** connects to an existing PanWatch Cloud 0.27.x over HTTPS. **Full** also runs a local service without Docker. The first local chart screenshot downloads and caches the capture tools. Windows installers are unsigned and download WebView2 only if missing. See the [macOS desktop guide](docs/desktop-macos.md) for installation, workspace setup, and backup.
+### [PanWatch Desktop 0.3.0](https://github.com/TNT-Likely/PanWatch/releases/tag/desktop/0.3.0)
 
-In development builds of Full, use **Settings → Workspace → Chart capture tools** to download the tools ahead of time and check progress. Remote workspaces use the server for captures.
+Choose **Full** to run locally without Docker or switch to a remote workspace. Choose **Lite** if you only need to connect to an existing PanWatch Cloud 0.27.x server over HTTPS.
+
+| System | Full | Lite |
+| --- | --- | --- |
+| macOS 14+ · Apple silicon | [Full DMG](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Full-macOS-arm64.dmg) | [Lite DMG](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Lite-macOS-arm64.dmg) |
+| Windows 11 x64 | [Full EXE](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Full-Windows-x64-setup.exe) | [Lite EXE](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/PanWatch-Lite-Windows-x64-setup.exe) |
+
+Mac installers have a Developer ID signature and Apple notarization. **Windows installers are unsigned.** SmartScreen may show a warning. If WebView2 is missing, setup needs internet access. Both editions update manually. Back up local data before upgrading.
+
+Full downloads and caches chart tools on first local capture. You can also prepare them in **Settings → Workspace → Chart capture tools**. Remote workspaces use the server for captures.
+
+[Installation, upgrades and backups](docs/desktop-macos.md) · [SHA-256](https://github.com/TNT-Likely/PanWatch/releases/download/desktop/0.3.0/SHA256SUMS.txt)
+
+### Run Docker on a server or NAS
 
 ```bash
 docker run -d \

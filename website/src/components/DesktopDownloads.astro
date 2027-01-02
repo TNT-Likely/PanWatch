@@ -1,0 +1,55 @@
+---
+import { DESKTOP_VERSION, DESKTOP_RELEASE, GITHUB_REPO, localePrefix, type Lang } from '~/site';
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const zh = lang === 'zh';
+const base = `${GITHUB_REPO}/releases/download/desktop/${DESKTOP_VERSION}`;
+const platforms = [
+  { name: 'macOS 14+', arch: zh ? 'Apple 芯片' : 'Apple silicon', type: 'dmg', file: 'macOS-arm64.dmg' },
+  { name: 'Windows 11', arch: 'x64', type: 'exe', file: 'Windows-x64-setup.exe' },
+];
+---
+<h2>1. PanWatch Desktop {DESKTOP_VERSION}</h2>
+<p>{zh
+  ? <><strong>Full</strong> 自带本机服务，无需 Docker，也能连接远端。如果只需通过 HTTPS 连接已有的 PanWatch Cloud 0.27.x 服务，选 <strong>Lite</strong>。</>
+  : <>Choose <strong>Full</strong> to run locally without Docker or switch between local and remote workspaces. Choose <strong>Lite</strong> to connect to an existing PanWatch Cloud 0.27.x server over HTTPS.</>}</p>
+
+<div class="downloads">
+  {platforms.map(({ name, arch, type, file }) => (
+    <div class="platform">
+      <div><strong>{name}</strong><small>{arch} · .{type}</small></div>
+      {['Full', 'Lite'].map(edition => (
+        <a class={edition === 'Full' ? 'btn-primary' : 'btn-secondary'}
+           href={`${base}/PanWatch-${edition}-${file}`}
+           aria-label={zh ? `下载 ${name} ${arch} ${edition}` : `Download ${edition} for ${name} ${arch}`}>
+          {edition}
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+          </svg>
+        </a>
+      ))}
+    </div>
+  ))}
+</div>
+
+<p>{zh
+  ? <>Mac 安装包已签名并通过 Apple 公证。<strong>Windows 安装包未签名</strong>，SmartScreen 可能提示风险。缺少 WebView2 时需要联网补装。</>
+  : <>Mac installers have a Developer ID signature and Apple notarization. <strong>Windows installers are unsigned.</strong> SmartScreen may show a warning. If WebView2 is missing, installation requires internet access.</>}</p>
+<p>{zh ? '两个版本都需手动升级。' : 'Both editions update manually. '}
+  <a href={`${localePrefix(lang)}/docs/desktop-macos/`}>{zh ? '安装与备份指南' : 'Setup and backup guide'}</a>
+  {' · '}<a href={DESKTOP_RELEASE}>{zh ? '发行说明' : 'Release notes'}</a>
+  {' · '}<a href={`${base}/SHA256SUMS.txt`}>SHA-256</a>
+</p>
+
+<style>
+  .downloads { margin-bottom: 20px; }
+  .platform { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; padding: 15px 0; border-bottom: 1px solid var(--border-hairline); }
+  .platform strong { color: var(--fg); }
+  .platform small { display: block; color: var(--fg-muted); font: 12px/1.6 var(--font-mono); }
+  .platform a { min-width: 110px; color: var(--fg); text-decoration: none; }
+  .platform .btn-primary { color: var(--bg); }
+  @media (max-width: 520px) {
+    .platform a { min-width: auto; padding: 0 13px; gap: 6px; }
+  }
+</style>

@@ -3,7 +3,8 @@ export type Lang = 'zh' | 'en';
 export const SITE_ORIGIN = 'https://panwatch.beejz.com';
 export const GITHUB_REPO = 'https://github.com/TNT-Likely/PanWatch';
 export const DOCKER_HUB = 'https://hub.docker.com/r/sunxiao0721/panwatch';
-export const DESKTOP_RELEASE = `${GITHUB_REPO}/releases/tag/desktop/0.2.0`;
+export const DESKTOP_VERSION = '0.3.0';
+export const DESKTOP_RELEASE = `${GITHUB_REPO}/releases/tag/desktop/${DESKTOP_VERSION}`;
 export const TESTFLIGHT_URL = 'https://testflight.apple.com/join/9Dn9fx7A';
 export const ANDROID_BETA_URL = `${GITHUB_REPO}/issues/307`;
 
