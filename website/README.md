@@ -25,11 +25,11 @@ pnpm dlx wrangler@4.96.0 deploy --dry-run
 pnpm dlx wrangler@4.96.0 deploy
 ```
 
-The route covers all paths on the existing proxied `panwatch.beejz.com`
-record. Keep the previous origin out of the request path, including on 404s.
-The replacement `/sw.js` retires the old app cache on browser update. For a
-site rollback, restore the last known good Worker version. Removing the route
-will expose the previous application again if its origin is still running.
+Cloudflare manages DNS and TLS for the Worker custom domain
+`panwatch.beejz.com`. The website covers all paths, including 404s, without
+contacting the former application server. The replacement `/sw.js` retires the
+old app cache on browser update. For a site rollback, restore the last known
+good Worker version and keep the domain binding in place.
 
 ## Post-Launch SEO & GEO Checklist
 
